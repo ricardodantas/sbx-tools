@@ -119,7 +119,7 @@ test_token_reaches_op_and_nothing_else() {
   assert_not_contains "$T/out" "$TOKEN"
   assert_not_contains "$T/err" "$TOKEN"
   assert_not_contains "$T/cache/sbx-tools/op-mcp/audit.log" "$TOKEN"
-  assert_eq "$(stat -f %Lp "$T/cache/sbx-tools/op-mcp/audit.log" 2>/dev/null || stat -c %a "$T/cache/sbx-tools/op-mcp/audit.log")" 600
+  assert_eq "$(stat -c %a "$T/cache/sbx-tools/op-mcp/audit.log" 2>/dev/null || stat -f %Lp "$T/cache/sbx-tools/op-mcp/audit.log")" 600
 }
 
 test_token_ref_uses_your_own_op() {
