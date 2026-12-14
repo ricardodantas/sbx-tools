@@ -855,6 +855,25 @@ the landing page is.
   ("Install script", "Claude and MCP servers", "Several servers", "How
   secrets stay safe", "Delegation (mcp)", "1Password (op-mcp)") and
   descriptions to twelve words or fewer.
+  - Later change (after launch): a reader couldn't tell whether delegation
+    works with any agent or only omp and agy. The Delegation guide gains a
+    "Which agents" section that separates the two sides. The agent that
+    does the task is `omp` or `agy` only (`TEMPLATES` in `cli/src/stage.rs`,
+    the `delegate` schema enum and `bail!` in `cli/src/mcp.rs`, and the unit
+    test that rejects `"agent": "claude"`), and it starts with
+    `--static-mcp none`. The agent that asks is any agent whose sandbox
+    loads sbx's MCP gateway. omp and agy do (plan 6.2), tested with omp
+    asking (plan 6.3). Docker's MCP gateway docs name the integrations that
+    register it at startup as Claude Code, Codex, Devin, Kiro and OpenCode;
+    those are documented but untested with sbx-tools, and plan 9.1 saw
+    sbx's `mcp-gateway` in `claude mcp list`. Docker's docs say nothing
+    either way for copilot, cursor, docker-agent and droid, so the page
+    says how to check. The MCP tools reference, Overview, Quick start,
+    README and skill say the same; the landing page's line ("One sandbox
+    starts omp or agy in another") already named the receivers and is
+    unchanged. `pnpm install --frozen-lockfile && pnpm run build:ci` passes
+    (`check-docs` ok, `links: ok, 60 checked`, including the new
+    `#which-agents` anchor) and `scripts/test` passes.
 - [x] **6.4** Agent output and checks: the twin endpoint (D-W24),
   `llms.txt` and `llms-full.txt`, `check-docs.mjs` (D-W25), and the
   `website.yml` paths.

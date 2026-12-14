@@ -69,6 +69,12 @@ On the host, once:
 then start the caller with `--static-mcp sbx-tools` or
 `sbx mcp load sbx-tools --sandbox <name>`.
 
+The caller can be any agent whose sandbox loads sbx's MCP gateway (omp
+and agy do; Docker documents claude, codex, devin, kiro and opencode; only
+omp is tested as the caller). If `delegate` isn't among your tools, this
+agent can't delegate. The task always runs in `omp` or `agy`; `delegate`
+rejects any other agent.
+
 Inside the calling sandbox, the MCP tools:
 
 1. `delegate` {agent: omp|agy, task, workspace?, model?, timeout_minutes?}

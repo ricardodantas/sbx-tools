@@ -8,11 +8,13 @@ Agents pick the tools themselves; you ask in plain words.
 
 ## Delegation (mcp)
 
-Set up in [Delegation](/docs/guides/delegation/).
+Set up in [Delegation](/docs/guides/delegation/). Any agent that loads sbx's
+MCP gateway can call these tools; the task always goes to omp or agy (see
+[Which agents](/docs/guides/delegation/#which-agents)).
 
 | Tool | What it does |
 | --- | --- |
-| `delegate` | Start a task with omp or agy in its own sandbox: `agent`, `task`, an optional `workspace` inside an `--allow-root` folder (or an empty scratch folder), `model` and `timeout_minutes` (default 20). Returns at once with the run's name |
+| `delegate` | Start a task with omp or agy in its own sandbox: `agent` (`omp` or `agy`; any other value is rejected), `task`, an optional `workspace` inside an `--allow-root` folder (or an empty scratch folder), `model` and `timeout_minutes` (default 20). Returns at once with the run's name |
 | `delegation_result` | Wait up to `wait_seconds` (default 25) for the agent's final answer; while it still works, return its latest output |
 | `list_delegations` | List the sandboxes this server started, with their agent and workspace |
 | `remove_delegation` | Remove a sandbox this server started |

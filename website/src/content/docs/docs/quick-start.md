@@ -42,5 +42,5 @@ config you changed since copied in again.
   [Running agents](/docs/guides/running-agents/#sign-in-once).
 - Keep the project's setup in a file:
   [Projects and sbxenv.yaml](/docs/guides/projects/).
-- Let one agent hand work to another:
+- Let an agent hand work to omp or agy:
   [Delegation](/docs/guides/delegation/).
