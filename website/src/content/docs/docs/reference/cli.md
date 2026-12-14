@@ -318,7 +318,7 @@ $ sbx mcp load sbx-tools --sandbox omp-my-project
 | --- | --- | --- |
 | `--allow-root DIR` | None: every delegation gets an empty scratch folder | Delegated agents should work on your projects. They may use any folder inside `DIR`. Repeatable |
 | `--allow-sandbox NAME` | None: `delegate` refuses a `sandbox` argument | Tasks may run in `NAME`, a sandbox you made, when the caller names it, with that sandbox's agent, config, sign-ins and MCP servers. Names starting with `dlg-` are refused. Repeatable |
-| `--rex` | Off | You want to watch each delegated run in a Rex pane. Shows in Rex for Mac; on Linux, where Rex is only a server, only in a Rex app connected to that server. Needs `rex` on `PATH` and exactly one Rex session; otherwise no pane opens and runs still work |
+| `--rex` | Off | You want to watch each delegated run in a Rex pane: a tab named for the sandbox in the Rex session `sbx-tools`, made on first use, opened without taking focus. Shows in Rex for Mac; on Linux, where Rex is only a server, only in a Rex app connected to that server. Needs `rex` on `PATH`; if no pane opens, the run's log has a `rex:` line saying why and runs still work |
 
 `--args` takes the server's arguments as one comma-separated list:
 

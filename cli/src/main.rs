@@ -157,8 +157,8 @@ struct McpServeArgs {
     /// flag, every delegation gets a new dlg- sandbox of its own.
     #[arg(long = "allow-sandbox", value_name = "NAME")]
     allow_sandboxes: Vec<String>,
-    /// Show each delegated run in a Rex pane (Rex for Mac, or a Rex app
-    /// connected to this host; needs exactly one Rex session)
+    /// Show each delegated run in a Rex pane, a tab in the Rex session
+    /// sbx-tools (Rex for Mac, or a Rex app connected to this host)
     #[arg(long)]
     rex: bool,
 }
