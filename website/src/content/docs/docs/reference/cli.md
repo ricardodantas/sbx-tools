@@ -16,6 +16,7 @@ and an example. Run every command on the host, not inside a sandbox.
 | [`stage`](#sbx-tools-stage) | Copy the allowlisted host config into a folder |
 | [`allow-mcp-hosts`](#sbx-tools-allow-mcp-hosts) | Allow the remote MCP hosts in a staged config |
 | [`mcp`](#sbx-tools-mcp) | The delegation MCP server |
+| [`mcp refresh`](#sbx-tools-mcp-refresh) | After an upgrade, point `sbx`'s registrations of sbx-tools servers at the new binary |
 | [`op-mcp`](#sbx-tools-op-mcp) | The 1Password MCP server |
 | [`op-mcp add`](#sbx-tools-op-mcp-add) | Check and register the 1Password server with `sbx` |
 
@@ -122,7 +123,7 @@ sandbox is created. On an existing sandbox they're ignored with a warning;
 ## sbx-tools setup
 
 ```console
-$ sbx-tools setup [--no-modify-rc] [--no-sbx-settings] [--no-skill] [--shell SHELL] [--path-dir DIR]
+$ sbx-tools setup [--no-modify-rc] [--no-sbx-settings] [--no-mcp-refresh] [--no-skill] [--shell SHELL] [--path-dir DIR]
 ```
 
 Run it once after installing. The install script and mise run it for you;
@@ -138,7 +139,9 @@ Done. Open a new terminal, then from any project folder:
 ```
 
 Above the `sbx:` line, a `shell:` line names the rc file it changed; below
-it, a `skill:` line says whether the skill was installed. On a second run
+it, `mcp:` lines (only when sbx-tools servers are registered) say what
+[`mcp refresh`](#sbx-tools-mcp-refresh) did, and a `skill:` line says
+whether the skill was installed. On a second run
 they report that the hook is already loaded and the images already
 allowed. An empty `kit.allowedSources` (`[]`, no remote kits at all) is
 left alone, with the command to allow the images. [Install](/docs/install/#what-setup-does)
@@ -148,6 +151,7 @@ explains each step.
 | --- | --- | --- |
 | `--no-modify-rc` | Off: adds the hook to your rc file | You manage your dotfiles yourself and add `eval "$(sbx-tools shell-init)"` by hand |
 | `--no-sbx-settings` | Off: adds the images to `kit.allowedSources` | Someone else manages your `sbx` settings, or you set the list by hand |
+| `--no-mcp-refresh` | Off: runs [`mcp refresh`](#sbx-tools-mcp-refresh), which registers sbx-tools servers that run an old binary again | You manage your `sbx mcp` registrations yourself |
 | `--no-skill` | Off: installs the agent skill with `npx skills add` | You don't use coding agents on the host, have no Node.js, or install skills another way |
 | `--shell SHELL` | From `$SHELL` | `$SHELL` isn't the shell you use, such as in a script. `zsh` or `bash`; any other shell is skipped with a note |
 | `--path-dir DIR` | None | The binary is in a folder that isn't on `PATH`. Setup adds an `export PATH` line for it, always with an absolute path (a relative `DIR` is taken from the current folder). The install script passes its `--dir` |
@@ -158,7 +162,7 @@ The rc file is `${ZDOTDIR:-$HOME}/.zshrc` for zsh, and `~/.bashrc` for bash
 each shell starts in: set it to an absolute path and run setup again.
 
 ```console
-$ sbx-tools setup --no-modify-rc --no-skill   # only allow the images
+$ sbx-tools setup --no-modify-rc --no-skill   # only the sbx steps
 $ sbx-tools setup --shell bash                # set up bash, whatever $SHELL says
 $ sbx-tools setup --path-dir "$HOME/bin"      # the binary lives in ~/bin
 ```
@@ -326,10 +330,47 @@ $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--
 ```
 
 To change the flags later, remove the server with `sbx mcp rm sbx-tools`
-and add it again. Do the same after upgrading sbx-tools if
-`sbx mcp inspect sbx-tools` shows the old version's path: sbx stores the
-path `sbx-tools` resolved to when you added it. See [Delegation](/docs/guides/delegation/) and the
+and add it again. Registered as `--command sbx-tools`, sbx finds the
+upgraded binary on its own `PATH` each time it starts the server; a full
+path into one version's folder is what
+[`mcp refresh`](#sbx-tools-mcp-refresh) fixes. See [Delegation](/docs/guides/delegation/) and the
 [tools it gives agents](/docs/reference/mcp-tools/#delegation-mcp).
+
+## sbx-tools mcp refresh
+
+```console
+$ sbx-tools mcp refresh [--dry-run] [NAME...]
+```
+
+After an upgrade, registers again each sbx-tools server (`mcp` or
+`op-mcp`) that `sbx` starts by a full path to another sbx-tools binary, or
+to one that no longer exists, such as an old version's folder under mise.
+The new registration runs the sbx-tools you run this with: a stable path
+to it from your `PATH` when there is one (Homebrew's link, `~/.local/bin`,
+mise's `latest` folder), else the path it runs from. Its arguments stay as
+they were and are never printed. [`setup`](#sbx-tools-setup) runs it, so
+you rarely need to.
+
+It leaves alone every other server, a server registered as the name
+`sbx-tools` (sbx looks that up on its `PATH` each time it starts the
+server), a launcher such as a mise shim, and a server that already runs
+this binary. With nothing stale, it changes nothing.
+
+```console
+$ sbx-tools mcp refresh
+1password: registered again to run ~/.local/share/mise/installs/github-ricardodantas-sbx-tools/latest/sbx-tools (was ~/.local/share/mise/installs/github-ricardodantas-sbx-tools/1.12.0/sbx-tools)
+sbx-tools: registered by name (sbx-tools), so sbx finds the upgraded one on its PATH; nothing to do
+Sandboxes that had 1password loaded refuse its tools until you load it again (restarting the sandbox isn't enough): sbx mcp load 1password --sandbox SANDBOX
+```
+
+| Flag | Default | Use it when |
+| --- | --- | --- |
+| `NAME` | Every registered server | Only these servers. A name `sbx` doesn't have is an error |
+| `--dry-run` | Off | To see what would change first |
+
+A server already running in a sandbox keeps the old version after an
+upgrade until you load it again with `sbx mcp load NAME --sandbox SANDBOX`;
+restarting the sandbox doesn't restart it.
 
 ## sbx-tools op-mcp
 
@@ -391,7 +432,7 @@ checks only your shell and ends with a note saying so. See
 | `--environment NAME` | Environment agents may use, for reads and writes. Repeatable; default all | To narrow Environments |
 | `--op-bin PATH` | The `op` to run, such as the 1Password CLI beta (needed for Environments) | Any use of Environments |
 | `--name NAME` | Name to register under (default `1password`), used with `--static-mcp` and `sbx mcp load` | A second server with other access |
-| `--replace` | Register again over an existing server of that name | After changing any flag, or after an upgrade when `sbx mcp inspect 1password` shows the old version's path (the server is registered as the first `sbx-tools` on `PATH`, by its full path) |
+| `--replace` | Register again over an existing server of that name | After changing any flag. After an upgrade, [`mcp refresh`](#sbx-tools-mcp-refresh) (which `setup` runs) registers it again for you, keeping its flags |
 | `--no-check` | Skip the check that the token and vaults work | You can't run the check now, for example offline |
 | `--dry-run` | Print the `sbx` commands instead of running them. Checks nothing | To preview, or to register by hand |
 

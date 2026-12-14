@@ -18,9 +18,10 @@ command here **on the host**, unless the step says you are inside a sandbox.
    (or `brew install ricardodantas/tap/sbx-tools`, `cargo binstall sbx-tools`).
 2. `sbx-tools setup`. It adds `eval "$(sbx-tools shell-init)"` to the shell
    rc, adds `ghcr.io/ricardodantas/sbx-tools/` to sbx's `kit.allowedSources`
-   (an empty list `[]` it leaves alone and prints the command to run)
-   and installs this skill (`--no-skill` skips that); re-running it changes
-   nothing. The hook loads in a new shell, so in the current one call
+   (an empty list `[]` it leaves alone and prints the command to run),
+   registers again any sbx-tools MCP server that sbx starts from an old
+   version's path (`--no-mcp-refresh` skips that) and installs this skill
+   (`--no-skill` skips that); re-running it changes nothing. The hook loads in a new shell, so in the current one call
    `sbx-tools run …` directly.
 
 Done when `sbx-tools setup` reports the shell hook and the kit images as
@@ -79,10 +80,14 @@ its command and arguments); in the sandbox, your tools should include
 `delegate`, `delegation_result`, `list_delegations` and
 `remove_delegation`. If they don't, the sandbox was made without the
 server: the user runs `sbx mcp load sbx-tools --sandbox <name>`. After an
-upgrade of sbx-tools, sbx keeps running the path it stored at `sbx mcp add`
-(for example an old mise version folder): if `sbx mcp inspect` shows the old
-version, the user runs `sbx mcp rm sbx-tools` and adds it again (for the
-1Password server: the same `op-mcp add` with `--replace`).
+upgrade of sbx-tools, `sbx-tools setup` (run by the installers) registers
+again any sbx-tools server that sbx starts by a full path to an old version,
+keeping its arguments; `sbx-tools mcp refresh [--dry-run]` does it by hand.
+One registered as the name `sbx-tools` needs nothing: sbx looks it up on its
+PATH at each start. Either way, a server already running for a sandbox
+keeps the old version (and one registered again has its tools refused)
+until the user runs `sbx mcp load NAME --sandbox <name>`; restarting the
+sandbox isn't enough.
 
 The caller can be any agent whose sandbox loads sbx's MCP gateway (omp
 and agy do; Docker documents claude, codex, devin, kiro and opencode; only

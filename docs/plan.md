@@ -613,11 +613,9 @@ user opted in. Shipped in sbx-tools 1.11.0.
 
 - [x] **11.1** `--allow-sandbox` and the `sandbox` argument, with tests
   and docs, including how to check the registration (`sbx mcp ls`,
-  `sbx mcp inspect`, the tools in the sandbox) and the upgrade catch: `sbx
-  mcp add --command sbx-tools` stores the path `sbx-tools` resolved to, so a
-  registration made from a versioned install folder (mise) keeps running
-  the old version until it is added again; `op-mcp add` registers the
-  first `sbx-tools` on `PATH` by its full path, with the same effect.
+  `sbx mcp inspect`, the tools in the sandbox) and the upgrade catch (corrected in
+  Phase 12: a bare `--command sbx-tools` follows upgrades; a full path into
+  a versioned folder, as `op-mcp add` could write, doesn't).
 
   *Result:* in sandboxes made for the test (sbx 0.56), `sbx ls` showed the
   agent column `omp` and `agy` for sandboxes of the omp and agy templates
@@ -641,6 +639,76 @@ user opted in. Shipped in sbx-tools 1.11.0.
   refused it; a `workspace` in a subfolder of its mount ran there (`pwd`
   gave that folder); an omp sandbox named with `agent: copilot` was
   refused. The test sandboxes were removed.
+
+### Phase 12: MCP registrations follow upgrades
+
+Users read the "after upgrading" notes (register `sbx-tools` again when
+`sbx mcp inspect` shows an old version's path) and asked for it to happen
+by itself. Shipped in sbx-tools 1.14.0. Facts first, from throwaway
+registrations of a fake server and a throwaway sandbox (sbx 0.56, macOS):
+
+- sbx keeps each registration in
+  `~/Library/Application Support/com.docker.sandboxes/sandboxes/sandboxd/mcp/servers/<name>.json`:
+  the `--command` and `--args` as given (`request`, and `spec.Command`) plus
+  a `spec.ResolvedCommand` that `add` looked up on the CLI's `PATH`.
+  Symlinks are not resolved: a command found through a `latest` symlink
+  stays `.../latest/...`.
+- At each server start the daemon runs `spec.Command`, not
+  `ResolvedCommand` (its log shows the command it connects to). A bare name
+  is looked up on the daemon's `PATH` then: a name only on the CLI's
+  `PATH` failed with "executable file not found in $PATH". An absolute
+  path, through a symlink or to a plain wrapper script, is kept and run as
+  is, so retargeting the symlink between `add` and the start ran the new
+  target. `ResolvedCommand`, the `Resolved:` line of `sbx mcp inspect`, is
+  for display.
+- So the delegation server, registered as `--command sbx-tools`, already
+  follows upgrades (on this host the daemon's `PATH` has mise's shims).
+  What doesn't is a full path into one version's folder, which
+  `op-mcp add` wrote whenever the first `sbx-tools` on `PATH` was one
+  (mise's `installs/<tool>/<version>`). Homebrew's `/opt/homebrew/bin`
+  link (to `Cellar/<version>/bin`) and the install script's
+  `~/.local/bin` are stable paths, by the same rule.
+- A running server process lives in the daemon's gateway, not the
+  sandbox: after retargeting, the old process kept answering, also after
+  `sbx stop` and a restart (the log says "reusing existing gateway").
+  `sbx mcp load NAME --sandbox SB` on a loaded server starts a new process.
+- `sbx mcp add` over an existing name replaces it (no `rm` needed; `rm`
+  without `--force` refuses without a terminal). With the same command
+  and args, loaded sandboxes keep working; with a different one, the
+  gateway fails closed ("backend registration changed; failing closed",
+  tool calls denied, tools still listed), also after a sandbox restart,
+  until `sbx mcp load` again. No sbx command lists which sandboxes load a
+  server.
+
+| Question | Decision |
+| --- | --- |
+| Fix | `sbx-tools mcp refresh`, run by `setup` (which the install script, mise's postinstall and Homebrew's caveat run after an upgrade). Registering a stable path alone can't help a registration that already names a versioned one |
+| What is stale | A local server whose command's file name is `sbx-tools` and whose first argument is `mcp` or `op-mcp`, given as a full path that no longer exists or that resolves to another sbx-tools binary. A bare name, a relative path, a launcher (a script, or a link to another program such as a mise shim) and this binary are left alone; so is every other server |
+| What it registers | The first `sbx-tools` on `PATH` that resolves to this binary (Homebrew's link, `~/.local/bin`, mise's `latest`), else the path it runs from. `op-mcp add` uses the same rule, so it no longer registers an `sbx-tools` on `PATH` that isn't the one running |
+| How | `sbx mcp add NAME --command NEW --args <the same args, CSV-quoted>`, over the old one, so a failed add leaves it in place. Only stale ones, so nothing changes when nothing is stale. The arguments are never printed (they're the user's server flags) |
+| Loaded sandboxes | The output names each server registered again and the `sbx mcp load` that sandboxes need; `setup` also notes that a running server keeps the old version until loaded again |
+| Opt-out and preview | `setup --no-mcp-refresh`; `mcp refresh --dry-run`; `mcp refresh NAME...` for some servers only. In `setup` a failure only warns |
+
+- [x] **12.1** `sbx-tools mcp refresh` and the `setup` step, with tests
+  and docs.
+
+  *Result:* unit tests cover what counts as an sbx-tools server, the five
+  outcomes, the path chosen, and reading `sbx mcp ls --json` and
+  `sbx mcp inspect --json`. `tests/sbx-tools-mcp-refresh.test.sh`
+  (14 tests) runs the binary against a fake `sbx`: an old binary and a
+  missing one registered again with the same CSV-quoted args (no `rm`, the
+  token reference never printed, write flags older releases wrote kept), current, by-name and shim registrations
+  and other servers left alone, `--dry-run`, names, the fallback to the
+  running binary, a failed add, the server still starting with flags, and
+  `setup` (step output, silence without sbx-tools servers, a warning when
+  `sbx mcp ls` fails, `--no-mcp-refresh`). End to end with the real `sbx`:
+  a throwaway registration of a copy of the built binary in a versioned
+  folder, loaded into a throwaway sandbox, then the copy removed;
+  `mcp refresh NAME` registered the built binary, the sandbox's tool call
+  was refused until `sbx mcp load`, then `list_delegations` answered; a
+  second run said "up to date". `--dry-run` over all registrations
+  classified the existing ones without changing them. The throwaway
+  registrations and sandbox were removed.
 
 ## Lessons carried over from `sandbox-dev`
 

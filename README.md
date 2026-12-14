@@ -189,7 +189,7 @@ Binaries are also on the
 
 ### What `sbx-tools setup` does
 
-It runs the three steps below and is safe to run again. To do them by hand
+It runs the four steps below and is safe to run again. To do them by hand
 instead:
 
 1. **Load the shell hook.** Add this to your shell rc (`~/.zshrc`, or
@@ -212,7 +212,14 @@ instead:
    $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardodantas/sbx-tools/"]'
    ```
 
-3. **Install the agent skill** ([below](#agent-skill)) with the skills CLI,
+3. **Keep MCP registrations current.** After an upgrade, an sbx-tools MCP
+   server (delegation or 1Password) that `sbx` starts by a full path to an
+   old version, such as mise's folder for that version, is registered again
+   to run the new one, with the same arguments; nothing else is touched.
+   `--no-mcp-refresh` skips this step. By hand: `sbx-tools mcp refresh`
+   (`--dry-run` to preview).
+
+4. **Install the agent skill** ([below](#agent-skill)) with the skills CLI,
    for the coding agents it finds on your machine. It needs `npx` (Node.js);
    without it, setup prints the command. Setup pins the skills CLI version,
    takes the skill from the release tag of your sbx-tools version, and runs
@@ -396,12 +403,17 @@ allow the sandbox you delegate from.
 `sbx mcp load sbx-tools --sandbox NAME`, or create the sandbox with
 `--static-mcp sbx-tools`.
 
-**After upgrading sbx-tools**, check `sbx mcp inspect sbx-tools`: sbx stores
-the full path `sbx-tools` resolved to when you added it. If that path names
-the old version (mise installs each version in its own folder), run
-`sbx mcp rm sbx-tools` and add it again. The same goes for the 1Password
-server: `op-mcp add` registers the first `sbx-tools` on `PATH` by its full
-path, so run `op-mcp add ... --replace` again.
+**After upgrading sbx-tools**, nothing to redo by hand. Registered as
+`--command sbx-tools`, sbx looks the name up on its own `PATH` each time it
+starts the server, so it finds the new binary (the `Resolved:` path in
+`sbx mcp inspect` is only what it meant at `add`). A registration by a full
+path into an old version's folder (mise keeps one per version), such as the
+one `op-mcp add` made, is registered again by `sbx-tools setup`, which the
+installers run after an upgrade; `sbx-tools mcp refresh` does it by hand.
+Sandboxes that have the server running keep the old version, and refuse a
+server registered again, until you run
+`sbx mcp load sbx-tools --sandbox NAME` (restarting the sandbox isn't
+enough).
 
 The delegated agent needs its own sign-in, set up once on the host:
 

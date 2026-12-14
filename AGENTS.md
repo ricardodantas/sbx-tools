@@ -21,7 +21,9 @@ Before changing something, read the design doc for the part you touch:
   fake `sbx` where they need one
 - install and setup: `install.sh` only downloads, checks and calls
   `sbx-tools setup` (`cli/src/setup.rs`), which owns the shell rc,
-  `kit.allowedSources` and skill (`npx skills add`) steps; Homebrew's caveats and mise's `--postinstall`
+  `kit.allowedSources`, MCP refresh (`cli/src/mcp_refresh.rs`: register
+  sbx-tools servers that run an old binary again) and skill
+  (`npx skills add`) steps; Homebrew's caveats and mise's `--postinstall`
   point at the same command. Tests: `tests/install.test.sh`,
   `tests/sbx-tools-setup.test.sh`
 - [skills/sbx-tools/SKILL.md](skills/sbx-tools/SKILL.md), the agent skill:

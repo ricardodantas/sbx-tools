@@ -169,29 +169,37 @@ $ sbx mcp load sbx-tools --sandbox NAME
 
 ### After upgrading sbx-tools
 
-`sbx mcp add --command sbx-tools` stores the full path that `sbx-tools`
-resolved to when you added it, and sbx keeps starting that file. When the
-path is a folder for one version (mise, for example, installs each version
-in a folder named after it), an upgrade doesn't reach the registration,
-and sandboxes keep running the old server. After an upgrade, check the
-path:
+sbx stores the `--command` you gave `sbx mcp add` as you wrote it, and
+runs it each time it starts the server:
+
+- **The name `sbx-tools`**, as above: sbx looks it up on its own `PATH`
+  when it starts the server, so it finds the upgraded binary. The
+  `Resolved:` path in `sbx mcp inspect` is what the name meant when you
+  added it, shown for reference; it may still name an old version.
+- **A full path** runs that file. A stable one, such as Homebrew's
+  `/opt/homebrew/bin/sbx-tools`, `~/.local/bin/sbx-tools` from the install
+  script or mise's `latest` folder, reaches the new version. A path into
+  one version's folder, such as mise's `installs/<tool>/<version>/`, keeps
+  running the old version, and fails once that version is removed.
+
+`sbx-tools setup` registers the stale ones again, with the same arguments,
+and the install script, mise and Homebrew's reminder all run it after an
+upgrade. It only changes sbx-tools servers (`mcp` and `op-mcp`) whose full
+path isn't the sbx-tools you just installed, and says what it changed. To
+check or do it by hand:
 
 ```console
-$ sbx mcp inspect sbx-tools
+$ sbx-tools mcp refresh --dry-run   # what would change
+$ sbx-tools mcp refresh             # register the stale ones again
 ```
 
-If it shows the old version's path, register it again:
+An upgrade doesn't reach sandboxes that have the server running: the
+server keeps the old version until you load it again, and restarting the
+sandbox doesn't restart it. A server that was registered again is worse
+off until then: sandboxes that had it loaded refuse its tools. In both
+cases, load it again with `sbx mcp load sbx-tools --sandbox NAME`.
 
-```console
-$ sbx mcp rm sbx-tools
-$ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
-```
-
-The [1Password server](/docs/guides/1password/) has the same catch:
-`sbx-tools op-mcp add` registers the first `sbx-tools` on your `PATH` (or
-the running binary) by its full path, so after an upgrade run the same
-`op-mcp add` again with `--replace` if `sbx mcp inspect` shows an old
-version's path.
+The [1Password server](/docs/guides/1password/) works the same way.
 
 ## Use it in a sandbox
 

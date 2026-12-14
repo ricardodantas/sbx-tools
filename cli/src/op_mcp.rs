@@ -530,7 +530,7 @@ fn server_args(o: &Options, name: &str) -> Vec<String> {
 
 /// sbx reads `--args` as one CSV record: quote a value with a comma or a
 /// quote in it.
-fn csv_join(args: &[String]) -> String {
+pub(crate) fn csv_join(args: &[String]) -> String {
     args.iter()
         .map(|a| {
             if a.contains([',', '"', '\n']) {
@@ -560,18 +560,10 @@ fn shell_words(words: &[&str]) -> String {
         .join(" ")
 }
 
-/// This program as sbx should start it: the `sbx-tools` on PATH (a stable
-/// path, such as Homebrew's link, that survives upgrades), else this binary.
+/// This program as sbx should start it: a stable path to this binary on
+/// PATH (such as Homebrew's link), else the path it runs from.
 fn self_path() -> Result<PathBuf> {
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            let p = dir.join("sbx-tools");
-            if p.is_file() && p.is_absolute() {
-                return Ok(p);
-            }
-        }
-    }
-    std::env::current_exe().context("cannot find the sbx-tools binary")
+    crate::mcp_refresh::command_path()
 }
 
 /// Names of the MCP servers sbx has registered.

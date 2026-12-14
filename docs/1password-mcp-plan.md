@@ -312,7 +312,9 @@ mistakes only showed when a sandbox first used the server.
   `--args` list built for it: CSV-quoted values, `--allow-write` implied by
   any write flag, write vaults added to `--vault`, `--op-bin` and
   `--token-file` made absolute, and `--command` the `sbx-tools` on `PATH`
-  (a link that survives upgrades). It refuses an existing name unless
+  (a link that survives upgrades; since 1.14.0, the first one that is the
+  running binary, and `sbx-tools mcp refresh`, run by `setup`, registers
+  a versioned path again after an upgrade, plan Phase 12). It refuses an existing name unless
   `--replace`; `--dry-run` prints the commands; `--no-check` skips the
   check. `sbx-tools op-mcp` with flags and no subcommand is still the
   server, so existing registrations keep working.
