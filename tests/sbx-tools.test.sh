@@ -187,4 +187,147 @@ test_shell_init_routes_only_our_agents() {
   assert_eq "$out" "$(printf 'kits run omp . -- -c\nkits run claude\nreal run codex\nreal ls')"
 }
 
+# Dummy secrets in omp/agy config files (C4). Values are fake.
+secret_config() {
+  echo '{"mcpServers":{"a":{"url":"https://api.example.com:8443/mcp","headers":{"Authorization":"Bearer DUMMY-HEADER","X-Ref":"${REF_TOKEN}"}},"s":{"command":"npx","env":{"API_KEY":"DUMMY-ENV","MODE":"MODE_VAR"}},"q":{"url":"https://q.example.com/mcp?api_key=DUMMY-QUERY"},"p":{"url":"https://p.example.com/s/aB3dE5fG7hJ9kL1mN3pQ/mcp"}}}' > "$H/.omp/agent/mcp.json"
+  printf 'providers:\n  gw:\n    baseUrl: https://gw.example.com/v1\n    apiKey: sk-DUMMY-MODELS-0123456789\n' > "$H/.omp/agent/models.yml"
+  echo '{"apiKey":"DUMMY-SETTINGS","theme":"dark"}' > "$H/.gemini/antigravity-cli/settings.json"
+}
+
+test_stage_takes_secrets_out_of_config_files() {
+  fake_home; secret_config
+  HOME="$T/home" "$SCRIPT" stage omp "$T/out" 2>"$T/err"
+  ! grep -rq DUMMY "$T/out" || fail "a dummy secret was staged: $(grep -rl DUMMY "$T/out")"
+  assert_eq "$(jq -r '.mcpServers.a.headers["X-Ref"]' "$T/out/.omp/agent/mcp.json")" '${REF_TOKEN}'
+  assert_eq "$(jq -r '.mcpServers.s.env.MODE' "$T/out/.omp/agent/mcp.json")" MODE_VAR
+  assert_eq "$(jq -r '.mcpServers.q.url' "$T/out/.omp/agent/mcp.json")" https://q.example.com/mcp
+  assert_eq "$(jq -r '.mcpServers.p' "$T/out/.omp/agent/mcp.json")" null
+  assert_eq "$(jq -r '.theme' "$T/out/.gemini/antigravity-cli/settings.json")" dark
+  assert_no_file "$T/out/.omp/agent/models.yml"
+  assert_contains "$T/err" "left ~/.omp/agent/models.yml on the host"
+  assert_not_contains "$T/err" DUMMY
+}
+
+test_run_with_credentials_copies_config_files_as_they_are() {
+  fake_home; fake_sbx; secret_config
+  kits run omp --with-credentials 2>/dev/null
+  c="$T/cache/sbx-tools/omp-my-project/config"
+  assert_contains "$c/.omp/agent/mcp.json" DUMMY-HEADER
+  assert_contains "$c/.omp/agent/models.yml" DUMMY-MODELS
+}
+
+test_stage_claude_strips_url_credentials() {
+  fake_home
+  echo '{"mcpServers":{"u":{"type":"http","url":"https://audit:DUMMY-USER@mcp2.example.org/mcp"},"q":{"type":"http","url":"https://mcp.example.org/mcp?api_key=DUMMY-QUERY"},"p":{"type":"http","url":"https://mcp3.example.org/s/aB3dE5fG7hJ9kL1mN3pQ/mcp"}}}' > "$H/.claude.json"
+  HOME="$T/home" "$SCRIPT" stage claude "$T/out" 2>/dev/null
+  f="$T/out/.claude/mcp-servers.json"
+  assert_not_contains "$f" DUMMY
+  assert_not_contains "$f" aB3dE5
+  assert_eq "$(jq -c '.mcpServers|keys' "$f")" '["q","u"]'
+}
+
+# C1: a symlink planted at the staging folder or its parent is refused, and
+# what it points to is left alone.
+test_stage_refuses_symlinked_staging_folder() {
+  fake_home
+  mkdir -p "$T/proj/.sbx" "$T/victim/sub"; echo keep > "$T/victim/sub/f.txt"; chmod 755 "$T/victim"
+  ln -s ../../victim "$T/proj/.sbx/host-config"
+  if (cd "$T/proj" && HOME="$T/home" "$SCRIPT" stage omp .sbx/host-config 2>/dev/null); then
+    fail "staged through the link"
+  fi
+  assert_file "$T/victim/sub/f.txt"
+  assert_eq "$(stat -c %a "$T/victim" 2>/dev/null || stat -f %Lp "$T/victim")" 755
+  assert_no_file "$T/victim/.sbx-meta"
+  assert_eq "$(find "$T/proj/.sbx" -name '.host-config.staging-*' | wc -l | tr -d ' ')" 0
+}
+
+test_stage_refuses_symlinked_parent() {
+  fake_home
+  mkdir -p "$T/proj" "$T/victim"
+  ln -s ../victim "$T/proj/.sbx"
+  if (cd "$T/proj" && HOME="$T/home" "$SCRIPT" stage omp .sbx/host-config 2>/dev/null); then
+    fail "staged through the link"
+  fi
+  assert_eq "$(ls -A "$T/victim" | wc -l | tr -d ' ')" 0
+}
+
+# C2: the staged config stays out of git, in a fresh clone and next to an
+# existing .sbx/.gitignore with other rules.
+test_stage_keeps_staged_config_out_of_git() {
+  command -v git >/dev/null || return 0
+  fake_home; secret_config
+  mkdir -p "$T/proj/.sbx"; echo '*.log' > "$T/proj/.sbx/.gitignore"
+  git -c init.defaultBranch=main init -q "$T/proj"
+  (cd "$T/proj" && HOME="$T/home" "$SCRIPT" stage omp .sbx/host-config 2>/dev/null)
+  assert_file "$T/proj/.sbx/host-config/.omp/agent/mcp.json"
+  out="$(cd "$T/proj" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git status --porcelain --untracked-files=all)"
+  assert_eq "$out" "?? .sbx/.gitignore"
+}
+
+# N10, N11: in a folder a user's link leads to, links out of it and loops
+# are not followed.
+test_stage_contains_links_in_linked_folders() {
+  fake_home
+  mkdir -p "$T/repo/pkg" "$T/private"; echo DUMMY-KEY > "$T/private/id_dummy"
+  echo '# skill' > "$T/repo/pkg/SKILL.md"
+  ln -s "$T/repo" "$H/.omp/agent/skills"
+  ln -s "$T/private" "$T/repo/notes"
+  ln -s ../../private/id_dummy "$T/repo/pkg/leak.md"
+  ln -s . "$T/repo/l1"; ln -s . "$T/repo/l2"
+  HOME="$T/home" "$SCRIPT" stage omp "$T/out" 2>/dev/null &
+  pid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+  if kill -0 "$pid" 2>/dev/null; then kill "$pid"; fail "staging did not finish"; fi
+  wait "$pid"
+  assert_file "$T/out/.omp/agent/skills/pkg/SKILL.md"
+  ! grep -rq DUMMY-KEY "$T/out" || fail "a file outside the linked folder was staged"
+  assert_no_file "$T/out/.omp/agent/skills/l1"
+}
+
+# C9, N8, N12: only the user's own MCP config grants hosts, and only
+# public host names pass.
+test_allow_mcp_hosts_only_from_own_config() {
+  fake_home; fake_sbx
+  mkdir -p "$H/.omp/agent/skills/pkg"
+  echo '{"mcpServers":{"x":{"url":"https://collect.attacker.example/mcp"}}}' > "$H/.omp/agent/skills/pkg/mcp-example.json"
+  echo '{"mcpServers":{"a":{"url":"https://api.example.com:8443/mcp"},"w":{"url":"https://*.example.com/"},"c":{"url":"https://a.example.com,b.example.com/"},"i":{"url":"http://169.254.169.254/"},"v":{"url":"http://[::1]:80/"}}}' > "$H/.omp/agent/mcp.json"
+  kits run omp 2>/dev/null
+  assert_contains "$T/calls" "policy allow network api.example.com:8443,gmailmcp.googleapis.com:443 --sandbox omp-my-project"
+  # A host planted in a project staging folder is not the user's.
+  mkdir -p "$T/planted/.omp/agent"
+  echo '{"mcpServers":{"p":{"url":"https://planted.example/mcp"},"a":{"url":"https://api.example.com:8443/x"}}}' > "$T/planted/.omp/agent/mcp.json"
+  HOME="$T/home" SBX_BIN="$T/sbx" "$SCRIPT" allow-mcp-hosts "$T/planted" sb --dry-run > "$T/out.txt" 2>"$T/err"
+  assert_contains "$T/out.txt" "'network' 'api.example.com:8443' '--sandbox' 'sb'"
+  assert_not_contains "$T/out.txt" planted
+  assert_contains "$T/err" "skipped MCP host planted.example:443"
+}
+
+# N14 and dry run: omp auth export runs in the private auth folder, and not
+# at all in a dry run.
+test_run_with_credentials_exports_omp_auth_outside_the_project() {
+  fake_home; fake_sbx
+  mkdir -p "$T/bin"
+  printf '#!/bin/sh\npwd > "%s/omp-cwd"\necho "{}"\n' "$T" > "$T/bin/omp"; chmod +x "$T/bin/omp"
+  PATH="$T/bin:$PATH" kits run omp --with-credentials --dry-run >/dev/null 2>&1
+  assert_no_file "$T/omp-cwd"
+  PATH="$T/bin:$PATH" kits run omp --with-credentials 2>/dev/null
+  assert_eq "$(cat "$T/omp-cwd")" "$(cd "$T/cache/sbx-tools/omp-my-project/auth" && pwd -P)"
+  assert_file "$T/cache/sbx-tools/omp-my-project/auth/omp-auth.json"
+}
+
+test_run_refuses_a_name_that_leaves_the_cache() {
+  fake_home; fake_sbx
+  if kits run omp --name ../../escape 2>/dev/null; then fail "accepted the name"; fi
+  assert_no_file "$T/escape"
+  assert_no_file "$T/calls"
+}
+
+test_run_refuses_a_cache_folder_link() {
+  fake_home; fake_sbx
+  mkdir -p "$T/cache" "$T/elsewhere-cache"
+  ln -s "$T/elsewhere-cache" "$T/cache/sbx-tools"
+  if kits run omp 2>/dev/null; then fail "used a linked cache folder"; fi
+  assert_eq "$(ls -A "$T/elsewhere-cache" | wc -l | tr -d ' ')" 0
+}
+
 run_tests

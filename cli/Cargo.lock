@@ -193,6 +193,7 @@ dependencies = [
  "anyhow",
  "clap",
  "dialoguer",
+ "libc",
  "serde_json",
 ]
 

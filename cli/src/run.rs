@@ -49,6 +49,24 @@ pub fn sanitize_name(raw: &str) -> String {
     out.trim_matches('-').chars().take(63).collect()
 }
 
+/// Refuse a `--name` that could leave the cache folder or isn't a sandbox
+/// name: letters, digits, `.`, `_` and `-`, not starting with `.` or `-`.
+fn check_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 63
+        && !name.starts_with(['.', '-'])
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if !ok {
+        bail!(
+            "--name {name:?}: use up to 63 letters, digits, '.', '_' and '-', \
+             not starting with '.' or '-'"
+        );
+    }
+    Ok(())
+}
+
 fn cache_dir() -> Result<PathBuf> {
     let base = match std::env::var_os("XDG_CACHE_HOME") {
         Some(d) if !d.is_empty() => PathBuf::from(d),
@@ -180,9 +198,14 @@ fn run_cmd_to(dry_run: bool, args: &[String], quiet: bool, to_stderr: bool) -> R
     Ok(status.success())
 }
 
-/// Allow the remote MCP hosts in `config` for sandbox `name`.
+/// Allow the remote MCP hosts in `config` for sandbox `name`: those its MCP
+/// config files name that your own host config names too.
 pub fn allow_mcp_hosts(config: &Path, name: &str, dry_run: bool) -> Result<()> {
-    let hosts = stage::mcp_hosts(config).join(",");
+    allow_hosts(&[config], name, dry_run)
+}
+
+fn allow_hosts(dirs: &[&Path], name: &str, dry_run: bool) -> Result<()> {
+    let hosts = stage::mcp_hosts(dirs)?.join(",");
     if hosts.is_empty() {
         return Ok(());
     }
@@ -345,6 +368,9 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("workspace");
+    if let Some(n) = &r.name {
+        check_name(n)?;
+    }
     let name = r
         .name
         .clone()
@@ -359,23 +385,7 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
     // attach to, a sandbox made for another folder.
     let exists = reusable_sandbox(&name, &ws_abs)?;
 
-    let cache = cache_dir()?;
-    let dir = cache.join(&name);
-    let (config, auth) = (dir.join("config"), dir.join("auth"));
-    std::fs::create_dir_all(&dir)?;
-    for d in [&cache, &dir] {
-        std::fs::set_permissions(d, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    }
-    if r.no_sync {
-        stage::empty_private_dir(&config)?;
-    } else {
-        stage::stage(template, &config)?;
-    }
-    if r.with_credentials {
-        stage::stage_credentials(template, &auth)?;
-    } else {
-        stage::empty_private_dir(&auth)?;
-    }
+    let (config, auth) = stage_dirs(template, &name, r)?;
 
     let sbx = sbx_bin();
     if !exists || r.dry_run {
@@ -399,8 +409,35 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
         }
     }
 
-    allow_mcp_hosts(&config, &name, r.dry_run)?;
+    let staged: &[&Path] = if r.with_credentials {
+        &[&config, &auth]
+    } else {
+        &[&config]
+    };
+    allow_hosts(staged, &name, r.dry_run)?;
     Ok((name, exists))
+}
+
+/// Stage config (and, with --with-credentials, sign-ins) into the private
+/// cache folders of sandbox `name`; returns them (config, auth). Refuses a
+/// cache folder that is a symlink or belongs to another user.
+fn stage_dirs(template: &str, name: &str, r: &RunArgs) -> Result<(PathBuf, PathBuf)> {
+    let cache = cache_dir()?;
+    let dir = cache.join(name);
+    stage::private_dir(&cache)?;
+    stage::private_dir(&dir)?;
+    let (config, auth) = (dir.join("config"), dir.join("auth"));
+    if r.no_sync {
+        stage::empty_private_dir(&config)?;
+    } else {
+        stage::stage_with(template, &config, r.with_credentials)?;
+    }
+    if r.with_credentials {
+        stage::stage_credentials(template, &auth, r.dry_run)?;
+    } else {
+        stage::empty_private_dir(&auth)?;
+    }
+    Ok((config, auth))
 }
 
 pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
