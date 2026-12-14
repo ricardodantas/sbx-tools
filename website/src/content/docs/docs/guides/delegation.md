@@ -8,6 +8,12 @@ description: Hand a task from one sandboxed agent to another coding agent in its
 agent (omp, agy, or any agent sbx runs) in another sandbox and get the
 answer back.
 
+By default, `delegate` creates a sandbox of its own for each agent and
+folder, named `dlg-<agent>-<folder>`, even when you name a sandbox in your
+prompt. To have it run tasks in a sandbox you already have, such as
+`omp-sbx`, register the server with `--allow-sandbox NAME`: see
+[Use a sandbox you already have](#use-a-sandbox-you-already-have).
+
 Use it to get a second opinion from another agent or model, or to run a
 long task beside your session. For work you want to watch, start that agent
 yourself with `sbx run` instead.
@@ -78,8 +84,10 @@ Which agents load the gateway:
   don't say. Load the server, then ask the agent to list its MCP tools. If
   `delegate` isn't there, that agent can't delegate.
 
-The agent that does the task starts with no MCP servers
-(`--static-mcp none`), so it can't hand the task on again.
+A sandbox `delegate` creates starts with no MCP servers
+(`--static-mcp none`), so the agent in it can't hand the task on again. A
+sandbox of yours that you allow with `--allow-sandbox` keeps its own MCP
+servers: see [the risks](#what-a-task-in-your-sandbox-can-reach).
 
 ## Register it
 
@@ -90,6 +98,7 @@ $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
 | Option | Use it when | Without it |
 | --- | --- | --- |
 | `--allow-root DIR` | Delegated agents should work on your real projects under `DIR`. Repeat it for more folders | Every delegation works in an empty scratch folder, and a `workspace` argument is refused |
+| `--allow-sandbox NAME` | Tasks may run in `NAME`, a sandbox you made yourself, when the caller names it. Repeat it for more sandboxes | `delegate` refuses a `sandbox` argument and always uses its own `dlg-` sandboxes |
 | `--rex` | You want to watch each run live in a Rex pane on the host | Runs only write to a log file (below) |
 
 `--args` is one comma-separated list, so repeat the flag inside it:
@@ -121,6 +130,52 @@ $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--
 $ sbx mcp rm sbx-tools
 $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--allow-root,$HOME/work
 ```
+
+### Check that it's registered
+
+On the host, `sbx mcp ls` lists `sbx-tools` as `ready`, and
+`sbx mcp inspect sbx-tools` shows the command it runs and its arguments:
+
+```console
+$ sbx mcp ls
+$ sbx mcp inspect sbx-tools
+```
+
+In the sandbox, ask the agent which MCP tools it has: run `/mcp` in
+Claude, or ask "list your MCP tools". It should show `delegate`,
+`delegation_result`, `list_delegations` and `remove_delegation`. If they
+are missing, the sandbox was made without the server: load it into that
+sandbox, or create the sandbox again with `--static-mcp sbx-tools`:
+
+```console
+$ sbx mcp load sbx-tools --sandbox NAME
+```
+
+### After upgrading sbx-tools
+
+`sbx mcp add --command sbx-tools` stores the full path that `sbx-tools`
+resolved to when you added it, and sbx keeps starting that file. When the
+path is a folder for one version (mise, for example, installs each version
+in a folder named after it), an upgrade doesn't reach the registration,
+and sandboxes keep running the old server. After an upgrade, check the
+path:
+
+```console
+$ sbx mcp inspect sbx-tools
+```
+
+If it shows the old version's path, register it again:
+
+```console
+$ sbx mcp rm sbx-tools
+$ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
+```
+
+The [1Password server](/docs/guides/1password/) has the same catch:
+`sbx-tools op-mcp add` registers the first `sbx-tools` on your `PATH` (or
+the running binary) by its full path, so after an upgrade run the same
+`op-mcp add` again with `--replace` if `sbx mcp inspect` shows an old
+version's path.
 
 ## Use it in a sandbox
 
@@ -178,13 +233,66 @@ longer is stopped and returns the end of its output.
 Without `workspace`, the agent works in an empty scratch folder kept on the
 host under `~/.cache/sbx-tools/delegations/scratch/`.
 
+### Use a sandbox you already have
+
+> Ask omp-sbx to review the changes in this repository and list what it
+> would fix.
+
+Without `--allow-sandbox`, this starts a new `dlg-omp-...` sandbox. To
+have the task run in `omp-sbx` itself, allow it when you register the
+server (repeat the flag for more sandboxes):
+
+```console
+$ sbx mcp rm sbx-tools
+$ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--allow-sandbox,omp-sbx
+```
+
+Your agent then sends the sandbox's name, and can leave `agent` out:
+
+```json
+{ "sandbox": "omp-sbx", "task": "Review the uncommitted changes in this repository and list what you would fix." }
+```
+
+- **Opt-in only.** A `sandbox` the server wasn't registered with is
+  refused, with the flag that would allow it. `delegate` never falls back
+  to a new sandbox when `sandbox` is given.
+- **Its own agent.** The agent is read from `sbx ls`. If the caller also
+  passes an `agent` that differs, the task is refused. The sandbox's agent
+  must be one `delegate` can run (the table above), so a `shell` sandbox is
+  refused.
+- **Its own workspace.** The task runs in the sandbox's primary workspace
+  (`sbx exec -w`). A `workspace` argument must be inside an `--allow-root`
+  folder and already mounted in that sandbox at the same path; otherwise
+  it's refused.
+- **Stopped sandboxes.** `sbx exec` starts a stopped sandbox (about a
+  second) and leaves it running afterwards.
+- **Never removed.** The server doesn't create, stop or remove your
+  sandbox. `list_delegations` shows it as a user sandbox, and
+  `remove_delegation` refuses it. Names starting with `dlg-` can't be
+  allowed: those are the sandboxes the server makes itself.
+
+#### What a task in your sandbox can reach
+
+The task runs with that sandbox's own config, sign-ins and MCP servers,
+not the bare setup a `dlg-` sandbox gets. The agent there can use every
+MCP server loaded in it: the [1Password server](/docs/guides/1password/)
+if you loaded it, and `sbx-tools` itself, so it can hand tasks on again
+(a loop). Each server process runs at most 4 tasks at once, which limits
+a loop but doesn't stop it.
+
+The server can't tell which sandbox is calling it: sbx gives a local
+(stdio) MCP server no caller identity. So it can't refuse the caller's own
+sandbox. Don't allow the sandbox you delegate from, and allow only
+sandboxes whose MCP servers you'd let a delegated task use.
+
 ### Clean up delegated sandboxes
 
 > List the delegations, then remove dlg-omp-myproject.
 
 `list_delegations` and `remove_delegation` only see sandboxes for folders
-this server allows. Each server keeps at most 12 delegated sandboxes, so
-remove the ones you're done with. All four tools are in the
+this server allows, plus the sandboxes you allowed with `--allow-sandbox`,
+which are listed but never removed. Each server keeps at most 12 delegated
+sandboxes, so remove the ones you're done with. All four tools are in the
 [MCP tools reference](/docs/reference/mcp-tools/#delegation-mcp).
 
 ## Follow a run on the host
@@ -221,7 +329,9 @@ clipboard, screen). It stops following the log when the run ends.
   mise kit, like `sbx run`; the other agents' sandboxes get neither. None
   gets your host sign-ins; sign-ins come from sbx (above).
 - The tools never run a host command and only touch sandboxes for folders
-  this server allows.
+  this server allows, and the sandboxes you named with `--allow-sandbox`.
+  Those run tasks with their own config, sign-ins and MCP servers, and are
+  never created, stopped or removed by the server.
 - A delegated agent sees only its workspace and the task text, nothing else
   from the conversation.
 

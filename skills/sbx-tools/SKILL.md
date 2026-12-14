@@ -73,7 +73,16 @@ mise; `--kit REF` repeatable, `--no-kits`, `--name`, `--force`). Without
 On the host, once:
 `sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev`,
 then start the caller with `--static-mcp sbx-tools` or
-`sbx mcp load sbx-tools --sandbox <name>`.
+`sbx mcp load sbx-tools --sandbox <name>`. To check it: `sbx mcp ls` on
+the host lists `sbx-tools` as `ready` (`sbx mcp inspect sbx-tools` shows
+its command and arguments); in the sandbox, your tools should include
+`delegate`, `delegation_result`, `list_delegations` and
+`remove_delegation`. If they don't, the sandbox was made without the
+server: the user runs `sbx mcp load sbx-tools --sandbox <name>`. After an
+upgrade of sbx-tools, sbx keeps running the path it stored at `sbx mcp add`
+(for example an old mise version folder): if `sbx mcp inspect` shows the old
+version, the user runs `sbx mcp rm sbx-tools` and adds it again (for the
+1Password server: the same `op-mcp add` with `--replace`).
 
 The caller can be any agent whose sandbox loads sbx's MCP gateway (omp
 and agy do; Docker documents claude, codex, devin, kiro and opencode; only
@@ -85,20 +94,33 @@ refused.
 
 Inside the calling sandbox, the MCP tools:
 
-1. `delegate` {agent, task, workspace?, model?, timeout_minutes?}
-   returns at once with a run name. The task text is all the other agent
+1. `delegate` {agent, task, workspace?, model?, timeout_minutes?,
+   sandbox?} returns at once with a run name. By default it creates its
+   own sandbox, `dlg-<agent>-<folder>`, even if the user named another
+   sandbox. The task text is all the other agent
    sees, so make it complete. `workspace` must be an absolute folder,
    without `:`, inside an `--allow-root` folder; without it the agent gets
    a scratch folder. At most 4 tasks run at once and at most 12 delegated
    sandboxes are kept: `remove_delegation` frees one. "already exists for
    another folder" means two folders map to one sandbox name; the user
    removes that sandbox on the host with `sbx rm NAME`.
+   **A sandbox the user already has** ("ask omp-sbx to ..."): pass
+   `sandbox: "omp-sbx"` and leave `agent` out. It works only if the server
+   was registered with `--allow-sandbox omp-sbx`; otherwise the error says
+   so, and you tell the user to register it again with
+   `--args mcp,...,--allow-sandbox,omp-sbx` (don't fall back to a new
+   sandbox without asking). The sandbox's own agent, workspace (a
+   `workspace` must be mounted in it), config, sign-ins and MCP servers
+   are used, so the task can reach 1Password or this server there. Never
+   name the sandbox you are running in. `remove_delegation` never removes
+   it.
 2. `delegation_result` {name, wait_seconds ≤ 40}: poll until the answer
    comes back. "still working" means call it again. sbx's gateway drops
    calls that take longer than about 50 seconds, which is why `delegate`
    doesn't wait.
 3. `list_delegations`, `remove_delegation` {name}: list or delete the
-   delegated sandboxes for folders this server allows.
+   delegated sandboxes for folders this server allows (the list also shows
+   the user's allowed sandboxes, which can't be removed).
 
 On a quota error ("Individual quota reached"), call `delegate` again with
 another `model` (for agy, a name from `agy models`; for opencode and

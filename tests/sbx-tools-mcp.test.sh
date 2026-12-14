@@ -12,7 +12,8 @@ setup() {
   # $T/sandboxes/NAME holds its workspace: create writes it (the second
   # positional; every create flag here takes a value), inspect prints it.
   # An executable $T/exec-hook stands in for what `sbx exec` runs;
-  # $T/inspect-hook runs before each inspect.
+  # $T/inspect-hook runs before each inspect. `ls --json` prints
+  # $T/ls.json (see user_sandbox), else no sandboxes.
   cat > "$T/sbx" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" >> "$T/calls"
@@ -33,6 +34,7 @@ case "\$1" in
     done
     mkdir -p "$T/sandboxes"; printf '%s' "\$ws" > "$T/sandboxes/\$n" ;;
   rm) rm -f "$T/sandboxes/\$3" ;;
+  ls) cat "$T/ls.json" 2>/dev/null || echo '[]' ;;
   exec) echo "ANSWER: \$*" ;;
 esac
 exit 0
@@ -40,12 +42,24 @@ SH
   chmod +x "$T/sbx"
 }
 
+# Extra `sbx-tools mcp` flags; a test sets them for its own run.
+MCP_FLAGS=()
 # mcp JSON-LINES...: send requests, print the responses.
 mcp() {
   printf '%s\n' "$@" | HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" \
     SBX_OMP_KIT=omp-kit SBX_MISE_KIT=mise-kit \
-    "$SCRIPT" mcp --allow-root "$T/roots/allowed" 2>/dev/null
+    "$SCRIPT" mcp --allow-root "$T/roots/allowed" ${MCP_FLAGS[@]+"${MCP_FLAGS[@]}"} 2>/dev/null
 }
+
+# user_sandbox NAME AGENT STATUS WORKSPACE...: what `sbx ls --json` shows for
+# one sandbox the user made (the shape sbx 0.56 prints).
+user_sandbox() {
+  local n="$1" a="$2" st="$3"; shift 3
+  jq -n --arg n "$n" --arg a "$a" --arg s "$st" \
+    '[{name:$n,id:"x",agent:$a,status:$s,workspaces:$ARGS.positional,mounts:[]}]' --args "$@" > "$T/ls.json"
+}
+# in_box SANDBOX ARGS-JSON: delegate ARGS with sandbox set.
+in_box() { jq -cn --arg b "$1" --argjson a "$2" '$a + {sandbox:$b}'; }
 
 init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'
 # call ID TOOL ARGS-JSON: one tools/call request, built by jq.
@@ -391,6 +405,146 @@ test_result_for_unknown_run_is_an_error() {
   setup
   mcp "$init" "$(result 2 nope)" > "$T/out"
   assert_contains "$T/out" "no task for nope in this session"
+}
+
+# --- Existing sandboxes the user allowed with --allow-sandbox -------------
+
+test_named_sandbox_is_refused_without_allow_sandbox() {
+  setup; : > "$T/calls"
+  user_sandbox omp-sbx omp running "$T/roots/other"
+  mcp "$init" "$(call 2 delegate "$(in_box omp-sbx '{"agent":"omp","task":"t"}')")" > "$T/out"
+  assert_eq "$(jq -s -r '.[1].result.isError' "$T/out")" true
+  assert_contains "$T/out" "--allow-sandbox omp-sbx"
+  # Never a new sandbox instead.
+  jq -s -r '.[1].result.content[0].text' "$T/out" > "$T/reply"
+  assert_not_contains "$T/reply" "dlg-"
+  assert_not_contains "$T/calls" create
+  assert_not_contains "$T/calls" exec
+}
+
+test_unlisted_sandbox_is_refused() {
+  setup; : > "$T/calls"
+  user_sandbox box-b omp running "$T/roots/other"
+  MCP_FLAGS=(--allow-sandbox box-a)
+  mcp "$init" "$(call 2 delegate "$(in_box box-b '{"task":"t"}')")" > "$T/out"
+  assert_eq "$(jq -s -r '.[1].result.isError' "$T/out")" true
+  assert_contains "$T/out" "box-b is not a sandbox this server may use (allowed: box-a)"
+  assert_contains "$T/out" "--allow-sandbox box-b"
+  assert_not_contains "$T/calls" create
+  assert_not_contains "$T/calls" exec
+}
+
+test_allowed_sandbox_that_is_gone_is_not_recreated() {
+  setup; : > "$T/calls"
+  MCP_FLAGS=(--allow-sandbox box-a)
+  mcp "$init" "$(call 2 delegate "$(in_box box-a '{"agent":"omp","task":"t"}')")" > "$T/out"
+  assert_contains "$T/out" "sandbox box-a doesn't exist"
+  assert_not_contains "$T/calls" create
+  assert_not_contains "$T/calls" exec
+}
+
+test_agent_that_differs_from_the_sandbox_is_refused() {
+  setup; : > "$T/calls"
+  user_sandbox omp-sbx omp running "$T/roots/other"
+  MCP_FLAGS=(--allow-sandbox omp-sbx)
+  mcp "$init" "$(call 2 delegate "$(in_box omp-sbx '{"agent":"copilot","task":"t"}')")" > "$T/out"
+  assert_eq "$(jq -s -r '.[1].result.isError' "$T/out")" true
+  assert_contains "$T/out" "sandbox omp-sbx runs omp, not copilot"
+  assert_not_contains "$T/calls" exec
+}
+
+# The agent comes from sbx's agent column (a template's name, or its image
+# reference), the task runs in the sandbox's own primary workspace (not one
+# under --allow-root), the task stays one argument, and a stopped sandbox is
+# left to `sbx exec`, which starts it.
+test_agent_and_workspace_come_from_the_sandbox() {
+  setup; : > "$T/calls"
+  MCP_FLAGS=(--allow-sandbox my-box)
+  while IFS='|' read -r column st want; do
+    rm -f "$T/argv" "$T/calls"
+    user_sandbox my-box "$column" "$st" "$T/elsewhere/proj" "$T/cache:/run/host-config:ro"
+    mcp "$init" "$(call 2 delegate "$(in_box my-box "$(jq -cn --arg t "$TASK" '{task:$t}')")")" \
+        "$(result 3 my-box)" > "$T/out"
+    assert_eq "$(jq -s -r '.[1].result.isError' "$T/out")" false "$column isError"
+    assert_contains "$T/out" "the user's own sandbox; it runs with that sandbox's config, sign-ins and MCP servers"
+    assert_eq "$(jq -s -r '.[2].result.content[0].text' "$T/out" | head -n 1)" "ANSWER: exec -w $T/elsewhere/proj my-box $(echo "$want" | sed 's/^\[//; s/\]\[/ /g; s/\]$//')" "$column answer"
+    assert_eq "$(exec_argv)" "[exec][-w][$T/elsewhere/proj][my-box]$want" "$column argv"
+    assert_eq "$(grep -cv '^ls --json$' "$T/calls")" 1 "$column: only ls and exec"
+  done <<ROWS
+copilot|stopped|[copilot][--yolo][--no-ask-user][-s][--prompt=$TASK]
+omp|running|[sbx-launch][omp][-p][$TASK]
+ghcr.io/ricardodantas/sbx-tools/omp:1|running|[sbx-launch][omp][-p][$TASK]
+claude|running|[claude][-p][--dangerously-skip-permissions][--][$TASK]
+ROWS
+}
+
+test_shell_and_unknown_sandbox_agents_are_refused() {
+  setup; : > "$T/calls"
+  MCP_FLAGS=(--allow-sandbox my-box)
+  for column in shell ghcr.io/someone/copilot:1 gemini; do
+    user_sandbox my-box "$column" running "$T/roots/other"
+    mcp "$init" "$(call 2 delegate "$(in_box my-box '{"task":"t"}')")" > "$T/out"
+    assert_eq "$(jq -s -r '.[1].result.isError' "$T/out")" true "$column"
+  done
+  assert_not_contains "$T/calls" exec
+}
+
+# A given workspace: inside --allow-root and mounted in the sandbox at the
+# same path, named the way the sandbox mounted it.
+test_given_workspace_must_be_mounted_in_the_sandbox() {
+  setup; : > "$T/calls"
+  mkdir -p "$T/roots/allowed/proj/sub"
+  ws="$(cd "$T/roots/allowed/proj/sub" && pwd -P)"
+  MCP_FLAGS=(--allow-sandbox my-box)
+  user_sandbox my-box copilot running "$T/roots/other" "$T/roots/allowed:ro"
+  mcp "$init" "$(call 2 delegate "$(in_box my-box "$(jq -cn --arg w "$ws" '{task:"t",workspace:$w}')")")" \
+      "$(result 3 my-box)" > "$T/out"
+  assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
+  assert_eq "$(exec_argv)" "[exec][-w][$T/roots/allowed/proj/sub][my-box][copilot][--yolo][--no-ask-user][-s][--prompt=t]"
+
+  # Not mounted, or mounted somewhere else in the sandbox: refused.
+  for mount in "$T/roots/other" "$T/roots/allowed:/work"; do
+    rm -f "$T/calls"
+    user_sandbox my-box copilot running "$T/roots/other" "$mount"
+    mcp "$init" "$(call 2 delegate "$(in_box my-box "$(jq -cn --arg w "$ws" '{task:"t",workspace:$w}')")")" > "$T/out"
+    assert_contains "$T/out" "is not mounted in sandbox my-box"
+    assert_not_contains "$T/calls" exec
+  done
+  # Outside --allow-root: the same answer as for a new sandbox.
+  user_sandbox my-box copilot running "$T/roots/other"
+  mcp "$init" "$(call 2 delegate "$(in_box my-box "$(jq -cn --arg w "$T/roots/other" '{task:"t",workspace:$w}')")")" > "$T/out"
+  assert_contains "$T/out" "is not a folder inside the allowed folders"
+  assert_not_contains "$T/calls" exec
+}
+
+test_user_sandbox_is_listed_but_never_removed() {
+  setup; : > "$T/calls"
+  MCP_FLAGS=(--allow-sandbox my-box)
+  user_sandbox my-box copilot running "$T/roots/other"
+  mcp "$init" "$(call 2 delegate "$(in_box my-box '{"task":"t"}')")" "$(result 3 my-box)" \
+      "$(call 4 list_delegations '{}')" "$(call 5 remove_delegation '{"name":"my-box"}')" > "$T/out"
+  # delegation_result answers in the background: pick replies by id.
+  # (The task may still be finishing when the list is made.)
+  jq -s -r 'map(select(.id == 4))[0].result.content[0].text' "$T/out" > "$T/list"
+  grep -qE '^my-box  user sandbox \(allowed with --allow-sandbox; not removable here\)  agent=copilot  last task: (working|done)$' "$T/list" \
+    || fail "list: $(cat "$T/list")"
+  assert_eq "$(jq -s -r 'map(select(.id == 5))[0].result.isError' "$T/out")" true
+  assert_contains "$T/out" "my-box is the user's own sandbox"
+  assert_not_contains "$T/calls" "rm"
+  # It never enters the state of sandboxes this server created.
+  state="$T/cache/sbx-tools/delegations/delegations.json"
+  [ ! -f "$state" ] || assert_not_contains "$state" my-box
+}
+
+test_allow_sandbox_refuses_names_of_its_own_sandboxes() {
+  setup; : > "$T/calls"
+  for bad in dlg-omp-proj --help 'a b'; do
+    if HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" \
+        "$SCRIPT" mcp "--allow-sandbox=$bad" < /dev/null > /dev/null 2> "$T/err"; then
+      fail "--allow-sandbox $bad was accepted"
+    fi
+  done
+  assert_contains "$T/err" "not a sandbox name"
 }
 
 run_tests

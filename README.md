@@ -353,17 +353,47 @@ The agent gets four tools:
 
 | Tool | What it does |
 | --- | --- |
-| `delegate` | Start a task: agent, task, an optional `model`, and a workspace inside an `--allow-root` folder or an empty scratch folder |
+| `delegate` | Start a task: agent, task, an optional `model`, and a workspace inside an `--allow-root` folder or an empty scratch folder. With `sandbox`, run it in one of your sandboxes allowed with `--allow-sandbox` |
 | `delegation_result` | Wait for the agent's final answer; while it is still working, return its latest output |
-| `list_delegations` | List the delegated sandboxes for folders this server allows, with their agent and workspace |
-| `remove_delegation` | Remove a delegated sandbox for a folder this server allows |
+| `list_delegations` | List the delegated sandboxes for folders this server allows, with their agent and workspace, and your allowed sandboxes |
+| `remove_delegation` | Remove a delegated sandbox this server created for a folder it allows; never one of yours |
 
-Each agent and workspace pair gets its own sandbox (`dlg-<agent>-<folder>`),
-which has no MCP servers, so it can't delegate further. A sandbox is only
-reused for the folder it was made for. The tools never run a host command
-and only touch sandboxes for folders the server allows. One server runs at
-most 4 tasks at once and keeps at most 12 sandboxes. Add `--rex` to watch
-each run in a Rex pane.
+By default, `delegate` creates a sandbox of its own for each agent and
+workspace pair (`dlg-<agent>-<folder>`), even when you name a sandbox in
+your prompt. It has no MCP servers, so it can't delegate further. A sandbox
+is only reused for the folder it was made for. The tools never run a host
+command and only touch sandboxes for folders the server allows. One server
+runs at most 4 tasks at once and keeps at most 12 sandboxes. Add `--rex` to
+watch each run in a Rex pane.
+
+**Use a sandbox you already have.** Register the server with
+`--allow-sandbox NAME` (repeatable), then ask, for example, "ask omp-sbx to
+review the changes in this repository":
+
+```console
+$ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--allow-sandbox,omp-sbx
+```
+
+The task runs with that sandbox's agent (from `sbx ls`), workspace, config,
+sign-ins and MCP servers; `sbx exec` starts it if it is stopped. The
+server never creates, stops or removes it. Because the sandbox keeps its
+MCP servers, the task can reach them, including 1Password or `sbx-tools`
+itself (a loop). The server can't tell which sandbox calls it, so don't
+allow the sandbox you delegate from.
+
+**Check the registration.** `sbx mcp ls` lists `sbx-tools` as `ready`, and
+`sbx mcp inspect sbx-tools` shows its command and arguments. In the sandbox,
+`/mcp` in Claude (or "list your MCP tools") should show `delegate`,
+`delegation_result`, `list_delegations` and `remove_delegation`; if not, run
+`sbx mcp load sbx-tools --sandbox NAME`, or create the sandbox with
+`--static-mcp sbx-tools`.
+
+**After upgrading sbx-tools**, check `sbx mcp inspect sbx-tools`: sbx stores
+the full path `sbx-tools` resolved to when you added it. If that path names
+the old version (mise installs each version in its own folder), run
+`sbx mcp rm sbx-tools` and add it again. The same goes for the 1Password
+server: `op-mcp add` registers the first `sbx-tools` on `PATH` by its full
+path, so run `op-mcp add ... --replace` again.
 
 The delegated agent needs its own sign-in, set up once on the host:
 
