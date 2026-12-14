@@ -109,7 +109,10 @@ Inside the calling sandbox, the MCP tools:
    was registered with `--allow-sandbox omp-sbx`; otherwise the error says
    so, and you tell the user to register it again with
    `--args mcp,...,--allow-sandbox,omp-sbx` (don't fall back to a new
-   sandbox without asking). The sandbox's own agent, workspace (a
+   sandbox without asking). To give a sandbox a name for this, the user
+   creates it with `sbx run <agent> --name NAME` (default
+   `<agent>-<folder>`; renaming means `sbx rm` and creating it again;
+   `dlg-` names can't be allowed). The sandbox's own agent, workspace (a
    `workspace` must be mounted in it), config, sign-ins and MCP servers
    are used, so the task can reach 1Password or this server there. Never
    name the sandbox you are running in. `remove_delegation` never removes
