@@ -231,7 +231,13 @@ sbx-tools op-mcp [--token-ref op://...] [--token-file PATH]
   to `op_mcp.rs`, `mcp_common.rs`, this plan and the test file; the docs
   index and `docs/plan.md` link here as built. Crate description mentions
   1Password. Relative links and anchors in the changed docs checked.
-- [ ] **4.3** Release as the next CLI minor version.
+- [x] **4.3** Release as the next CLI minor version.
+  *Result:* released as CLI **1.6.0** (`cli-v1.6.0`): GitHub release with
+  4 platform builds, crates.io and the Homebrew tap, all from
+  `cli-release.yml`. The first run failed its test job because the audit-log
+  mode check tried macOS `stat -f` first, which on Linux succeeds with
+  filesystem status; the test now tries GNU `stat -c` first, and the second
+  run passed every job.
 
 ### Phase 5: is the desktop-app route still needed?
 
