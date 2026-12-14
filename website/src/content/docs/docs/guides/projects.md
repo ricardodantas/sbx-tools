@@ -112,8 +112,10 @@ For `omp` and `agy`, the file:
   (`lifecycle.postCreate`).
 
 The staging folder sits in the project because environment files can't
-refer to `$HOME`. `init` writes `.sbx/.gitignore` (`*`), so it stays out of
-git. For built-in agents (`claude`, `codex`, ...) the file only adds the
+refer to `$HOME`. The folder holds its own `.gitignore` (`*`), written on
+every start, so it stays out of git. It does hold your config between
+starts, with secrets taken out, so any sandbox that mounts the project can
+read it. For built-in agents (`claude`, `codex`, ...) the file only adds the
 kits.
 
 Those lifecycle commands run `sbx-tools` on the host, so everyone who

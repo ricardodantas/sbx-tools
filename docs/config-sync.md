@@ -42,8 +42,9 @@ Simple, and edits flow back. Rejected:
 decision D5):
 
 1. `sbx-tools` copies an **allowlist** of config from each agent folder into
-   a private staging folder on the host, following symlinks. Secrets and
-   agent state are never copied (see below).
+   a private staging folder on the host, following the symlinks the user
+   made (see [Symlinks](#symlinks)). Secrets and agent state are never
+   copied, and secrets in config files are taken out (see below).
 2. The sandbox mounts the staging folder read-only at a fixed target:
    `<staging>:/run/host-config:ro`.
 3. The template's entrypoint, `sbx-launch`, runs `sbx-config-sync` before it
@@ -75,7 +76,10 @@ $ sbx-tools run omp|agy [--name NAME] [--with-credentials] [--no-sync] [--no-mis
    (mode `0700`) with `sbx-tools stage`. `--no-sync` leaves it empty. The
    sibling `auth/` folder is empty unless `--with-credentials` is passed.
    Both folders are emptied and refilled in place, so a running sandbox
-   keeps its mounts.
+   keeps its mounts. A `--name` must be up to 63 letters, digits, `.`, `_`
+   and `-`, not starting with `.` or `-`, so it can't leave the cache
+   folder; a cache folder that is a symlink or belongs to another user is
+   refused.
 3. If `sbx inspect <name>` finds no sandbox, create one:
    `sbx create --name <name> [SBX_CREATE_FLAGS] --kit ghcr.io/ricardodantas/sbx-tools/mise:1 ghcr.io/ricardodantas/sbx-tools/<template>:1 <PATH>... <config>:/run/host-config:ro <auth>:/run/host-auth:ro`.
    `--no-mise` drops the mise kit. The first `PATH` (default `.`) is the
@@ -89,17 +93,30 @@ host changes. Step 3 is skipped, so kits, create flags and workspaces only
 take effect when the sandbox is created; `sbx rm` it to change them.
 
 `--dry-run` prints the `sbx` commands instead of running them (it still
-stages). Environment overrides: `SBX_OMP_KIT`, `SBX_AGY_KIT` and
+stages, but runs no host program: `--with-credentials` skips
+`omp auth export`). Environment overrides: `SBX_OMP_KIT`, `SBX_AGY_KIT` and
 `SBX_MISE_KIT` replace the kit references, `SBX_BIN` the `sbx` binary.
 
 The building blocks are commands too:
 
 - `sbx-tools stage TEMPLATE DIR` makes `DIR` hold exactly the allowlisted
-  config for `TEMPLATE`, plus `.sbx-meta` (`host_home=<your $HOME>`).
-- `sbx-tools allow-mcp-hosts DIR SANDBOX [--dry-run]` reads every
-  `mcp*.json` under `DIR`, collects the `url`, `serverUrl` and `httpUrl`
-  values, and runs `sbx policy allow network <host:port,...> --sandbox
-  SANDBOX`. `localhost`, `127.*` and `0.0.0.0` are skipped.
+  config for `TEMPLATE` (secrets in config files taken out), plus
+  `.sbx-meta` (`host_home=<your $HOME>`) and `.gitignore` (`*`). See
+  [The staging folder](#the-staging-folder) for how it treats `DIR`.
+- `sbx-tools allow-mcp-hosts DIR SANDBOX [--dry-run]` reads the MCP config
+  files `stage` writes under `DIR` (`.omp/agent/mcp.json`,
+  `.gemini/config/mcp_config.json`, `.gemini/antigravity/mcp_config.json`,
+  `.claude/mcp-servers.json`), collects the `url`, `serverUrl` and
+  `httpUrl` of each `mcpServers` entry, and runs `sbx policy allow network
+  <host:port,...> --sandbox SANDBOX`. A host passes only when the user's
+  own MCP config on the host (the same files under `$HOME`, and
+  `~/.claude.json`) names it too, since `DIR` may be in a project a sandbox
+  writes; skipped hosts are logged. Only public DNS names and public IPv4
+  addresses pass: no `localhost`, private, loopback, link-local or CGNAT
+  addresses, IPv6 literals, user names, wildcards or commas. Files of the
+  same name inside skill or agent packages are never read. With
+  `--with-credentials`, `run` also reads the `auth/` folder, so a Claude
+  server staged only there is reachable.
 
 ## What gets copied
 
@@ -117,11 +134,76 @@ relative to `$HOME`; folders are copied whole, minus the exclusions.
 | agy | `.gemini/GEMINI.md`, `.gemini/skills/`; `.gemini/config/`: `config.json`, `hooks.json`, `mcp_config.json`, `agents/`, `skills/`; `.gemini/antigravity/mcp_config.json`; `.gemini/antigravity-cli/settings.json` |
 
 **Never copied**, even inside a copied folder: `*.db`, `*.db-*`,
-`*.sqlite*`, `*.lock`, `*credentials*`, `*oauth*token*`, `.git`,
-`node_modules`, `.DS_Store`. Anything not on the allowlist (sessions,
-history, caches, logs, conversations) stays on the host.
+`*.sqlite*`, `*.lock`, `*credentials*`, `*oauth*token*`, `.env`, `.env.*`,
+`*.pem`, `*.key`, `*.p12`, `id_*`, `.git`, `node_modules`, `.DS_Store`.
+Anything not on the allowlist (sessions, history, caches, logs,
+conversations) stays on the host.
+
+One stage copies at most 20,000 files and folders and 256 MiB; past that
+it stops with an error naming the path (a link loop or a huge folder).
 
 To carry a new path, add it to `allow_list`. Keep the exclusions.
+
+### Secrets in config files
+
+The allowlisted `.json` and `.yml` files are config files that often hold
+keys. Without `--with-credentials` they are staged with their secrets
+taken out (`stage_config_file` in `cli/src/stage.rs`), and each removal is
+logged by name, never by value:
+
+- **JSON** (`mcp.json`, `mcp_config.json`, `config.json`, `hooks.json`,
+  `settings.json`): `headers` and `env` entries are dropped unless the
+  value only refers to a secret: an environment variable name
+  (`GITHUB_TOKEN`), `${VAR}` around short words (`Bearer ${TOKEN}`), or a
+  `!command`, which omp resolves itself. Keys named like a secret
+  (`apiKey`, `token`, `password`, `clientSecret`, `Authorization`, ...;
+  not `maxTokens`) lose literal string values. `url`, `serverUrl` and
+  `httpUrl` lose their user name, password, query string and fragment; a
+  server whose URL path looks like a token (a UUID, or 16 or more mixed
+  letters and digits) is left out, because the token can't be cut out
+  safely. A file that isn't plain JSON stays on the host.
+- **YAML** (`models.yml`, `config.yml`): there is no YAML parser in the
+  CLI, so a file is never edited. One with a literal secret (a
+  secret-named key, any key under `headers:` or `env:`, a URL with
+  credentials; block or flow style) stays on the host whole, with a
+  message. omp reads `apiKey` as an environment variable name or a
+  `!command` first, so those stay.
+- Folders (`hooks/`, `skills/`, `agents/`, ...) are copied as they are.
+  A key written into a hook script reaches the sandbox.
+
+`--with-credentials` copies the config files as they are, into the same
+`config/` folder (the templates' `sbx-config-sync` reads only
+`/run/host-config`).
+
+### Symlinks
+
+Config folders are often links into a dotfiles or skills repo. The copy
+dereferences links, with one rule. In the user's own config folders
+(`~/.omp`, `~/.gemini`, wherever they really live) every link is followed:
+the user made it, and no sandbox writes there. In a folder one of those
+links leads to, a link is followed only when it resolves inside that
+folder, because that folder may be a sandbox's workspace and an agent
+could plant `notes -> ~/.ssh` in it. A link back into a folder the walk
+is already in is skipped, so link loops end at once.
+
+### The staging folder
+
+For `sbx env run` the staging folder is `.sbx/host-config` in the project,
+which sandboxes can write. So `stage` and `init`:
+
+- refuse a staging folder or parent (`.sbx`) that is a symlink, isn't a
+  folder, or belongs to another user. A symlink owned by root (macOS's
+  `/tmp`) is resolved instead;
+- build the new copy in a sibling folder with a random name, created
+  exclusively, and remove it if staging fails;
+- chmod through an open handle and delete without following links;
+- write a `.gitignore` (`*`) into the staging folder on every stage, so
+  git ignores it in a fresh clone and whatever `.sbx/.gitignore` says.
+
+These are separate checks and writes, not one atomic step: a sandbox that
+swaps `.sbx/host-config` for a link in the instant between them could
+still redirect a write. `sbx-tools run` stages into the private cache
+instead and isn't exposed.
 
 ## Claude Code: `sbx run claude`
 
@@ -133,7 +215,10 @@ still routes `sbx run claude`, for one thing: your user-level MCP servers.
    go to `.claude/mcp-servers.json` in the staging folder. Nothing else in
    that file leaves the host (it holds account and project state). Local
    (stdio) servers are skipped: their host commands don't exist in the
-   Linux sandbox. `headers` (bearer tokens, API keys) are dropped; with
+   Linux sandbox. `headers` (bearer tokens, API keys) are dropped, URLs
+   lose their user name, password and query string, and a server whose
+   URL path looks like a token is left out (see
+   [Secrets in config files](#secrets-in-config-files)); with
    `--with-credentials` the full entries go to the `auth/` folder instead.
    An entry named `mcp-gateway` is skipped: that name is sbx's gateway.
 2. Create the sandbox as for the templates, with `claude` (the built-in
@@ -236,7 +321,10 @@ since sbx's own injection is in use for it.
 
 **Opt-in copy.** `sbx-tools run ... --with-credentials` stages your host
 sign-ins into the `auth/` folder, mounted at `/run/host-auth`: agy's two
-token files, and for `omp` the output of `omp auth export` on the host.
+token files, and for `omp` the output of `omp auth export` on the host,
+run in that private folder (omp loads project config from the folder it
+runs in, and the project is sandbox-writable). The omp and agy config
+files are then also copied with their secrets.
 `sbx-launch` restores the newer of each file from `/run/host-auth` and the
 auth store. Use it only for sandboxes you trust with those tokens.
 
@@ -255,7 +343,22 @@ interactively or from `--agent`, `--kit`, `--no-kits`, `--name`, `--yes`,
   `sbx-tools allow-mcp-hosts .sbx/host-config "$SBX_SANDBOX_NAME"`.
 
 The staging folder sits in the project because env files can't refer to
-`$HOME`. `init` creates `.sbx/.gitignore` (`*`) so it stays out of git.
+`$HOME`. `init` creates it with a `.gitignore` (`*`), and `stage` writes
+that file again on every start, so a clone that only has `sbxenv.yaml` is
+covered. `init` refuses a symlink at `sbxenv.yaml` (or `--output`, a plain
+file name), `.sbx` or `.sbx/host-config`, even with `--force`, and writes
+the file to a new temporary file renamed into place.
+
+`postCreate` reads the staged copy in the project, which a sandbox can
+change; `allow-mcp-hosts` grants only hosts the host's own MCP config also
+names, so a planted file can't add one.
+
+**Residual risk.** Between starts, the staged config stays in the
+project folder. With secrets taken out it holds no keys, but any sandbox
+that mounts the project, or a parent of it, can read the rest of the
+config (MCP server names and URLs, skills, the host home path in
+`.sbx-meta`). Moving it out of the workspace needs a design change, since
+env files can't point at `$HOME`.
 There is no `/run/host-auth` mount, so `--with-credentials` has no
 equivalent here; sign in inside the sandbox instead. For a built-in agent
 (`claude`, `codex`, ...) the file only lists the kits.

@@ -51,7 +51,8 @@ lifecycle:
 ```
 
 It also creates `.sbx/host-config/` with a `.gitignore` that keeps the
-staged config out of git. Commit `sbxenv.yaml`, not `.sbx/`.
+staged config out of git; `sbx-tools stage` writes it again on every start,
+so a fresh clone is covered too. Commit `sbxenv.yaml`, not `.sbx/`.
 
 | Key | What sbx-tools puts there | Change it with |
 | --- | --- | --- |

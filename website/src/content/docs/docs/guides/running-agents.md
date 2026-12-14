@@ -209,7 +209,9 @@ MCP servers from `~/.claude.json`:
 - **Local servers are skipped.** stdio servers run host commands, which
   don't exist in the Linux sandbox.
 - **Tokens stay on the host.** A server's `headers` (such as an
-  `Authorization` token) are left out unless you pass `--with-credentials`.
+  `Authorization` token) and any user name, password or query string in
+  its URL are left out unless you pass `--with-credentials`. A server whose
+  URL path looks like a token is left out entirely.
 - **OAuth sign-in hosts need one approval.** A server that signs in with
   OAuth finds its sign-in host at run time, so sbx asks first: approve it
   with `sbx policy approval ls` on the host.
