@@ -57,7 +57,7 @@ Before changing something, read the design doc for the part you touch:
 - the user docs at https://sbxtools.dev/docs/ (Starlight, Markdown pages in
   `website/src/content/docs/docs/`, sidebar in `website/src/data/docs-nav.ts`,
   theme from the sbx-tools design system in `website/src/styles/docs-tokens.css`
-  and `docs.css`): plan D-W18 to D-W27. `scripts/check-docs.mjs` fails when a
+  and `docs.css`): plan D-W18 to D-W28. `scripts/check-docs.mjs` fails when a
   page names an `sbx-tools` command or flag that `cli/src/main.rs` or
   `run.rs` lacks, or an MCP tool `mcp.rs` or `op_mcp.rs` lacks, or when the
   CLI and MCP reference pages miss one. Update the pages in the same change

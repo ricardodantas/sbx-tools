@@ -485,6 +485,38 @@ starlight-tabs [role="tab"][aria-selected="true"] {
   border-color: var(--rule-2);
 }
 
+/* Footer: one row of links for agents under Starlight's footer (D-W28),
+   closed off by a hairline like the page title. */
+.sbx-agent-links {
+  margin-top: 2rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--sl-color-hairline);
+}
+.sbx-agent-links ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sbx-agent-links a {
+  display: inline-block;
+  padding-block: 0.25rem;
+  color: var(--muted);
+  font-size: var(--sl-text-sm);
+  font-stretch: 87.5%;
+  text-decoration: none;
+}
+.sbx-agent-links a:hover {
+  color: var(--accent);
+}
+.sbx-agent-links a:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  color: var(--ink);
+}
+
 /* Pressed: links and buttons answer the press, not only the hover. */
 a:active,
 button:active {
