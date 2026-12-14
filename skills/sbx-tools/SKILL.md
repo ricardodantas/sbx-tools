@@ -17,11 +17,13 @@ command here **on the host**, unless the step says you are inside a sandbox.
    `curl -fsSL https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/install.sh | sh`
    (or `brew install ricardodantas/tap/sbx-tools`, `cargo binstall sbx-tools`).
 2. `sbx-tools setup`. It adds `eval "$(sbx-tools shell-init)"` to the shell
-   rc and `ghcr.io/ricardodantas/sbx-tools/` to sbx's `kit.allowedSources`;
-   re-running it changes nothing. The hook loads in a new shell, so in the
-   current one call `sbx-tools run …` directly.
+   rc, adds `ghcr.io/ricardodantas/sbx-tools/` to sbx's `kit.allowedSources`
+   and installs this skill (`--no-skill` skips that); re-running it changes
+   nothing. The hook loads in a new shell, so in the current one call
+   `sbx-tools run …` directly.
 
-Done when `sbx-tools setup` reports both steps as already done.
+Done when `sbx-tools setup` reports the shell hook and the kit images as
+already in place.
 
 ## Start an agent
 

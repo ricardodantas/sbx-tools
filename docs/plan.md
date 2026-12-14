@@ -136,7 +136,7 @@ expensive after.
 | D9 | `sbx run omp` / `sbx run agy` (asked for during phase 2) | `sbx` can't do this itself: `kit.shortcuts.*` only exists for its built-in agent names (`sbx settings set kit.shortcuts.omp …` fails with "setting not defined"), and a bare `omp` is read as a sandbox name. So `sbx-tools shell-init` prints a shell function `sbx` that sends `sbx run omp|agy …` to `sbx-tools run` and everything else to the real `sbx`, unchanged. Opt-in, one line in the shell rc. |
 | D10 | Host CLI language (asked for during phase 2) | Rust, as one `sbx-tools` binary: `run` (stage config, create, attach), `stage`, `shell-init`, and `init`, which writes an `sbxenv.yaml` interactively (pick agent and kits) or from flags. A POSIX sh `sbx-tools` script was the prototype and the behaviour spec; its tests were ported, and it was deleted in 5.3 once the Rust CLI passed them. The generated `sbxenv.yaml` uses `lifecycle.initialize` (a host command) to run `sbx-tools stage`, so `sbx env run` also gets the config sync. |
 | D11 | Agents in one sandbox driving agents in another (asked for during phase 4, via Rex) | Phase 6. Use sbx's MCP gateway: every sandbox gets `MCP_GATEWAY_URL` (no setup; checked in a probe sandbox), and a server registered with `sbx mcp add --command` runs on the **host**. A small host-side MCP server with narrow tools (start a sandboxed agent, send it a prompt, read its result) can open a Rex pane on the host so you can watch. Rejected: baking Rex into the templates or giving a sandbox the Rex socket (Rex runs any command on the host, so the sandbox is gone), and a Rex server per sandbox (sandboxes can't reach each other without publishing host ports, and any one could then type into another). |
-| D12 | CLI name (asked for after the first CLI release) | `sbx-tools`, renamed from `sbx-kits`: the binary, the crate, the Homebrew formula, the MCP server name and the cache folder (`~/.cache/sbx-tools`). The repo followed (`ricardodantas/sbx-tools`; GitHub redirects the old URL). The images moved too, to `ghcr.io/ricardodantas/sbx-tools/<image>` from 1.3.0 (GHCR can't rename a package, so 1.0.0 to 1.2.0 stay under `ghcr.io/ricardodantas/sbx/<image>`). `kit.allowedSources` needs the new prefix. CLI 1.0.0, released mid-rename, still points at the old image names; 1.1.0 uses the new ones. |
+| D12 | CLI name (asked for after the first CLI release) | `sbx-tools`, renamed from `sbx-kits`: the binary, the crate, the Homebrew formula, the MCP server name and the cache folder (`~/.cache/sbx-tools`). The repo followed (`ricardodantas/sbx-tools`; GitHub redirects the old URL). The images moved too, to `ghcr.io/ricardodantas/sbx-tools/<image>` from 1.3.0 (GHCR can't rename a package, so 1.0.0 to 1.2.0 were published under `ghcr.io/ricardodantas/sbx/<image>`; those packages were deleted on 2026-12-14). `kit.allowedSources` needs the new prefix. CLI 1.0.0, released mid-rename, points at the deleted image names; use 1.1.0 or later. |
 
 ## Phases
 
@@ -427,7 +427,12 @@ leave green.
   Homebrew can't run it for the user: formulas may not write to the home
   folder.
 - [x] **8.2** An agent skill, `skills/sbx-tools/SKILL.md`, covers setup,
-  running, credentials, `sbxenv.yaml` and delegation.
+  running, credentials, `sbxenv.yaml` and delegation; `sbx-tools setup`
+  installs it with the skills CLI (skills.sh).
+  *Result:* `npx skills add ricardodantas/sbx-tools -l` finds it; in a
+  throwaway home, `sbx-tools setup` installed it to
+  `~/.agents/skills/sbx-tools/`, the skills CLI's shared folder, which it
+  links into each coding agent it detects.
 
 ## Lessons carried over from `sandbox-dev`
 

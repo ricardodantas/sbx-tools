@@ -10,6 +10,7 @@
 #   --dir DIR         where the binary goes (default: ~/.local/bin)
 #   --no-modify-rc    leave your shell rc file alone
 #   --no-sbx-settings leave sbx's kit.allowedSources alone
+#   --no-skill        skip the agent skill (npx skills add)
 set -eu
 
 REPO=ricardodantas/sbx-tools
@@ -17,6 +18,7 @@ version="${SBX_TOOLS_VERSION:-}"
 dir="${SBX_TOOLS_DIR:-$HOME/.local/bin}"
 no_rc=0
 no_settings=0
+no_skill=0
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'sbx-tools install: %s\n' "$*" >&2; exit 1; }
@@ -27,7 +29,8 @@ while [ $# -gt 0 ]; do
     --dir) dir="${2:?--dir needs a value}"; shift 2 ;;
     --no-modify-rc) no_rc=1; shift ;;
     --no-sbx-settings) no_settings=1; shift ;;
-    -h|--help) sed -n '2,12p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-skill) no_skill=1; shift ;;
+    -h|--help) sed -n '2,13p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
 done
@@ -83,14 +86,12 @@ say "  binary: $dir/sbx-tools"
 set -- --path-dir "$dir"
 [ "$no_rc" = 0 ] || set -- "$@" --no-modify-rc
 [ "$no_settings" = 0 ] || set -- "$@" --no-sbx-settings
+[ "$no_skill" = 0 ] || set -- "$@" --no-skill
 if "$dir/sbx-tools" setup --help >/dev/null 2>&1; then
+  # setup ends with the "open a new terminal" message.
   "$dir/sbx-tools" setup "$@"
 else
   # Releases before 1.3.0 have no `setup`.
   say "  sbx-tools $version has no setup command; add eval \"\$(sbx-tools shell-init)\" to your shell rc"
   say "  and allow ghcr.io/ricardodantas/sbx-tools/ in sbx's kit.allowedSources (see the README)."
 fi
-
-say ""
-say "Done. Open a new terminal, then from any project folder:"
-say "  sbx run omp"

@@ -49,7 +49,8 @@ class SbxTools < Formula
   def caveats
     <<~EOS
       Finish with one command. It adds the \`sbx run omp\` hook to your shell
-      rc and allows the sbx-tools images in sbx (safe to re-run):
+      rc, allows the sbx-tools images in sbx and installs the agent skill
+      (safe to re-run):
         sbx-tools setup
     EOS
   end

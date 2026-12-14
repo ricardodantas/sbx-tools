@@ -76,8 +76,9 @@ enum Cmd {
     },
     /// Print a shell function that makes `sbx run omp|agy` call sbx-tools.
     ShellInit,
-    /// One-time setup: load shell-init from your shell's rc file and allow
-    /// the sbx-tools images in sbx's kit.allowedSources. Safe to re-run.
+    /// One-time setup: load shell-init from your shell's rc file, allow the
+    /// sbx-tools images in sbx's kit.allowedSources, and install the agent
+    /// skill with the skills CLI. Safe to re-run.
     Setup {
         /// Leave your shell rc file alone
         #[arg(long)]
@@ -85,6 +86,9 @@ enum Cmd {
         /// Leave sbx's kit.allowedSources alone
         #[arg(long)]
         no_sbx_settings: bool,
+        /// Don't install the sbx-tools agent skill (npx skills add)
+        #[arg(long)]
+        no_skill: bool,
         /// Shell to set up (zsh or bash; default: from $SHELL)
         #[arg(long)]
         shell: Option<String>,
@@ -167,11 +171,13 @@ fn real_main() -> Result<()> {
         Cmd::Setup {
             no_modify_rc,
             no_sbx_settings,
+            no_skill,
             shell,
             path_dir,
         } => setup::setup(setup::Options {
             modify_rc: !no_modify_rc,
             sbx_settings: !no_sbx_settings,
+            skill: !no_skill,
             shell,
             path_dir,
         }),

@@ -15,11 +15,14 @@ exit 0
 SH
   chmod +x "$T/sbx"
   echo '["docker.io/","dhi.io/"]' > "$T/sources"
+  # Fake npx: records the skills CLI call.
+  printf '#!/bin/sh\necho "$*" >> "%s/npx-calls"\n' "$T" > "$T/npx"
+  chmod +x "$T/npx"
 }
 
 # run_setup [ARGS...]: SHELL from $SH (default zsh).
 run_setup() {
-  env -u ZDOTDIR HOME="$T/home" SHELL="${SH:-/bin/zsh}" PATH="/usr/bin:/bin" SBX_BIN="$T/sbx" \
+  env -u ZDOTDIR HOME="$T/home" SHELL="${SH:-/bin/zsh}" PATH="/usr/bin:/bin" SBX_BIN="$T/sbx" SBX_TOOLS_NPX="$T/npx" \
     "$SCRIPT" setup "$@"
 }
 
@@ -57,9 +60,25 @@ test_unknown_shell_is_left_alone() {
 
 test_flags_skip_each_step() {
   setup
-  run_setup --no-modify-rc --no-sbx-settings > /dev/null
+  run_setup --no-modify-rc --no-sbx-settings --no-skill > /dev/null
   assert_no_file "$T/home/.zshrc"
   assert_no_file "$T/sbx-calls"
+  assert_no_file "$T/npx-calls"
+}
+
+test_installs_agent_skill() {
+  setup
+  run_setup --no-modify-rc --no-sbx-settings > "$T/out"
+  assert_eq "$(cat "$T/npx-calls")" "-y skills add ricardodantas/sbx-tools --skill sbx-tools -g -y"
+  assert_contains "$T/out" "skill: installed"
+  assert_contains "$T/out" "Done. Open a new terminal"
+}
+
+test_missing_npx_only_warns() {
+  setup
+  rm "$T/npx"
+  run_setup --no-modify-rc --no-sbx-settings > "$T/out"
+  assert_contains "$T/out" "npx not found"
 }
 
 test_appends_kits_keeping_entries() {

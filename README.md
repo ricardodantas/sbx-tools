@@ -55,8 +55,9 @@ $ curl -fsSL https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/inst
 `~/.local/bin` and checks its SHA-256 checksum. Then it runs
 [`sbx-tools setup`](#what-sbx-tools-setup-does): your shell (from `$SHELL`)
 loads the `sbx run omp` hook, with `~/.local/bin` on `PATH` if it isn't
-there, and `sbx` is allowed to pull the images. Options go after `sh -s --`:
-`--version X.Y.Z`, `--dir DIR`, `--no-modify-rc`, `--no-sbx-settings`.
+there, `sbx` is allowed to pull the images, and your coding agents get the
+sbx-tools skill. Options go after `sh -s --`: `--version X.Y.Z`, `--dir DIR`,
+`--no-modify-rc`, `--no-sbx-settings`, `--no-skill`.
 
 ### Homebrew, mise or Cargo
 
@@ -69,7 +70,9 @@ $ brew install ricardodantas/tap/sbx-tools
 $ sbx-tools setup
 
 # mise, from the GitHub release; setup runs after the install
-$ mise use -g --postinstall 'sbx-tools setup' 'github:ricardodantas/sbx-tools[version_prefix=cli-v]'
+$ mise use -g \
+    --postinstall 'if sbx-tools setup --help >/dev/null 2>&1; then sbx-tools setup; else echo "sbx-tools $MISE_TOOL_VERSION has no setup; upgrade it, then run sbx-tools setup"; fi' \
+    'github:ricardodantas/sbx-tools[version_prefix=cli-v]'
 
 # Cargo: a prebuilt binary with cargo-binstall, or build from source
 $ cargo binstall sbx-tools     # or: cargo install sbx-tools
@@ -78,14 +81,17 @@ $ sbx-tools setup
 
 With mise, `version_prefix` makes it read only the CLI's releases (`cli-v*`),
 not the image releases in the same repo; it checks the checksum and the build
-attestation. Binaries are also on the
+attestation. mise holds back releases younger than 24 hours by default
+(`minimum_release_age`), and its version mirror can lag behind a new
+release, so it may install an older version. The `if` skips setup with a
+note when that version predates 1.3.0, which added `setup`. Binaries are also on the
 [releases page](https://github.com/ricardodantas/sbx-tools/releases), with a
 `SHA256SUMS.txt`. Homebrew can't run `setup` for you (formulas may not edit
 files in your home folder), so it prints the reminder after the install.
 
 ### What `sbx-tools setup` does
 
-It runs the two steps below and is safe to run again. To do them by hand
+It runs the three steps below and is safe to run again. To do them by hand
 instead:
 
 1. **Load the shell hook.** Add this to your shell rc (`~/.zshrc`, or
@@ -107,6 +113,14 @@ instead:
    ```
 
    `--no-sbx-settings` skips this step.
+
+3. **Install the agent skill** ([below](#agent-skill)) with the skills CLI,
+   for the coding agents it finds on your machine. It needs `npx` (Node.js);
+   without it, setup prints the command. `--no-skill` skips this step.
+
+   ```console
+   $ npx skills add ricardodantas/sbx-tools --skill sbx-tools -g
+   ```
 
 ## Use
 
@@ -192,11 +206,11 @@ from `agy models`).
 
 [`skills/sbx-tools/SKILL.md`](skills/sbx-tools/SKILL.md) teaches a coding
 agent to use sbx-tools: setup, starting and re-attaching to sandboxes,
-credentials, `sbxenv.yaml` and delegation. Install it with the
-[skills CLI](https://github.com/vercel-labs/skills):
+credentials, `sbxenv.yaml` and delegation. `sbx-tools setup` installs it;
+to install it on its own, use the [skills CLI](https://skills.sh):
 
 ```console
-$ npx skills add ricardodantas/sbx-tools
+$ npx skills add ricardodantas/sbx-tools --skill sbx-tools -g
 ```
 
 Or copy the folder into your agent's skills folder (for Claude Code,

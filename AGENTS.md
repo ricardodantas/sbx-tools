@@ -20,8 +20,8 @@ Before changing something, read the design doc for the part you touch:
   tests; `tests/sbx-tools*.test.sh` run the built binary (`SBX_TOOLS`), with a
   fake `sbx` where they need one
 - install and setup: `install.sh` only downloads, checks and calls
-  `sbx-tools setup` (`cli/src/setup.rs`), which owns the shell rc and
-  `kit.allowedSources` steps; Homebrew's caveats and mise's `--postinstall`
+  `sbx-tools setup` (`cli/src/setup.rs`), which owns the shell rc,
+  `kit.allowedSources` and skill (`npx skills add`) steps; Homebrew's caveats and mise's `--postinstall`
   point at the same command. Tests: `tests/install.test.sh`,
   `tests/sbx-tools-setup.test.sh`
 - [skills/sbx-tools/SKILL.md](skills/sbx-tools/SKILL.md), the agent skill:

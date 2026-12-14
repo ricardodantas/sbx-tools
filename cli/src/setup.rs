@@ -1,11 +1,13 @@
 //! `sbx-tools setup`: the one-time steps after installing the binary, shared
-//! by install.sh, mise's postinstall and the Homebrew caveats. Both steps are
-//! idempotent: running setup again changes nothing.
+//! by install.sh, mise's postinstall and the Homebrew caveats. Running it
+//! again changes nothing (the skill step re-installs the same skill).
 //!
 //! 1. Add `eval "$(sbx-tools shell-init)"` to the rc file of the user's shell
 //!    (from $SHELL), plus a PATH line when --path-dir isn't on PATH.
 //! 2. Add the sbx-tools images to sbx's `kit.allowedSources`, keeping the
 //!    entries already there.
+//! 3. Install the sbx-tools agent skill with the skills CLI (skills.sh),
+//!    for every coding agent it detects. Needs `npx`; skipped without it.
 
 use crate::run::sbx_bin;
 use anyhow::{Context, Result, bail};
@@ -21,6 +23,7 @@ const MARKER: &str = "sbx-tools shell-init";
 pub struct Options {
     pub modify_rc: bool,
     pub sbx_settings: bool,
+    pub skill: bool,
     /// Override $SHELL (zsh or bash).
     pub shell: Option<String>,
     /// Folder holding the binary; added to PATH in the rc file if missing.
@@ -36,6 +39,12 @@ pub fn setup(o: Options) -> Result<()> {
     if o.sbx_settings {
         sbx_sources()?;
     }
+    if o.skill {
+        install_skill();
+    }
+    println!();
+    println!("Done. Open a new terminal, then from any project folder:");
+    println!("  sbx run omp");
     Ok(())
 }
 
@@ -106,10 +115,7 @@ fn shell_rc(o: &Options) -> Result<()> {
         .open(&rc)
         .and_then(|mut f| f.write_all(block.as_bytes()))
         .with_context(|| format!("writing {}", rc.display()))?;
-    say(&format!(
-        "shell: added sbx-tools to {} (open a new terminal to use it)",
-        rc.display()
-    ));
+    say(&format!("shell: added sbx-tools to {}", rc.display()));
     Ok(())
 }
 
@@ -173,6 +179,36 @@ fn sbx_sources() -> Result<()> {
     }
     say(&format!("sbx: allowed {KITS} in kit.allowedSources"));
     Ok(())
+}
+
+/// `npx skills add`: user-level (-g), no prompts (-y), only this skill.
+/// A failure only warns: the skill is a convenience, not part of the CLI.
+fn install_skill() {
+    let npx = std::env::var("SBX_TOOLS_NPX").unwrap_or_else(|_| "npx".into());
+    let args = [
+        "-y",
+        "skills",
+        "add",
+        "ricardodantas/sbx-tools",
+        "--skill",
+        "sbx-tools",
+        "-g",
+        "-y",
+    ];
+    let manual = "npx skills add ricardodantas/sbx-tools --skill sbx-tools -g";
+    match Command::new(&npx)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+    {
+        Ok(out) if out.status.success() => {
+            say("skill: installed sbx-tools for your coding agents (skills.sh)")
+        }
+        Ok(_) => say(&format!("skill: the skills CLI failed; to retry: {manual}")),
+        Err(_) => say(&format!(
+            "skill: npx not found; with Node.js installed, run: {manual}"
+        )),
+    }
 }
 
 #[cfg(test)]

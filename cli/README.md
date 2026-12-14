@@ -39,12 +39,14 @@ The script does the manual steps below for you:
 1. downloads the right binary for your machine and checks its SHA-256
    checksum,
 2. runs `sbx-tools setup`, which adds `eval "$(sbx-tools shell-init)"` to
-   your `~/.zshrc` or `~/.bashrc` (`~/.bash_profile` on macOS), once, and
-   adds the sbx-tools images to `sbx`'s `kit.allowedSources`, keeping
-   what's already there.
+   your `~/.zshrc` or `~/.bashrc` (`~/.bash_profile` on macOS), once, adds
+   the sbx-tools images to `sbx`'s `kit.allowedSources`, keeping what's
+   already there, and installs the sbx-tools skill for your coding agents
+   through [skills.sh](https://skills.sh).
 
 Open a new terminal and run `sbx run omp`. To leave your rc file or `sbx`
-settings alone, pass `sh -s -- --no-modify-rc` or `--no-sbx-settings`.
+settings alone or skip the skill, pass `sh -s -- --no-modify-rc`,
+`--no-sbx-settings` or `--no-skill`.
 
 ### Manual
 
@@ -54,11 +56,18 @@ settings alone, pass `sh -s -- --no-modify-rc` or `--no-sbx-settings`.
 $ brew install ricardodantas/tap/sbx-tools
 $ cargo binstall sbx-tools      # prebuilt binary
 $ cargo install sbx-tools       # build from source
-$ mise use -g --postinstall 'sbx-tools setup' 'github:ricardodantas/sbx-tools[version_prefix=cli-v]'
+$ mise use -g \
+    --postinstall 'if sbx-tools setup --help >/dev/null 2>&1; then sbx-tools setup; else echo "sbx-tools $MISE_TOOL_VERSION has no setup; upgrade it, then run sbx-tools setup"; fi' \
+    'github:ricardodantas/sbx-tools[version_prefix=cli-v]'
 ```
 
-**2 and 3 in one go:** `sbx-tools setup` does both steps below and is safe
-to re-run (mise already ran it through `--postinstall`). Or do them by hand:
+mise holds back releases younger than 24 hours, so it can install an older
+version; the `if` skips setup (with a note) when that version predates
+1.3.0, which added `setup`.
+
+**The rest in one go:** `sbx-tools setup` does the steps below, plus
+installing the sbx-tools agent skill, and is safe to re-run (mise already
+ran it through `--postinstall`). Or do them by hand:
 
 **2. Load the shell hook.** Add this to `~/.zshrc` or `~/.bashrc`, then open
 a new terminal. It routes `sbx run omp` and `sbx run agy` to sbx-tools; every
@@ -82,7 +91,7 @@ $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardod
 | `sbx run omp` | Oh My Pi, with the Antigravity CLI installed too |
 | `sbx run agy` | Google's Antigravity CLI |
 | `sbx run omp -- --model sonnet` | Anything after `--` goes to the agent |
-| `sbx-tools setup` | One-time setup: shell hook and `kit.allowedSources` (safe to re-run) |
+| `sbx-tools setup` | One-time setup: shell hook, `kit.allowedSources` and the agent skill (safe to re-run) |
 | `sbx-tools init` | Write an `sbxenv.yaml` for the project, by prompts or flags |
 | `sbx-tools mcp` | Let an agent in one sandbox hand a task to another agent in its own sandbox |
 

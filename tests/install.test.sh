@@ -36,8 +36,8 @@ test_installs_binary_and_runs_setup() {
 
 test_passes_setup_flags() {
   release
-  install --dir "$T/bin" --no-modify-rc --no-sbx-settings > /dev/null
-  assert_eq "$(cat "$T/args")" "setup --path-dir $T/bin --no-modify-rc --no-sbx-settings"
+  install --dir "$T/bin" --no-modify-rc --no-sbx-settings --no-skill > /dev/null
+  assert_eq "$(cat "$T/args")" "setup --path-dir $T/bin --no-modify-rc --no-sbx-settings --no-skill"
 }
 
 test_old_release_without_setup() {

@@ -117,8 +117,19 @@ the crate on crates.io, `mise use -g cargo:sbx-tools` works too; with
 
 `install.sh` on `main` is the curl installer: it reads the newest `cli-v*`
 release from the GitHub API, so a new CLI release reaches it with no other
-step. It and mise (`--postinstall 'sbx-tools setup'`) run `sbx-tools setup`;
-the formula's caveats tell Homebrew users to run it.
+step. It and mise (`--postinstall`) run `sbx-tools setup`; the formula's
+caveats tell Homebrew users to run it.
+
+A new CLI release reaches mise users later. mise hides releases younger than
+`minimum_release_age` (24 hours by default) when it resolves `latest`, and
+reads version lists from its mirror (`mise-versions.jdx.dev`), which lagged
+`cli-v1.3.0` by more than 25 minutes, and caches them locally.
+The README's mise command keeps that hold, so mise installs the newest
+release older than a day; its postinstall runs `sbx-tools setup` only when
+the installed version has it (1.3.0 and later), and a real setup failure
+still fails the install.
+`mise ls-remote --no-versions-host 'github:ricardodantas/sbx-tools[version_prefix=cli-v]'`
+checks GitHub directly.
 
 ## CI (`ci.yml`)
 
