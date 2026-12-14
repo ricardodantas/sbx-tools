@@ -249,11 +249,12 @@ $ sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1
 | `--no-mise` | Leave out the mise kit |
 | `--dry-run` | Print the `sbx` commands instead of running them |
 
-Other flags go to `sbx create`, plain arguments are extra workspaces, and
-arguments after `--` go to the agent:
+Other flags go to `sbx create`, plain arguments are folders to mount
+(`PATH[:TARGET][:ro]`; the first is the workspace, `.` when you give none),
+and arguments after `--` go to the agent:
 
 ```console
-$ sbx run omp --cpus 4 ../shared-lib:ro -- --model sonnet
+$ sbx run omp --cpus 4 . ../shared-lib:ro -- --model sonnet
 ```
 
 ### Claude Code with your MCP servers

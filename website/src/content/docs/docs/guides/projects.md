@@ -15,16 +15,90 @@ $ sbx-tools init --agent omp --kit mise --yes
 $ sbx env run
 ```
 
-| Option | Effect |
-| --- | --- |
-| `--agent AGENT` | `omp`, `agy`, or a built-in sbx agent such as `claude` |
-| `--kit KIT` | A kit to add: `mise`, or any kit reference. Repeat for more |
-| `--no-kits` | Add no kits (the default is mise) |
-| `--name NAME` | Sandbox name (default `<agent>-<folder>`) |
-| `-y`, `--yes` | Don't ask; use the flags and defaults |
-| `--force` | Replace an existing file |
-| `-o`, `--output FILE` | File name to write (default `sbxenv.yaml`) |
-| `DIR` | Project folder (default `.`) |
+Use a file when the project should always start the same way, or when
+other people start it too. For your own sandboxes, `sbx run omp` needs no
+file.
+
+| Option | Use it when | Without it |
+| --- | --- | --- |
+| `--agent AGENT` | Always with `--yes`: `omp`, `agy`, or a built-in sbx agent such as `claude` | You pick from a list; with `--yes` or no terminal, `init` stops and asks for it |
+| `--kit KIT` | You want a kit other than mise, or more than one. Repeat it; `mise` is short for the mise kit | The mise kit only |
+| `--no-kits` | The project needs no kits (can't be combined with `--kit`) | The mise kit |
+| `--name NAME` | Everyone should get the same sandbox name | No `name:` in the file; `sbx env run` uses `<agent>-<folder>` |
+| `-y`, `--yes` | Scripts, agents, or when you already passed every flag | It asks for each choice in a terminal |
+| `--force` | You are replacing a file you wrote earlier | It stops if the file exists (or asks, in a terminal) |
+| `-o`, `--output FILE` | You want a second file next to `sbxenv.yaml` | `sbxenv.yaml` |
+| `DIR` | You aren't in the project folder | The current folder |
+
+## Examples
+
+### Pick the agent and kits interactively
+
+Run it in a terminal with no flags. It asks for the agent, the kits and
+the sandbox name, and offers `<agent>-<folder>` as the name.
+
+```console
+$ sbx-tools init
+```
+
+### Write the file without questions
+
+```console
+$ sbx-tools init --agent agy --yes
+```
+
+Use `--yes` from scripts and agents. Without a terminal, `init` never
+asks, so `--agent` is required.
+
+### Add another kit next to mise
+
+Passing `--kit` replaces the default, so name `mise` too when you want to
+keep it:
+
+```console
+$ sbx-tools init --agent omp --kit mise --kit ghcr.io/example/my-kit:1 --yes
+```
+
+### Use a built-in agent without kits
+
+```console
+$ sbx-tools init --agent claude --no-kits --yes
+```
+
+The file then holds only the agent and the workspace. Built-in agents get
+no config sync from the file; see [What the file does](#what-the-file-does).
+
+### Fix the sandbox name
+
+```console
+$ sbx-tools init --agent omp --name web --yes
+```
+
+Use it when the folder name differs between machines (a clone called
+`web-app` on one, `webapp` on another) and you want one name everywhere.
+
+### Replace an existing file
+
+```console
+$ sbx-tools init --agent agy --yes --force
+```
+
+The old file is overwritten, not merged.
+
+### Keep a second file for another setup
+
+```console
+$ sbx-tools init --agent claude -o sbxenv.claude.yaml --yes
+$ sbx env run sbxenv.claude.yaml
+```
+
+`sbx env run` takes a file path as well as a folder.
+
+### Write the file for another folder
+
+```console
+$ sbx-tools init ~/dev/other-project --agent omp --yes
+```
 
 ## What the file does
 
@@ -42,9 +116,26 @@ refer to `$HOME`. `init` writes `.sbx/.gitignore` (`*`), so it stays out of
 git. For built-in agents (`claude`, `codex`, ...) the file only adds the
 kits.
 
+Those lifecycle commands run `sbx-tools` on the host, so everyone who
+starts the file needs sbx-tools installed. `sbx env run` asks you to
+approve its plan, host commands included; preview it first with:
+
+```console
+$ sbx env plan
+```
+
 :::note
 There is no `--with-credentials` for `sbx env run`. Sign in inside the
 sandbox instead; the sign-in is kept for the next one.
 :::
+
+### Start options
+
+`sbx env run` has its own flags. Two that are often useful:
+
+```console
+$ sbx env run --name web-review                             # another sandbox from the same file
+$ sbx env run --kit-arg mise.writeProjectConfig=false     # a kit argument, see the mise kit guide
+```
 
 The [sbxenv.yaml reference](/docs/reference/sbxenv/) shows a whole file.
