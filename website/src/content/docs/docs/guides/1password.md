@@ -91,13 +91,14 @@ these it's given:
 | **File** (`--token-file`) | The unlock prompt per sandbox is too often, or nobody is at the host to answer it. | The token sits on disk. The file must be mode 0600, or the server won't start. |
 | **Environment variable** (`OP_SERVICE_ACCOUNT_TOKEN`) | Another MCP client starts the server with the token in its environment, or sbx's daemon was started with it set. | With sbx, the server reads the sbx daemon's environment, not your shell's. `add` uses it when you pass neither flag. |
 
-### 1Password item (recommended)
+### 1Password item
 
-Point `--token-ref` at the field that holds the token, the item you saved
-in step 2:
+The recommended option. Point `--token-ref` at the field that holds the token, the item you saved
+in step 2, then load the server in a sandbox:
 
 ```console
 $ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" --vault Agents
+$ sbx run claude --static-mcp 1password
 ```
 
 The server reads the reference with your own `op`, never with a service
@@ -186,10 +187,10 @@ Each example builds on step 3. Run `add` with `--replace` to change a
 server you already registered.
 
 **Read one vault.** The usual setup. Name the vault; without `--vault`,
-agents see every vault the service account can.
+agents see every vault the service account can. With the token in a file:
 
 ```console
-$ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" --vault Agents
+$ sbx-tools op-mcp add --token-file ~/.config/sbx-tools/op-token --vault Agents
 ```
 
 **Read several vaults.** Repeat `--vault`. Use it when one project's agents

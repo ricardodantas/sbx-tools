@@ -4,12 +4,97 @@
 // own PageTitle shows the title only and keeps the description in <meta>.
 // The h1 keeps Starlight's id (PAGE_TITLE_ID, "_top"), which its table of
 // contents links to; the constants module isn't exported, so it's repeated.
+//
+// Under it, the page's Markdown twin for agents (D-W27): "Copy as Markdown"
+// and "Copy link for agents". Without JavaScript they're links to the twin;
+// <copy-page> swaps in buttons of the same size, so nothing moves.
+import { SITE_URL } from "../../data/site";
+import { docsTwinPath } from "../../lib/docs";
+
 const PAGE_TITLE_ID = "_top";
 
-const { title, description } = Astro.locals.starlightRoute.entry.data;
+const { entry } = Astro.locals.starlightRoute;
+const { title, description } = entry.data;
+const twinPath = docsTwinPath(entry.id);
+// The same URL as the <link rel="alternate" type="text/markdown"> in Head.astro.
+const twinUrl = new URL(twinPath, Astro.site ?? SITE_URL).href;
 ---
 
 <div class="sbx-page-title">
   <h1 id={PAGE_TITLE_ID}>{title}</h1>
   {description && <p>{description}</p>}
+  <copy-page class="sbx-page-actions" data-markdown={twinPath} data-link={twinUrl}>
+    <a class="sbx-page-action" href={twinPath} data-fallback="markdown" type="text/markdown">Copy as Markdown</a>
+    <button class="sbx-page-action" type="button" data-copy="markdown" hidden>Copy as Markdown</button>
+    <a class="sbx-page-action" href={twinUrl} data-fallback="link" type="text/markdown">Copy link for agents</a>
+    <button class="sbx-page-action" type="button" data-copy="link" hidden>Copy link for agents</button>
+    <p class="sbx-page-status" data-status aria-live="polite"></p>
+  </copy-page>
 </div>
+
+<script>
+  // D-W27. "markdown" copies the twin, fetched on click so the HTML stays
+  // the same size; "link" copies its absolute URL. A ClipboardItem built
+  // from the fetch keeps Safari's user-gesture rule; writeText is the
+  // fallback. On failure the status says so and links to the file.
+  const DONE_MS = 2000;
+  type Kind = "markdown" | "link";
+
+  class CopyPage extends HTMLElement {
+    connectedCallback(): void {
+      const status = this.querySelector<HTMLElement>("[data-status]");
+      const markdownPath = this.dataset.markdown;
+      const link = this.dataset.link;
+      if (!status || !markdownPath || !link || !navigator.clipboard) return;
+      let timer: number | undefined;
+
+      const markdown = async (): Promise<string> => {
+        const res = await fetch(markdownPath);
+        if (!res.ok) throw new Error(String(res.status));
+        return res.text();
+      };
+
+      const copy = async (kind: Kind): Promise<void> => {
+        if (kind === "link") return navigator.clipboard.writeText(link);
+        if (typeof ClipboardItem === "function" && navigator.clipboard.write) {
+          const blob = markdown().then((text) => new Blob([text], { type: "text/plain" }));
+          return navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+        }
+        return navigator.clipboard.writeText(await markdown());
+      };
+
+      const say = (text: string, state: "done" | "error"): void => {
+        window.clearTimeout(timer);
+        status.dataset.state = state;
+        status.textContent = text;
+        if (state === "error") {
+          const a = document.createElement("a");
+          a.href = markdownPath;
+          a.textContent = "Open the Markdown file";
+          status.append(" ", a, ".");
+          return;
+        }
+        timer = window.setTimeout(() => {
+          status.textContent = "";
+          delete status.dataset.state;
+        }, DONE_MS);
+      };
+
+      for (const button of this.querySelectorAll<HTMLButtonElement>("button[data-copy]")) {
+        const kind = button.dataset.copy as Kind;
+        button.addEventListener("click", async () => {
+          try {
+            await copy(kind);
+            say(kind === "markdown" ? "Markdown copied." : "Link copied.", "done");
+          } catch {
+            say(kind === "markdown" ? "Couldn't copy the Markdown." : "Couldn't copy the link.", "error");
+          }
+        });
+        button.hidden = false;
+      }
+      for (const a of this.querySelectorAll<HTMLElement>("a[data-fallback]")) a.hidden = true;
+    }
+  }
+
+  customElements.define("copy-page", CopyPage);
+</script>

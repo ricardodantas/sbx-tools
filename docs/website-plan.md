@@ -821,6 +821,7 @@ the landing page is.
 | D-W24 | Agent output for the docs | **Our own endpoints, like D-W15 and D-W16, not `starlight-llms-txt`.** That plugin injects `/llms.txt` and `/llms-full.txt` itself, which would clash with the existing endpoints that also cover the landing page, and it writes no per-page Markdown. Instead: (1) one endpoint, `src/pages/[...slug].md.ts`, writes every docs page's Markdown twin at its path plus `.md` (`/docs/` is `/docs.md`, `/docs/install/` is `/docs/install.md`), from the entry's own source: the title as H1, the description as a quote, then the body with site links made absolute and Starlight's `:::note`/`tip`/`caution`/`danger` asides turned into `> **Title:**` quotes. (2) `llms.txt` gains a `## Docs` list with every docs twin and its description, in sidebar order, and keeps the agent skill and the raw README under Optional; `llms-full.txt` appends every docs page after the home page. (3) Each docs page's head has the `rel="alternate" type="text/markdown"` link. `check-dist` already fails a page without a twin or the link. |
 | D-W25 | Checking the docs against the code | A separate script, `scripts/check-docs.mjs`, run by `pnpm check` after `check-content.mjs`. It reads every docs page and fails when: an `sbx-tools <command> [subcommand]` names a command that isn't in `cli/src/main.rs`'s `Cmd` or `OpMcpAction`; a `--flag` on an `sbx-tools` line isn't a clap flag in `cli/src/main.rs` or a flag `cli/src/run.rs` parses; an MCP tool name in inline code isn't in `cli/src/mcp.rs` or `cli/src/op_mcp.rs`; the CLI reference page misses a flag or lists one that doesn't exist; the MCP tools page misses a tool; an install command isn't in the README; a page lacks a title or description, or is `.mdx`. It also holds the colour rules of D-W21. `website.yml` gains `cli/src/main.rs`, `cli/src/run.rs` and `cli/src/op_mcp.rs` in its `paths`, so a CLI change re-checks the docs. |
 | D-W26 | Budgets for docs pages | Lighthouse mobile on `/docs/` and the longest page: Performance ≥ 95, Accessibility, Best Practices and SEO 100, CLS ≤ 0.02. JavaScript: Starlight's own scripts (search dialog, table of contents, mobile menu, theme) up to **25 KB gzip** on first load; Pagefind's UI and index load only when search opens and don't count. CSS ≤ 30 KB gzip. One font file, the same as the landing page. axe: 0 violations in both themes. Hallmark sloplint's static gates on `website/src` and its render tier on every docs page. |
+| D-W27 | Markdown twin from the page | Every docs page has **Copy as Markdown** and **Copy link for agents** under the title (`PageTitle` override), quiet secondary buttons in the design system. Markdown is **fetched from the twin on click**, not embedded: the longest twin is 14 KB, which would grow every page's HTML for a click few make; the twin is same-origin, already built and cached. A `ClipboardItem` built from the fetch keeps Safari's user-gesture rule; `writeText` is the fallback. The link is the absolute twin URL, the same as the `<link rel="alternate" type="text/markdown">`. Without JavaScript both are links to the twin; `<copy-page>` swaps in buttons of the same size (no layout shift). A polite live region says "Markdown copied." or "Link copied." for 2 s; a failure stays, in `--error`, with a link to the file. `check-dist.mjs` fails on a docs page without both controls or whose link isn't its own built twin. Not on `/`. |
 
 ### Phase 6: docs site
 
@@ -910,6 +911,27 @@ the landing page is.
   CLI reference, the CLI reference without `--rex`, a dark token changed
   from its `global.css` value, a token with no light value, and literal
   `#ff0000` and `oklch()` colours in `docs.css`.
+  - Later change (after launch): "Copy as Markdown" and "Copy link for
+    agents" under every docs page's title (D-W27), in `PageTitle.astro`
+    with a `<copy-page>` element (inline, 0.6 KB gzip; first-load JS on
+    `/docs/` is now about 4.0 KB, under the 25 KB budget) and styles in
+    `docs.css`. `check-dist.mjs` gains two checks: both controls on all 15
+    docs pages, pointing at the page's own twin, and no two code blocks on
+    a page with the same name. The second found two pairs on main
+    (`running-agents`: two blocks starting `sbx run omp`; `1password`: the
+    same `op-mcp add` command three times), which fail axe
+    `landmark-unique` when the blocks scroll. Code block names now take up
+    to three commands, with output and aligned `# comments` left out, and
+    the 1Password page's repeated blocks differ. Checked: `build:ci`
+    passes; axe-core 4.14.1 on all 15 docs pages, dark and light, 1440 and 390 px,
+    60 runs, 0 violations; Playwright clicks on `/docs/` and
+    `/docs/guides/1password/` put exactly the twin's text and its absolute
+    URL on the clipboard, the status clears after 2 s, a failing fetch
+    shows the error with the link, and without JavaScript the two links
+    show with the same box as the buttons; Lighthouse mobile on `/docs/`
+    and `/docs/guides/1password/`: 100 in all four, CLS 0, TBT 0; Hallmark
+    sloplint `--render --scope app` on both: 0 FAIL, one REFLEX (26b, no
+    `:disabled` styling) waived, since these buttons are never disabled.
 - [x] **6.5** Point the landing page at the docs: masthead "Docs" to
   `/docs/`, the footer's Docs column to docs pages, `agentDocs` to the
   skill and the raw README; README's Docs list links the site.
