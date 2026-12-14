@@ -75,8 +75,11 @@ pub fn agents_for(template: &str) -> Result<&'static [&'static str]> {
     }
 }
 
+/// $HOME. An empty HOME counts as unset: it would turn every path built on
+/// it into one relative to the current folder.
 pub fn home() -> Result<PathBuf> {
     std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
         .map(PathBuf::from)
         .context("HOME is not set")
 }

@@ -146,7 +146,9 @@ explains each step.
 | `--path-dir DIR` | None | The binary is in a folder that isn't on `PATH`. Setup adds an `export PATH` line for it. The install script passes its `--dir` |
 
 The rc file is `${ZDOTDIR:-$HOME}/.zshrc` for zsh, and `~/.bashrc` for bash
-(`~/.bash_profile` on macOS).
+(`~/.bash_profile` on macOS). An empty `ZDOTDIR` counts as unset. A relative
+`ZDOTDIR` is skipped with a note, since zsh resolves it against the folder
+each shell starts in: set it to an absolute path and run setup again.
 
 ```console
 $ sbx-tools setup --no-modify-rc --no-skill   # only allow the images
