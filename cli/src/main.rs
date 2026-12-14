@@ -127,6 +127,9 @@ enum Cmd {
 enum OpMcpAction {
     /// Register the 1Password server with sbx (`sbx mcp add`) after checking
     /// that the token and vaults work. Any --write-* flag turns writes on.
+    /// The token comes from --token-ref, --token-file or, with neither,
+    /// OP_SERVICE_ACCOUNT_TOKEN (which the server then reads from sbx's
+    /// daemon environment, so the daemon must have been started with it).
     Add(Box<OpAddArgs>),
 }
 
@@ -169,11 +172,11 @@ struct OpServeArgs {
 }
 
 #[derive(clap::Args)]
-#[command(group = clap::ArgGroup::new("token").required(true).args(["token_ref", "token_file"]))]
 struct OpAddArgs {
     /// 1Password reference to the service account token, for example
-    /// "op://Private/sbx agents/credential"
-    #[arg(long, value_name = "op://...")]
+    /// "op://Private/sbx agents/credential". Without this or --token-file,
+    /// the token comes from OP_SERVICE_ACCOUNT_TOKEN
+    #[arg(long, value_name = "op://...", conflicts_with = "token_file")]
     token_ref: Option<String>,
     /// File holding the service account token (mode 0600) instead
     #[arg(long, value_name = "PATH")]

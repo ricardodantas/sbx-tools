@@ -4,7 +4,9 @@ description: Every tool the delegation and 1Password servers give sandboxed agen
 ---
 
 Both servers run on the host and reach sandboxes through sbx's MCP gateway.
-Agents pick the tools themselves; you ask in plain words.
+Agents pick the tools themselves; you ask in plain words. For each tool
+below, "Ask" is a prompt that makes an agent call it, and "Arguments" is
+what the agent then sends.
 
 ## Delegation (mcp)
 
@@ -18,6 +20,82 @@ MCP gateway can call these tools; the task always goes to omp or agy (see
 | `delegation_result` | Wait up to `wait_seconds` (default 25) for the agent's final answer; while it still works, return its latest output |
 | `list_delegations` | List the sandboxes this server started, with their agent and workspace |
 | `remove_delegation` | Remove a sandbox this server started |
+
+A delegation runs in the background because sbx's gateway drops a tool call
+after about 50 seconds. The agent calls `delegate`, then
+`delegation_result` until the answer comes back.
+
+### delegate
+
+Ask: "Have omp in its own sandbox run the tests in my-app and fix what
+fails, then tell me what it changed."
+
+| Argument | Default | Use it when |
+| --- | --- | --- |
+| `agent` | Required | `omp` or `agy`, whichever should do the work |
+| `task` | Required | Always: it's all the other agent sees, so it must be complete |
+| `workspace` | An empty scratch folder per agent | The task needs a project. An absolute host folder inside an `--allow-root` folder |
+| `model` | The agent's default | One model's quota ran out, or the task needs a stronger or cheaper one. For agy, a name from `agy models` |
+| `timeout_minutes` | `20` (1 to 120) | The task is long, such as a full test run or a refactor |
+
+```json
+{
+  "agent": "omp",
+  "task": "Run the test suite, fix the failing tests, and reply with a summary of each change.",
+  "workspace": "/srv/dev/my-app",
+  "model": "sonnet",
+  "timeout_minutes": 45
+}
+```
+
+It answers at once: `Started dlg-omp-my-app. Call delegation_result with
+name "dlg-omp-my-app" to get the answer`. The sandbox is named
+`dlg-<agent>-<folder>` and is reused by the next task for the same agent and
+folder; one task runs in it at a time.
+
+### delegation_result
+
+Ask: "Check on the omp task." Agents usually call it on their own after
+`delegate`.
+
+| Argument | Default | Use it when |
+| --- | --- | --- |
+| `name` | Required | The name `delegate` returned |
+| `wait_seconds` | `25` (0 to 40) | `0` to peek at the latest output without waiting |
+
+```json
+{ "name": "dlg-omp-my-app", "wait_seconds": 25 }
+```
+
+While the agent works it returns `dlg-omp-my-app is still working (42s so
+far). Call delegation_result again.` with the end of its output. When it
+finishes, it returns the agent's answer. If the agent exits with an error
+(for example it isn't signed in), the answer says so and how to fix it.
+
+### list_delegations
+
+Ask: "Which delegated sandboxes are there?" It takes no arguments:
+
+```json
+{}
+```
+
+It returns one line per sandbox, such as
+`dlg-omp-my-app  agent=omp  workspace=/srv/dev/my-app`, or `No delegations
+yet.`
+
+### remove_delegation
+
+Ask: "Remove the omp sandbox you delegated to for my-app." Use it when
+you're done with a project, or to start the next task from a fresh
+sandbox.
+
+```json
+{ "name": "dlg-omp-my-app" }
+```
+
+It returns `Removed dlg-omp-my-app.` It refuses a sandbox it didn't start,
+and one that is still working.
 
 ## 1Password (op-mcp)
 
@@ -38,3 +116,73 @@ a secret value**: not the lists, not the descriptions, not the write tools
 | `op_set_environment_variable` | Add or change a variable, or set it to a random value | with `--write-environment`, or in an Environment it created |
 
 Write tools are only listed when they're turned on. Nothing can be deleted.
+To use a secret, the agent writes its `op://` reference into config, and you
+resolve it outside the sandbox with `op run` or `op inject`.
+
+### Read tools
+
+| Tool | Ask | Arguments |
+| --- | --- | --- |
+| `op_list_vaults` | "Which 1Password vaults can you use?" | `{}` |
+| `op_list_items` | "List the API credentials in the Agents vault." | `{"vault": "Agents", "category": "API Credential"}` |
+| `op_describe_item` | "Find the Stripe test key in 1Password and put its reference in `.env.op`." | `{"vault": "Agents", "item": "Stripe test"}` |
+| `op_list_environments` | "Which 1Password Environments can you see?" | `{}` |
+| `op_describe_environment` | "Which variables does the my-app-staging Environment have?" | `{"environment": "my-app-staging"}` |
+
+- `op_list_items` takes `vault` (required), and `tag` or `category` to
+  narrow a long vault.
+- `op_describe_item` takes `vault` and `item`, each a name or ID. It
+  returns each field's `op://` reference, such as
+  `op://Agents/Stripe test/credential`.
+- `op_describe_environment` takes `environment`, a name or ID.
+
+### Write tools
+
+Each value can be given, or generated with `generate: true`: 1Password
+stores a random 32-character value and the agent never sees it. Pass one
+of `value` and `generate`, not both. Fields are concealed unless the agent
+passes `"concealed": false`.
+
+`op_create_item`. Ask: "Create a my-app Postgres item in Agents with
+username app and a generated password, and put the references in
+`.env.op`." `category` is one of `api_credential`, `password`, `login`,
+`secure_note` or `database`; `fields` holds 1 to 50 fields; `tags` is
+optional. It returns the new fields' references.
+
+```json
+{
+  "vault": "Agents",
+  "title": "my-app Postgres",
+  "category": "database",
+  "fields": [
+    { "label": "username", "value": "app", "concealed": false },
+    { "label": "password", "generate": true }
+  ],
+  "tags": ["my-app"]
+}
+```
+
+`op_update_item`. Ask: "Rotate the my-app Postgres password to a new
+random value." `reference` names an existing field.
+
+```json
+{ "reference": "op://Agents/my-app Postgres/password", "generate": true }
+```
+
+`op_create_environment`. Ask: "Create a 1Password Environment called
+my-app-preview."
+
+```json
+{ "name": "my-app-preview" }
+```
+
+`op_set_environment_variable`. Ask: "Set SESSION_SECRET in
+my-app-preview to a random value."
+
+```json
+{ "environment": "my-app-preview", "name": "SESSION_SECRET", "generate": true }
+```
+
+When a write isn't allowed, the error says so. The fix is a flag on the
+server's registration, not a different call: see
+[`op-mcp add`](/docs/reference/cli/#sbx-tools-op-mcp-add).

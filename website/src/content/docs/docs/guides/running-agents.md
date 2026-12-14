@@ -22,30 +22,178 @@ $ sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1
 `sbx run omp`, `sbx run agy` and `sbx run claude` go through
 `sbx-tools run` (the shell hook from [setup](/docs/install/#what-setup-does)
 routes them). They create the sandbox `<agent>-<folder>` the first time, for
-example `omp-myproject`, and re-attach to it after that. Every other agent,
-like `codex`, is plain `sbx`.
+example `omp-myproject`, and re-attach to it after that. All three add the
+[mise kit](/docs/guides/mise-kit/) by default. Every other agent, like
+`codex`, is plain `sbx`.
+
+In a shell where the hook isn't loaded yet (right after install, or in a
+script), call the command directly. It takes the same options:
+
+```console
+$ sbx-tools run omp
+```
 
 ## Options
 
-| Option | Effect |
-| --- | --- |
-| `--name NAME` | Use this sandbox name instead of `<agent>-<folder>` |
-| `--with-credentials` | Also hand over your host sign-ins |
-| `--no-sync` | Don't copy your host config |
-| `--no-mise` | Leave out the mise kit |
-| `--dry-run` | Print the `sbx` commands instead of running them |
+| Option | Use it when | Without it |
+| --- | --- | --- |
+| `--name NAME` | You want a second sandbox for the same folder, or a name of your own | The name is `<agent>-<folder>`, lowercased |
+| `--with-credentials` | You trust this sandbox with your host sign-ins and don't want to sign in again | Sign in once inside the sandbox; host tokens stay on the host |
+| `--no-sync` | You want the agent's own defaults, not your host config | Your allowlisted host config is copied in on every run |
+| `--no-mise` | You bring your own toolchain, or want the smallest sandbox | The mise kit is added when the sandbox is created |
+| `--dry-run` | You want to see the `sbx` commands before anything runs | The commands run |
 
-Other flags go to `sbx create`, plain arguments are extra workspaces
-(`PATH[:TARGET][:ro]`), and arguments after `--` go to the agent:
+The rest of the command line splits three ways:
+
+- **Other flags** (`--cpus`, `--memory`, `-e`, `--kit`, `--kit-arg`,
+  `--static-mcp` and the rest of `sbx create --help`) go to `sbx create`.
+- **Plain arguments** are folders to mount, `PATH[:TARGET][:ro]`. The first
+  one is the workspace, `.` when you give none.
+- **Arguments after `--`** go to the agent.
 
 ```console
-$ sbx run omp --cpus 4 ../shared-lib:ro -- --model sonnet
+$ sbx run omp --cpus 4 . ../shared-lib:ro -- --model sonnet
 ```
 
-Kits, create flags and workspaces only take effect when the sandbox is
-created. To change them for an existing sandbox, remove it (`sbx rm
-omp-myproject`) and run again. Your host config is copied in again on every
-run, so config changes don't need that.
+Kits, create flags and folders only take effect when the sandbox is
+created. Your host config is copied in again on every run, and agent
+arguments apply to every run.
+
+## Examples
+
+### Come back to a sandbox later
+
+Run the same command from the same folder. The sandbox keeps its files,
+installed tools and sign-ins between runs.
+
+```console
+$ sbx run omp
+$ sbx ls          # every sandbox, with its status
+```
+
+### Work on another folder without changing directory
+
+The first plain argument is the workspace, and it names the sandbox.
+
+```console
+$ sbx run omp ~/dev/other-project     # sandbox omp-other-project
+```
+
+### Open a second folder in the same sandbox
+
+List the workspace first, then the extra folders. Each one is mounted at
+the same path as on the host, unless you give a `TARGET`. Add `:ro` when
+the agent should only read it.
+
+```console
+$ sbx run omp . ../shared-lib:ro
+$ sbx run omp . ../shared-lib:/work/shared-lib:ro
+```
+
+:::caution[Keep the `.`]
+`sbx run omp ../shared-lib` makes `../shared-lib` the workspace and names
+the sandbox `omp-shared-lib`; your project isn't mounted at all. Pass `.`
+first whenever you add folders.
+:::
+
+### Keep two sandboxes for one project
+
+Use `--name` to start a separate sandbox, for example to review a branch
+while another agent keeps working. Pass the same `--name` to re-attach.
+
+```console
+$ sbx run omp --name omp-myproject-review
+```
+
+Without `--name`, every `sbx run omp` in this folder goes to
+`omp-myproject`.
+
+### Pass options to the agent
+
+Everything after `--` reaches the agent on this run only, so you can
+change it each time.
+
+```console
+$ sbx run omp -- --model sonnet
+```
+
+### Give the sandbox more CPU, memory or environment
+
+These are `sbx create` flags, so they apply when the sandbox is created.
+`sbx create --help` lists them all.
+
+```console
+$ sbx run omp --cpus 4 --memory 8g
+$ sbx run omp -e NODE_ENV=development
+```
+
+For an existing sandbox, remove it first (next example).
+
+### Change create-time options on an existing sandbox
+
+sbx-tools warns when it ignores `--no-mise`, `sbx create` flags or extra
+folders because the sandbox already exists. Remove the sandbox and run
+again. Your project files are on the host and stay; sign-ins and
+on-demand tools are kept in stores shared across sandboxes.
+
+```console
+$ sbx rm omp-myproject
+$ sbx run omp --cpus 4
+```
+
+### Start without your host config
+
+`--no-sync` copies nothing from the host, so the agent starts with its own
+defaults. Use it to rule out your config when the agent misbehaves.
+
+```console
+$ sbx run omp --name omp-clean --no-sync
+```
+
+Use a new `--name` for this: a sandbox keeps config an earlier run copied
+in, and `--no-sync` doesn't remove it. With `sbx run claude`, `--no-sync`
+also skips adding your MCP servers.
+
+### Leave out the mise kit
+
+```console
+$ sbx run omp --no-mise
+```
+
+Use it when the project brings its own toolchain kit, or the agent needs
+no tools beyond the template's. The sandbox still has `git`, `curl` and
+`jq`, but no `node`, `python` or `go`.
+
+### See what would run
+
+`--dry-run` prints the `sbx` commands instead of running them:
+
+```console
+$ sbx run omp --dry-run
++ 'sbx' 'create' '--name' 'omp-myproject' '--kit' 'ghcr.io/ricardodantas/sbx-tools/mise:1' 'ghcr.io/ricardodantas/sbx-tools/omp:1' '.' '~/.cache/sbx-tools/omp-myproject/config:/run/host-config:ro' '~/.cache/sbx-tools/omp-myproject/auth:/run/host-auth:ro'
++ 'sbx' 'run' '--name' 'omp-myproject'
+```
+
+Your home folder shows in full. It prints the `create` line even when the
+sandbox exists, and it still copies your host config into the staging
+folder, so you can look there too.
+
+### Use your host sign-ins
+
+```console
+$ sbx run agy --with-credentials
+```
+
+Use it when you'd rather not sign in again and you trust the sandbox with
+those tokens. It works on an existing sandbox too, since sign-ins are
+copied on every run. What it copies is in
+[Config sync and secrets](/docs/guides/config-sync/#credentials).
+
+:::caution
+The sandbox saves sign-ins to the template's sign-in store, which every
+sandbox of that template shares. Tokens copied in once stay there after
+you stop passing the flag.
+:::
 
 ## Claude and MCP servers
 
@@ -61,6 +209,14 @@ MCP servers from `~/.claude.json`:
 - **OAuth sign-in hosts need one approval.** A server that signs in with
   OAuth finds its sign-in host at run time, so sbx asks first: approve it
   with `sbx policy approval ls` on the host.
+
+Your servers are merged in again before every attach, so a server you add
+on the host shows up the next time you run `sbx run claude`. To pass a
+server's `Authorization` header through as well:
+
+```console
+$ sbx run claude --with-credentials
+```
 
 :::note[A claude sandbox from before sbx-tools]
 A sandbox made with plain `sbx run claude` has no staging mount, so it can't
@@ -99,7 +255,45 @@ To reuse your host sign-ins instead, pass `--with-credentials`. Use it only
 for sandboxes you trust with those tokens; see
 [Config sync and secrets](/docs/guides/config-sync/#credentials).
 
+## Allow a blocked host
+
+Each template allows a fixed list of hosts. When the agent reports a
+blocked request, allow the host for that sandbox only:
+
+```console
+$ sbx policy allow network api.example.com --sandbox omp-myproject
+```
+
+Leave out `--sandbox` to allow it for every sandbox.
+
 ## Environment overrides
 
-`SBX_OMP_KIT`, `SBX_AGY_KIT`, `SBX_MISE_KIT` and `SBX_CLAUDE_KIT` replace
-the kit references `sbx-tools run` uses, and `SBX_BIN` the `sbx` binary.
+These variables change what `sbx-tools run` starts. Without them it uses
+the published images at major version 1 and the `sbx` on your `PATH`.
+
+| Variable | Replaces |
+| --- | --- |
+| `SBX_OMP_KIT` | The omp template reference |
+| `SBX_AGY_KIT` | The agy template reference |
+| `SBX_MISE_KIT` | The mise kit reference |
+| `SBX_CLAUDE_KIT` | The agent used for `sbx run claude` (default `claude`) |
+| `SBX_BIN` | The `sbx` binary |
+
+**Pin an exact image version**, for example while a newer release is
+being checked. The variable only matters when the sandbox is created:
+
+```console
+$ SBX_MISE_KIT=ghcr.io/ricardodantas/sbx-tools/mise:1.3.0 sbx run omp --name omp-pinned
+```
+
+**Try a local template build** from a checkout of the sbx-tools repo:
+
+```console
+$ SBX_OMP_KIT=./templates/omp sbx run omp --name omp-local
+```
+
+**Use another sbx build**:
+
+```console
+$ SBX_BIN=/path/to/sbx sbx run omp
+```

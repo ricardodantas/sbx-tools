@@ -20,7 +20,61 @@ allowlist of it in, on every start, and leaves your secrets behind.
 
 So the sandbox never writes back to your host config, never shares a live
 SQLite database with your host agent, and gets your latest config on every
-`sbx run`. `--no-sync` skips the copy.
+`sbx run`. Files that exist only in the sandbox are left alone.
+
+For `sbx run`, the staging folder is
+`~/.cache/sbx-tools/<sandbox>/config` (or under `$XDG_CACHE_HOME` when you
+set it). For `sbx env run`, it is `.sbx/host-config` in the project.
+
+## Choose what reaches the sandbox
+
+| You want | Run | Notes |
+| --- | --- | --- |
+| Your config, no secrets | `sbx run omp` | The default |
+| Your config and your host sign-ins | `sbx run omp --with-credentials` | Only for sandboxes you trust with those tokens |
+| Nothing from the host | `sbx run omp --name omp-clean --no-sync` | Use a new sandbox; an existing one keeps what earlier runs copied |
+
+### Change your config and pick it up
+
+Edit your host config as usual, then start the agent again. The copy runs
+before every start, so there is nothing to remove or rebuild:
+
+```console
+$ sbx run omp
+```
+
+### See exactly what would be copied
+
+`sbx-tools stage` makes a folder hold the allowlisted config for a
+template (`omp`, `agy` or `claude`), the same way `sbx run` does. Point it
+at a new folder and look:
+
+```console
+$ sbx-tools stage omp /tmp/omp-preview
+$ find /tmp/omp-preview -type f
+```
+
+Use it to check that a file you rely on comes along, or that a file you
+worry about doesn't.
+
+:::caution
+`stage` empties the folder before it copies. Never point it at a folder
+that holds anything else.
+:::
+
+### See which MCP hosts would be allowed
+
+`sbx-tools allow-mcp-hosts` reads the remote MCP servers in a staged folder
+and allows their hosts for one sandbox. `sbx run` does this on every run;
+`--dry-run` prints the command instead:
+
+```console
+$ sbx-tools allow-mcp-hosts /tmp/omp-preview omp-myproject --dry-run
++ 'sbx' 'policy' 'allow' 'network' 'mcp.linear.app:443' '--sandbox' 'omp-myproject'
+```
+
+Local hosts (`localhost`, `127.*`, `0.0.0.0`) are skipped. Run it without
+`--dry-run` to allow the hosts for a sandbox you created some other way.
 
 ## What gets copied
 
@@ -37,6 +91,10 @@ The `omp` template gets the omp and agy lists (it ships both agents); the
 `*.sqlite*`, `*.lock`, `*credentials*`, `*oauth*token*`, `.git`,
 `node_modules` and `.DS_Store`. Anything not on the allowlist (sessions,
 history, caches, logs, conversations) stays on the host.
+
+A file outside these lists doesn't come along. Put project-specific agent
+config in the project instead: the workspace is mounted, so the agent sees
+it.
 
 ## MCP servers
 
@@ -67,9 +125,26 @@ Sign-ins made inside a sandbox are saved to a store that every sandbox of
 the same template shares, kept after `sbx rm`. Your host tokens are never
 touched.
 
-`--with-credentials` also copies your host sign-ins in (agy's token files,
-and for omp the output of `omp auth export`), through a second read-only
-mount. Use it only for sandboxes you trust with those tokens.
+`--with-credentials` also copies your host sign-ins in, through a second
+read-only mount (`/run/host-auth`):
+
+| With | It copies |
+| --- | --- |
+| `sbx run omp` | agy's token files, and the output of `omp auth export` on the host |
+| `sbx run agy` | agy's token files |
+| `sbx run claude` | Your remote MCP servers with their `headers` (such as `Authorization` tokens), and agy's token files |
+
+```console
+$ sbx run omp --with-credentials
+```
+
+Use it only for sandboxes you trust with those tokens, for example when a
+remote MCP server answers `401` and you'd rather not sign in again inside.
+Sign-ins copied this way are then saved to the template's shared store like
+any other, so they stay after you stop passing the flag. A run without the
+flag empties the `/run/host-auth` mount again.
+
+`sbx env run` has no equivalent; sign in inside the sandbox instead.
 
 The design behind this, with the options that were rejected, is in
 [docs/config-sync.md](https://github.com/ricardodantas/sbx-tools/blob/main/docs/config-sync.md)

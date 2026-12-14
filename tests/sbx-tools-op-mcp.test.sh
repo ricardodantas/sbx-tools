@@ -415,13 +415,26 @@ SH
   ln -sf "$SCRIPT" "$T/bin/sbx-tools"
 }
 
-# add ARGS...: run `op-mcp add`, stdout to $T/out, stderr to $T/err.
+# add ARGS...: run `op-mcp add`, stdout to $T/out, stderr to $T/err. The
+# caller's OP_SERVICE_ACCOUNT_TOKEN is removed; set ADD_TOKEN to pass one.
 add() {
+  local tok=()
+  if [ -n "${ADD_TOKEN+x}" ]; then tok=("OP_SERVICE_ACCOUNT_TOKEN=$ADD_TOKEN"); fi
   set +e
-  env HOME="$T/home" XDG_CACHE_HOME="$T/cache" PATH="$T/bin:$PATH" SBX_BIN="$T/bin/sbx" \
+  env -u OP_SERVICE_ACCOUNT_TOKEN HOME="$T/home" XDG_CACHE_HOME="$T/cache" PATH="$T/bin:$PATH" \
+    SBX_BIN="$T/bin/sbx" ${tok[@]+"${tok[@]}"} \
     "$SCRIPT" op-mcp add "$@" > "$T/out" 2> "$T/err" < /dev/null
   echo $? > "$T/rc"
   set -e
+}
+# token_nowhere: the token is in no output, sbx call or file sbx-tools
+# wrote (the fake op's own record, $T/envs, is where it should be).
+token_nowhere() {
+  local f
+  for f in "$T/out" "$T/err" "$T/sbx-calls"; do
+    [ -f "$f" ] && assert_not_contains "$f" "$TOKEN"
+  done
+  if grep -rqF -- "$TOKEN" "$T/cache" "$T/home" 2>/dev/null; then fail "token written to disk"; fi
 }
 
 REF='op://Private/sbx agents/credential'
@@ -479,7 +492,58 @@ test_add_needs_a_token_source() {
   setup; fake_sbx
   add --vault Agents
   assert_eq "$(cat "$T/rc")" 2
-  assert_contains "$T/err" "--token-ref"
+  for w in --token-ref --token-file OP_SERVICE_ACCOUNT_TOKEN; do assert_contains "$T/err" "$w"; done
+  assert_no_file "$T/calls"
+  assert_no_file "$T/sbx-calls"
+  # Set but empty counts as unset.
+  ADD_TOKEN="" add --vault Agents --dry-run
+  assert_eq "$(cat "$T/rc")" 2
+  assert_contains "$T/err" OP_SERVICE_ACCOUNT_TOKEN
+  assert_no_file "$T/sbx-calls"
+}
+
+test_add_token_flags_exclude_each_other() {
+  setup; fake_sbx
+  printf '%s\n' "$TOKEN" > "$T/tok"; chmod 600 "$T/tok"
+  add --token-ref "$REF" --token-file "$T/tok"
+  assert_eq "$(cat "$T/rc")" 2
+  assert_contains "$T/err" "cannot be used with"
+  assert_no_file "$T/sbx-calls"
+}
+
+# With no token flag, add checks with OP_SERVICE_ACCOUNT_TOKEN and
+# registers no token flag: the server reads the variable from sbx's daemon.
+test_add_uses_the_environment_token() {
+  setup; fake_sbx
+  ADD_TOKEN="$TOKEN" add --vault Agents
+  assert_eq "$(cat "$T/rc")" 0
+  assert_contains "$T/err" "OK: signed in as a service account. Vaults: Agents (read)."
+  assert_contains "$T/envs" "OP_SERVICE_ACCOUNT_TOKEN=$TOKEN"   # the check used it
+  assert_eq "$(grep '^mcp add' "$T/sbx-calls")" "mcp add 1password --command $T/bin/sbx-tools --args op-mcp,--vault,Agents"
+  assert_not_contains "$T/sbx-calls" "--token"
+  assert_contains "$T/err" "sbx's daemon"
+  assert_contains "$T/err" "--token-ref or --token-file"
+  token_nowhere
+}
+
+test_add_dry_run_with_the_environment_token() {
+  setup; fake_sbx
+  ADD_TOKEN="$TOKEN" add --dry-run --vault Agents
+  assert_eq "$(cat "$T/rc")" 0
+  assert_contains "$T/out" "--args op-mcp,--vault,Agents"
+  assert_not_contains "$T/out" "--token"
+  assert_contains "$T/err" "sbx's daemon"
+  assert_no_file "$T/calls"
+  assert_no_file "$T/sbx-calls"
+  token_nowhere
+}
+
+test_add_with_a_token_flag_has_no_daemon_note() {
+  setup; fake_sbx
+  ADD_TOKEN="$TOKEN" add --dry-run --token-ref "$REF"
+  assert_eq "$(cat "$T/rc")" 0
+  assert_not_contains "$T/err" "daemon"
+  assert_not_contains "$T/out" "$TOKEN"
 }
 
 run_tests

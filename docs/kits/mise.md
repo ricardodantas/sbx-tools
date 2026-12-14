@@ -6,10 +6,10 @@ the tools it asks for are installed. Other tools install on first use into a
 cache shared across sandboxes.
 
 ```console
-$ sbx run claude --kit ghcr.io/ricardodantas/sbx-tools/mise:1   # Docker's built-in Claude
+$ sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1    # any sbx agent
 $ sbx run omp                                            # sbx-tools adds it by default
 $ sbx run omp --no-mise                                  # ... unless you opt out
-$ sbx run claude --kit ghcr.io/ricardodantas/sbx-tools/mise:1 --kit-arg mise.writeProjectConfig=false
+$ sbx run omp --kit-arg mise.writeProjectConfig=false
 ```
 
 ## Files

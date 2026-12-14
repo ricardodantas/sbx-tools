@@ -63,7 +63,7 @@ sbx already gives us the pieces (checked with sbx v0.56):
 
 | # | Question | Decision |
 | --- | --- | --- |
-| D-OP1 | Where the token lives | On the host, in the server's memory only. Read once at start from, in order: `--token-ref op://...` (resolved with your own `op` on the host, with `OP_SERVICE_ACCOUNT_TOKEN` removed from its environment so it uses your account; sbx starts one server per sandbox, so this can ask you to unlock 1Password once per sandbox), `--token-file PATH` (must be mode 0600), or `OP_SERVICE_ACCOUNT_TOKEN` in the server's environment (probe 0.1: that is the sbx daemon's environment from when it started, not the shell that ran `sbx mcp add`, so it's the fallback, not the documented way). Never written to disk by sbx-tools, never logged, never sent to the sandbox. |
+| D-OP1 | Where the token lives | On the host, in the server's memory only. Read once at start from, in order: `--token-ref op://...` (resolved with your own `op` on the host, with `OP_SERVICE_ACCOUNT_TOKEN` removed from its environment so it uses your account; sbx starts one server per sandbox, so this can ask you to unlock 1Password once per sandbox), `--token-file PATH` (must be mode 0600), or `OP_SERVICE_ACCOUNT_TOKEN` in the server's environment (probe 0.1: that is the sbx daemon's environment from when it started, not the shell that ran `sbx mcp add`, so it's the fallback, not the recommended way). Since CLI 1.8.2, at the user's request, `add` accepts it too (phase 7.4): with neither flag it checks the variable in its own environment and registers no token flag. Never written to disk by sbx-tools, never logged, never sent to the sandbox. |
 | D-OP2 | Which account `op` uses | Only the service account. Every `op` child gets a cleaned environment: `OP_SERVICE_ACCOUNT_TOKEN` set, every `OP_SESSION_*`, `OP_ACCOUNT`, `OP_CONNECT_*` removed, `OP_BIOMETRIC_UNLOCK_ENABLED=false`, and a private `OP_CONFIG_DIR` under the cache (mode 0700), so the desktop app integration and your sessions can't be used. At start, `op whoami --format json` must report a service account, or the server exits. |
 | D-OP3 | Scope | The service account's own vault grants are the hard limit. `--vault NAME` (repeatable) narrows it further for one registration; with no `--vault`, every vault the service account sees is allowed. Vaults match by name or ID. Register several servers with different `--vault`s (`1password-web`, `1password-infra`) and attach each to the sandboxes that need it. |
 | D-OP4 | Writes | Off by default. `--allow-write` turns on `op_create_item` and `op_update_item`, only in vaults given with `--write-vault NAME` (repeatable), which must also be allowed by `--vault`. The service account needs `write_items` there too. No delete tool. |
@@ -314,6 +314,21 @@ mistakes only showed when a sandbox first used the server.
 - [x] **7.3** Release as CLI 1.8.0.
   *Result:* `cli-v1.8.0` on the GitHub release, crates.io and the Homebrew
   tap, every job green.
+- [x] **7.4** At the user's request, `add` takes the token from
+  `OP_SERVICE_ACCOUNT_TOKEN` when neither `--token-ref` nor `--token-file`
+  is given (the two stay mutually exclusive). An unset or empty variable
+  stops it with the three options named. The check runs with the variable;
+  the registration carries no token flag, so the server falls back to the
+  daemon's environment (probe 0.1), and `add` (and `--dry-run`) ends with a
+  note saying the daemon must have been started with the variable set.
+  `add` doesn't check the daemon itself: `sbx daemon status` shows no
+  process or environment, and reading the daemon's environment would mean
+  reading the token. Release as CLI 1.8.2.
+  *Result:* four more tests in `tests/sbx-tools-op-mcp.test.sh` (register
+  with only the variable, no token in the fake `sbx` argv, output or files
+  sbx-tools wrote; missing or empty variable; `--dry-run` without the
+  token; a token flag gives no daemon note) plus the two flags excluding
+  each other.
 
 ## Risks
 

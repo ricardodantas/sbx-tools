@@ -37,7 +37,8 @@ plain `sbx run claude` needs `sbx rm` once.
 - Agent arguments go after `--`: `sbx run omp -- --model sonnet`.
 - Options before `--`: `--name NAME`, `--no-mise` (leave out the mise kit),
   `--no-sync` (copy no host config), `--dry-run` (print the sbx commands),
-  extra workspaces as `PATH[:TARGET][:ro]`. Any other flag goes to
+  folders to mount as `PATH[:TARGET][:ro]` (the first is the workspace,
+  default `.`, so pass `.` before extra folders). Any other flag goes to
   `sbx create`.
 - Create-time options only apply when the sandbox is created. To change
   them on an existing one: `sbx rm <name>`, then run again.
@@ -104,7 +105,12 @@ account and stores its token in 1Password):
 `sbx-tools op-mcp add --token-ref "op://Private/<item>/credential" --vault <vault>`
 
 It checks the token and vaults, then runs `sbx mcp add` (`--dry-run`
-prints that command). Add `--write-vault <vault>` for item writes,
+prints that command). The token comes from a 1Password item
+(`--token-ref`, recommended; may ask the user to unlock 1Password once per
+sandbox) or a 0600 file (`--token-file PATH`, no prompts), or, with neither
+flag, `OP_SERVICE_ACCOUNT_TOKEN`: `add` checks it from the user's shell and
+registers no token flag, but the server reads it from the sbx daemon's
+environment, so it works only if the daemon was started with it set. Add `--write-vault <vault>` for item writes,
 `--op-bin <1Password CLI beta>` for Environments, `--allow-create-environment`
 or `--write-environment <name>` for Environment writes, and `--replace`
 to change an existing registration. Then start the

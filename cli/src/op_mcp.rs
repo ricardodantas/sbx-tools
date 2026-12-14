@@ -311,6 +311,11 @@ pub struct AddOptions {
     pub dry_run: bool,
 }
 
+const NO_TOKEN: &str = "no service account token: pass --token-ref op://... or --token-file PATH, or set OP_SERVICE_ACCOUNT_TOKEN";
+
+/// Shown when `add` registers without a token flag (D-OP1, probe 0.1).
+const DAEMON_NOTE: &str = "Note: the server reads OP_SERVICE_ACCOUNT_TOKEN from sbx's daemon environment when a sandbox starts it, not from this shell, so sbx's daemon must have been started with the variable set. If it wasn't, use --token-ref or --token-file instead.";
+
 /// `sbx-tools op-mcp add`: check the setup, then `sbx mcp add` the server
 /// with the right `--args`, so nobody writes that comma list by hand.
 pub fn add(mut a: AddOptions) -> Result<()> {
@@ -318,6 +323,12 @@ pub fn add(mut a: AddOptions) -> Result<()> {
     let name = o.name.clone().unwrap_or_else(|| "1password".into());
     if let Some(r) = &o.token_ref {
         Reference::parse(r).map_err(|e| anyhow!("--token-ref: {e}"))?;
+    }
+    // With no token flag the server falls back to OP_SERVICE_ACCOUNT_TOKEN.
+    // The check below reads it like any token; it never goes into --args.
+    let from_env = o.token_ref.is_none() && o.token_file.is_none();
+    if from_env && std::env::var("OP_SERVICE_ACCOUNT_TOKEN").map_or(true, |t| t.trim().is_empty()) {
+        bail!("{NO_TOKEN}");
     }
     // sbx starts the server from its daemon, in another folder.
     for p in [&mut o.token_file, &mut o.op_bin].into_iter().flatten() {
@@ -352,6 +363,9 @@ pub fn add(mut a: AddOptions) -> Result<()> {
         }
         let words: Vec<&str> = add_cmd.iter().map(String::as_str).collect();
         println!("+ {}", shell_words(&words));
+        if from_env {
+            eprintln!("{DAEMON_NOTE}");
+        }
         return Ok(());
     }
     let exists = registered(&sbx)?.contains(&name);
@@ -382,6 +396,9 @@ pub fn add(mut a: AddOptions) -> Result<()> {
     println!(
         "A sandbox created without --static-mcp can add any registered server itself, this one included."
     );
+    if from_env {
+        eprintln!("{DAEMON_NOTE}");
+    }
     Ok(())
 }
 
@@ -615,9 +632,7 @@ fn load_token(opts: &Options, bin: &Path) -> Result<String> {
         }
         std::fs::read_to_string(f)?
     } else {
-        std::env::var("OP_SERVICE_ACCOUNT_TOKEN").map_err(|_| {
-            anyhow!("no service account token: pass --token-ref op://... or --token-file PATH")
-        })?
+        std::env::var("OP_SERVICE_ACCOUNT_TOKEN").map_err(|_| anyhow!(NO_TOKEN))?
     };
     let token = token.trim().to_string();
     if token.is_empty() {

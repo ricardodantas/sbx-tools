@@ -5,10 +5,22 @@ description: Install the CLI with the script, Homebrew, mise or Cargo.
 
 You need the [`sbx` CLI](https://docs.docker.com/ai/sandboxes/) v0.56 or
 later (the kits use the v3 kit format), on macOS with Apple silicon or Linux
-with KVM.
+with KVM. Check with:
+
+```console
+$ sbx version
+```
 
 Pick one route. Every route ends with `sbx-tools setup`; the install script
 and mise run it for you.
+
+| Route | Pick it when |
+| --- | --- |
+| [Install script](#install-script) | You want the shortest path. No package manager needed |
+| [Homebrew](#homebrew) | You keep your command-line tools in Homebrew and update them with `brew upgrade` |
+| [mise](#mise) | You manage tools with mise, and want the build attestation checked |
+| [Cargo](#cargo) | You have a Rust toolchain, or want to build from source |
+| [Prebuilt binaries](#prebuilt-binaries) | You want to download and check the file yourself |
 
 ## Install script
 
@@ -19,20 +31,36 @@ $ curl -fsSL https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/inst
 ```
 
 The script downloads the binary for your machine into `~/.local/bin`, checks
-its SHA-256 checksum, then runs `sbx-tools setup`. Options go after
-`sh -s --`:
+its SHA-256 checksum, then runs `sbx-tools setup`. It prints the version
+and folder it installs, one line per setup step (`shell:`, `sbx:`,
+`skill:`), and ends with:
 
-| Option | Effect |
-| --- | --- |
-| `--version X.Y.Z` | Install that version instead of the latest |
-| `--dir DIR` | Install the binary into `DIR` instead of `~/.local/bin` |
-| `--no-modify-rc` | Leave your shell rc file alone |
-| `--no-sbx-settings` | Leave `sbx`'s `kit.allowedSources` alone |
-| `--no-skill` | Skip the agent skill |
+```console
+Done. Open a new terminal, then from any project folder:
+  sbx run omp
+```
+
+Options go after `sh -s --`:
+
+| Option | Default | Use it when |
+| --- | --- | --- |
+| `--version X.Y.Z` | The newest CLI release | You need a known version, such as on several machines or in CI |
+| `--dir DIR` | `~/.local/bin` | You keep binaries elsewhere. Setup adds `DIR` to `PATH` in your rc file if it isn't there |
+| `--no-modify-rc` | Off | You manage your shell rc yourself |
+| `--no-sbx-settings` | Off | Someone else manages your `sbx` settings |
+| `--no-skill` | Off | You don't want the agent skill, or have no Node.js |
+
+The last three are passed to [`setup`](#what-setup-does). The script also
+reads `SBX_TOOLS_VERSION` and `SBX_TOOLS_DIR` as defaults for `--version`
+and `--dir`.
 
 ```console
 $ curl -fsSL https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/install.sh | sh -s -- --no-skill
+$ curl -fsSL https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/install.sh | sh -s -- --version 1.8.1 --dir "$HOME/bin"
 ```
+
+To update, run the script again: it installs the newest release over the
+old one.
 
 ## Homebrew
 
@@ -42,7 +70,8 @@ $ sbx-tools setup
 ```
 
 Homebrew formulas may not edit files in your home folder, so Homebrew
-prints a reminder to run `setup` instead of running it.
+prints a reminder to run `setup` instead of running it. Update with
+`brew upgrade sbx-tools`.
 
 ## mise
 
@@ -53,7 +82,8 @@ $ mise use -g --postinstall 'sbx-tools setup' 'github:ricardodantas/sbx-tools[ve
 mise installs from the GitHub release and runs `sbx-tools setup` after it.
 `version_prefix` makes it read only the CLI's releases (`cli-v*`), not the
 image releases in the same repo. mise checks the checksum and the build
-attestation.
+attestation. Update with `mise up`; mise waits until a release is a day
+old.
 
 ## Cargo
 
@@ -63,16 +93,37 @@ $ cargo install sbx-tools      # or build from source
 $ sbx-tools setup
 ```
 
+Use `cargo binstall` when you have
+[cargo-binstall](https://github.com/cargo-bins/cargo-binstall): it
+downloads the release binary instead of compiling. `cargo install`
+compiles it, which takes a few minutes.
+
 ## Prebuilt binaries
 
 Binaries are on the
 [releases page](https://github.com/ricardodantas/sbx-tools/releases), with a
-`SHA256SUMS.txt`. Put the binary on your `PATH` and run `sbx-tools setup`.
+`SHA256SUMS.txt`. Each archive is named
+`sbx-tools-<version>-<target>.tar.gz`, for the targets
+`aarch64-apple-darwin`, `x86_64-apple-darwin`,
+`aarch64-unknown-linux-musl` and `x86_64-unknown-linux-musl`. For example,
+on a Mac with Apple silicon:
+
+```console
+$ curl -LO https://github.com/ricardodantas/sbx-tools/releases/download/cli-v1.8.1/sbx-tools-1.8.1-aarch64-apple-darwin.tar.gz
+$ curl -LO https://github.com/ricardodantas/sbx-tools/releases/download/cli-v1.8.1/SHA256SUMS.txt
+$ grep sbx-tools-1.8.1-aarch64-apple-darwin.tar.gz SHA256SUMS.txt | shasum -a 256 -c -
+$ tar -xzf sbx-tools-1.8.1-aarch64-apple-darwin.tar.gz sbx-tools
+$ mv sbx-tools ~/.local/bin/
+$ sbx-tools setup
+```
+
+`shasum` should print `OK`. On Linux, `sha256sum -c -` does the same.
 
 ## What setup does
 
 `sbx-tools setup` runs three steps and is safe to run again; it keeps your
-existing settings.
+existing settings. Each step has a flag that skips it; the
+[CLI reference](/docs/reference/cli/#sbx-tools-setup) has them all.
 
 1. **Loads the shell hook.** It adds this line to your shell rc (`~/.zshrc`,
    or `~/.bashrc`; `~/.bash_profile` on macOS), so `sbx run omp`,
@@ -100,8 +151,30 @@ existing settings.
    $ npx skills add ricardodantas/sbx-tools --skill sbx-tools -g
    ```
 
+| Flag | Use it when |
+| --- | --- |
+| `--no-modify-rc` | You add the hook line to your dotfiles yourself |
+| `--no-sbx-settings` | Your `sbx` settings are managed elsewhere, or you set the list by hand |
+| `--no-skill` | You don't want the skill, or install skills another way |
+| `--shell SHELL` | `$SHELL` isn't the shell you use; `zsh` or `bash` |
+| `--path-dir DIR` | The binary is in a folder that isn't on `PATH` yet |
+
+```console
+$ sbx-tools setup --no-modify-rc --no-skill    # only allow the images
+$ sbx-tools setup --shell bash                 # set up bash, whatever $SHELL says
+```
+
 Open a new terminal afterwards, so your shell loads the hook. In the
-current one, call `sbx-tools run omp` directly.
+current one, load it with `eval "$(sbx-tools shell-init)"`, or call
+`sbx-tools run omp` directly. To check that it loaded:
+
+```console
+$ type sbx
+sbx is a shell function from $HOME/.zshrc
+```
+
+That's zsh, with your home folder in the path; bash prints
+`sbx is a function` and its body.
 
 :::tip[The agent skill]
 The skill teaches a coding agent to use sbx-tools: setup, starting and

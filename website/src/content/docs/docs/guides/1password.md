@@ -58,7 +58,10 @@ the sandbox with `op run` or `op inject`.
 
    `add` reads the token, signs in as the service account and checks the
    vaults before it registers anything, so a wrong reference or vault name
-   shows up here. Then it runs `sbx mcp add` for you.
+   shows up here. Then it runs `sbx mcp add` for you. To keep the token in
+   a file or in `OP_SERVICE_ACCOUNT_TOKEN` instead, see
+   [Give it the token](#give-it-the-token); for other access,
+   [Choose the flags](#choose-the-flags).
 
 4. **Turn it on for a sandbox:**
 
@@ -77,29 +80,188 @@ they need), and grant the service account only what those sandboxes may
 read.
 :::
 
-## Writes and Environments
+## Give it the token
 
-To let agents create and update items in a vault, name it with
-`--write-vault`; the check makes sure the service account can write there:
+The server needs the service account token. It takes it from the first of
+these it's given:
+
+| Option | Pick it when | Keep in mind |
+| --- | --- | --- |
+| **1Password item** (`--token-ref`), recommended | Almost always. The token stays in your vault. | Your own `op` reads it when sbx starts the server, once per sandbox, so 1Password may ask you to unlock it. You have 120 seconds to answer. |
+| **File** (`--token-file`) | The unlock prompt per sandbox is too often, or nobody is at the host to answer it. | The token sits on disk. The file must be mode 0600, or the server won't start. |
+| **Environment variable** (`OP_SERVICE_ACCOUNT_TOKEN`) | Another MCP client starts the server with the token in its environment, or sbx's daemon was started with it set. | With sbx, the server reads the sbx daemon's environment, not your shell's. `add` uses it when you pass neither flag. |
+
+### 1Password item (recommended)
+
+Point `--token-ref` at the field that holds the token, the item you saved
+in step 2:
+
+```console
+$ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" --vault Agents
+```
+
+The server reads the reference with your own `op`, never with a service
+account from its environment, and keeps the token in memory only.
+
+### File
+
+Copy the token from 1Password into a file only you can read, then point
+`--token-file` at it:
+
+```console
+$ mkdir -p ~/.config/sbx-tools
+$ (umask 077 && op read "op://Private/sbx agents service account/credential" > ~/.config/sbx-tools/op-token)
+$ sbx-tools op-mcp add --token-file ~/.config/sbx-tools/op-token --vault Agents
+```
+
+`umask 077` creates the file as 0600. If the file already exists, run
+`chmod 600` on it: the server refuses a token file others can read. `add`
+stores the absolute path, since sbx starts the server from another folder.
+When you rotate the token, write the new one to the same file.
+
+### Environment variable
+
+`sbx-tools op-mcp` without a token flag takes `OP_SERVICE_ACCOUNT_TOKEN`
+from its environment, the variable the 1Password CLI itself uses for
+service accounts. This suits an MCP client that starts the server itself,
+for example in a project's `.mcp.json` for Claude Code, which fills in
+`${OP_SERVICE_ACCOUNT_TOKEN}` from the environment it was started with:
+
+```json
+{
+  "mcpServers": {
+    "1password": {
+      "command": "sbx-tools",
+      "args": ["op-mcp", "--vault", "Agents"],
+      "env": { "OP_SERVICE_ACCOUNT_TOKEN": "${OP_SERVICE_ACCOUNT_TOKEN}" }
+    }
+  }
+}
+```
+
+An agent started that way runs on your host, outside any sandbox, and can
+read its own environment, token included. Use this route for tools you
+trust, or to test the server by hand:
+
+```console
+$ OP_SERVICE_ACCOUNT_TOKEN="$(op read "op://Private/sbx agents service account/credential")" sbx-tools op-mcp --vault Agents
+```
+
+That starts the server on stdin and stdout; a token or vault problem shows
+up at once. Press Ctrl-C to stop it.
+
+#### With sbx
+
+`add` takes the variable too. In a shell where `OP_SERVICE_ACCOUNT_TOKEN`
+is set, leave out both token flags:
+
+```console
+$ sbx-tools op-mcp add --vault Agents
+```
+
+`add` checks the token from the variable, as it would one from a flag, then
+registers the server with no token flag.
+
+The token never goes into the registration: sbx stores only
+`op-mcp,--vault,Agents`. Without the variable, or with it empty, `add`
+stops and names the three options.
+
+The catch is where the server finds the token later. sbx starts the server
+from its daemon, so the server sees the **daemon's** environment from when
+the daemon started, not the shell where you ran `add`, and `sbx mcp add`
+has no option to set a variable for a local server. `add` can only check
+your shell, so it ends with a note saying the daemon must have been started
+with the variable set. Neither sbx's help nor Docker's docs say how to give
+the daemon a variable (or whether `sbx daemon restart` takes your shell's),
+and sbx-tools hasn't tested it. A daemon that has the token also passes it
+to every other local MCP server it starts.
+
+If the tools don't show up in a sandbox, the daemon didn't have the
+variable: register again with `--replace` and `--token-ref` or
+`--token-file`.
+
+## Choose the flags
+
+Each example builds on step 3. Run `add` with `--replace` to change a
+server you already registered.
+
+**Read one vault.** The usual setup. Name the vault; without `--vault`,
+agents see every vault the service account can.
+
+```console
+$ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" --vault Agents
+```
+
+**Read several vaults.** Repeat `--vault`. Use it when one project's agents
+need shared keys as well as their own.
+
+```console
+$ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" \
+    --vault Agents --vault Shared
+```
+
+**Let agents create items in one vault.** `--write-vault` turns the write
+tools on for that vault only, and adds it to the `--vault` list. Use it
+when agents should store new keys or 1Password-generated values. The
+service account needs `write_items` there; the check says so if it hasn't.
 
 ```console
 $ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" \
     --vault Agents --write-vault Agents
 ```
 
-For Environments, point `--op-bin` at the CLI beta, and add
-`--write-environment NAME` or `--allow-create-environment`:
+Any field can be a random value 1Password generates and the agent never
+sees (`generate: true`). Nothing can be deleted.
+
+**Environments with the CLI beta.** Point `--op-bin` at the 1Password CLI
+beta (the stable CLI has no `op environment`), and narrow with
+`--environment`. Use it when the project reads its config from 1Password
+Environments.
 
 ```console
 $ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" \
-    --vault Agents --op-bin ~/bin/op-beta --write-environment staging
+    --vault Agents --op-bin ~/bin/op-beta --environment staging
 ```
 
-Any field can be a random value 1Password generates and the agent never
-sees (`generate: true`). Nothing can be deleted. To change a registration,
-run `add` again with `--replace`, then `sbx mcp unload` and `sbx mcp load`
-it in sandboxes that had it. Every flag is in the
-[CLI reference](/docs/reference/cli/#sbx-tools-op-mcp-add).
+Add `--write-environment staging` to let agents set variables there, or
+`--allow-create-environment` to let them create new Environments.
+
+**Two servers with different vaults.** `--name` registers a second server
+beside the first. Use it to give two projects different access, each with
+its own service account, and load only the right one in each sandbox.
+The name also labels the server's lines in the audit log.
+
+```console
+$ sbx-tools op-mcp add --name 1password-web --token-ref "op://Private/sbx web agents/credential" --vault Web
+$ sbx-tools op-mcp add --name 1password-infra --token-ref "op://Private/sbx infra agents/credential" --vault Infra
+$ sbx run claude --static-mcp 1password-web
+```
+
+**Preview without registering.** `--dry-run` prints the `sbx` commands
+`add` would run, and checks nothing. Use it to see the exact
+`sbx mcp add` line, or to register by hand.
+
+```console
+$ sbx-tools op-mcp add --token-file ~/.config/sbx-tools/op-token --vault Agents --dry-run
+```
+
+**Register again after changing flags.** `--replace` removes the server of
+that name and registers it with the new flags. Sandboxes that had it lose
+it until you load it again.
+
+```console
+$ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" \
+    --vault Agents --write-vault Agents --replace
+$ sbx mcp unload 1password --sandbox claude-my-project
+$ sbx mcp load 1password --sandbox claude-my-project
+```
+
+**Skip the check.** `--no-check` registers without reading the token or
+checking the vaults. Use it only when you can't run the check now, for
+example offline; mistakes then show up when a sandbox first uses the
+server.
+
+Every flag is in the [CLI reference](/docs/reference/cli/#sbx-tools-op-mcp-add).
 
 ## What to ask your agent
 
@@ -126,21 +288,11 @@ into the process:
 $ op run --env-file .env.op -- npm test
 ```
 
-## Several servers
-
-To give two projects different access, register two servers, each with its
-own service account, and give each project's sandboxes only its own:
-
-```console
-$ sbx-tools op-mcp add --name 1password-web --token-ref "op://Private/sbx web agents/credential" --vault Web
-$ sbx-tools op-mcp add --name 1password-infra --token-ref "op://Private/sbx infra agents/credential" --vault Infra
-$ sbx run claude --static-mcp 1password-web
-```
-
 ## How secrets stay safe
 
 - **The token never enters a sandbox.** It lives in the server's memory on
-  the host, never on a command line, on disk or in a log.
+  the host. sbx-tools never puts it on a command line, writes it to disk
+  or logs it (a `--token-file` is yours to keep at 0600).
 - **Only the service account.** Every `op` the server runs gets a cleaned
   environment with nothing of your own sessions or the desktop app.
 - **No value comes back.** No tool returns one, and error text is scrubbed
@@ -162,6 +314,8 @@ $ sbx run claude --static-mcp 1password-web
 | Symptom | Fix |
 | --- | --- |
 | "the token is not a 1Password service account" | Point `--token-ref` or `--token-file` at the service account token. |
+| "no service account token" | Pass `--token-ref` or `--token-file`, or set `OP_SERVICE_ACCOUNT_TOKEN`. With sbx, the server reads that variable from the sbx daemon's environment, not your shell's. |
+| "--token-file PATH can be read by others" | `chmod 600 PATH`. |
 | "--write-vault X: the service account can't write items in X" | Create a service account with `--vault X:read_items,write_items`. |
 | "writes to vault X are off" | Register again with `--write-vault X` and `--replace`. |
 | "sbx already has an MCP server called 1password" | Add `--replace`, or `--name` to register another one. |
