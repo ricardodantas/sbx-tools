@@ -28,7 +28,7 @@ export const site = {
   name: "sbx-tools",
   tagline: "Kits, templates and a CLI for Docker Sandboxes.",
   license: { name: "Apache-2.0", url: "https://www.apache.org/licenses/LICENSE-2.0" },
-  licenseLine: "Apache-2.0. The images also contain third-party software under their own licenses.",
+  licenseLine: "Apache-2.0. The Docker images also contain third-party software under their own licenses.",
   docsUrl: "/docs/", // the Starlight docs (D-W18)
   author: { name: "Ricardo Dantas", url: "https://ricardodantas.me" },
 } as const;
