@@ -31,6 +31,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const OP_TIMEOUT: Duration = Duration::from_secs(30);
 /// Resolving `--token-ref` may wait for the user to unlock 1Password.
 const TOKEN_REF_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long `mise which op` may take at start-up.
+const MISE_WHICH_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_FIELDS: usize = 50;
 const MAX_NAME: usize = 200;
 const MAX_VALUE: usize = 10 * 1024;
@@ -338,7 +340,7 @@ pub fn serve(opts: Options) -> Result<()> {
 /// Returns the server and its private config folder, which the caller
 /// removes when done.
 fn open(opts: Options) -> Result<(Arc<Server>, PathBuf)> {
-    let bin = opts.op_bin.clone().unwrap_or_else(|| PathBuf::from("op"));
+    let bin = resolve_shim(opts.op_bin.clone().unwrap_or_else(|| PathBuf::from("op")));
     let token = load_token(&opts, &bin)?;
     let dir = mcp_common::cache_dir()?.join("op-mcp");
     std::fs::create_dir_all(&dir)?;
@@ -669,6 +671,57 @@ fn start(opts: Options, op: Op, audit: PathBuf) -> Result<Arc<Server>> {
         audit,
         audit_lock: Mutex::new(()),
     }))
+}
+
+/// `op` runs with a private HOME, so a mise shim for it fails: mise no
+/// longer sees the user's config as their global one and refuses it as
+/// untrusted. Ask mise, with the user's own environment, for the binary the
+/// shim stands for, and run that. Anything that isn't a mise shim is kept.
+fn resolve_shim(bin: PathBuf) -> PathBuf {
+    let Some((mise, found)) = mise_shim(&bin, std::env::var_os("PATH")) else {
+        return bin;
+    };
+    match mise_which(&mise, &found) {
+        Some(real) => real,
+        None => {
+            eprintln!(
+                "sbx-tools op-mcp: {} is a mise shim and `mise which` found no binary for it; pass --op-bin with the real path if op fails",
+                found.display()
+            );
+            bin
+        }
+    }
+}
+
+/// The mise binary and the shim's path, when BIN (looked up on PATH_VAR
+/// if it is a bare name) is a mise shim: a link to the mise binary under
+/// another name.
+fn mise_shim(bin: &Path, path_var: Option<OsString>) -> Option<(PathBuf, PathBuf)> {
+    let found = if bin.components().count() > 1 {
+        bin.to_path_buf()
+    } else {
+        std::env::split_paths(&path_var?)
+            .map(|d| d.join(bin))
+            .find(|p| p.is_absolute() && is_executable(p))?
+    };
+    let target = found.canonicalize().ok()?;
+    let is_shim = target.file_name()? == "mise" && found.file_name()? != "mise";
+    is_shim.then_some((target, found))
+}
+
+fn is_executable(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// `mise which NAME` for the shim FOUND: the real binary, if mise names
+/// one that isn't itself mise.
+fn mise_which(mise: &Path, found: &Path) -> Option<PathBuf> {
+    let mut c = Command::new(mise);
+    c.arg("which").arg(found.file_name()?);
+    let out = run_with_timeout(c, None, MISE_WHICH_TIMEOUT).ok()?;
+    let real = PathBuf::from(out.trim());
+    let is_real = real.is_absolute() && real.canonicalize().ok()?.file_name()? != "mise";
+    is_real.then_some(real)
 }
 
 /// The service account token, from the first source given (D-OP1).
@@ -1845,6 +1898,51 @@ fn random_string(len: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fake mise in DIR/mbin whose `which` prints DIR/real/op, a shim
+    /// DIR/shims/op linking to it, and a plain DIR/plain/op.
+    fn fake_mise(dir: &Path) {
+        for d in ["mbin", "shims", "real", "plain"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let script = |p: &Path, body: &str| {
+            std::fs::write(p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let real = dir.join("real/op");
+        script(
+            &dir.join("mbin/mise"),
+            &format!("[ \"$1 $2\" = 'which op' ] && echo {}", real.display()),
+        );
+        script(&real, "echo real");
+        script(&dir.join("plain/op"), "echo plain");
+        std::os::unix::fs::symlink(dir.join("mbin/mise"), dir.join("shims/op")).unwrap();
+    }
+
+    #[test]
+    fn mise_shims_resolve_to_the_real_binary() {
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("sbxk-mise-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        fake_mise(&dir);
+        let path = |d: &str| Some(std::env::join_paths([dir.join(d)]).unwrap());
+        let (mise, found) = mise_shim(Path::new("op"), path("shims")).unwrap();
+        assert_eq!(mise, dir.join("mbin/mise"));
+        assert_eq!(found, dir.join("shims/op"));
+        assert_eq!(mise_which(&mise, &found), Some(dir.join("real/op")));
+        // A full path to a shim counts too; plain binaries and mise itself
+        // don't.
+        assert!(mise_shim(&dir.join("shims/op"), None).is_some());
+        assert!(mise_shim(Path::new("op"), path("plain")).is_none());
+        assert!(mise_shim(&dir.join("mbin/mise"), None).is_none());
+        assert!(mise_shim(Path::new("op"), None).is_none());
+        // mise naming itself (or nothing) is no answer.
+        std::fs::write(dir.join("mbin/mise"), "#!/bin/sh\necho $0\n").unwrap();
+        assert_eq!(mise_which(&mise, &found), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parses_references() {

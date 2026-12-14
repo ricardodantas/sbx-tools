@@ -196,6 +196,28 @@ test_token_ref_uses_your_own_op() {
   assert_contains "$T/envs" "OP_SERVICE_ACCOUNT_TOKEN=ops_from_ref"
 }
 
+# op installed with mise: PATH has a mise shim, which fails under the
+# server's private HOME, as real mise does ("not trusted"). The server asks
+# mise for the real op at start and runs that.
+test_mise_shim_resolves_to_the_real_op() {
+  setup
+  mkdir -p "$T/real" "$T/mbin"
+  mv "$T/bin/op" "$T/real/op"
+  cat > "$T/mbin/mise" <<SH
+#!/bin/sh
+case "\$(basename "\$0")" in
+  mise) [ "\$1 \$2" = "which op" ] && [ "\$HOME" = "$T/home" ] && echo "$T/real/op" && exit 0; exit 1 ;;
+  *) echo "mise ERROR Config files in $T/home/.config/mise/config.toml are not trusted." >&2; exit 1 ;;
+esac
+SH
+  chmod +x "$T/mbin/mise"
+  ln -s "$T/mbin/mise" "$T/bin/op"
+  opmcp -- "$init" "$(call 2 op_list_vaults '{}')"
+  assert_eq "$(is_error 2)" false
+  assert_contains "$T/calls" "vault list"
+  assert_not_contains "$T/err" "not trusted"
+}
+
 test_token_file_must_be_private() {
   setup
   printf '%s\n' "$TOKEN" > "$T/tok"

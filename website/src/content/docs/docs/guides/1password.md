@@ -424,6 +424,7 @@ and can read anything written there.
 | "a vault called X already exists" | `op_create_vault` only makes new vaults: pick another name, or add the vault with `--vault`. |
 | "sbx already has an MCP server called 1password" | Add `--replace`, or `--name` to register another one. |
 | "need the 1Password CLI beta" | Install the beta and pass `--op-bin` with its path. |
+| "mise ERROR ... config.toml are not trusted" | `op` is a mise shim. sbx-tools 1.15.0 and later ask mise for the real `op` at start; on older versions pass `--op-bin "$(mise which op)"` and register with `--replace`. |
 | "--environment X: the service account can't see an Environment" | Check the name, or give the service account that Environment. |
 | "that item is not in vault X" | The item ID or link points into another vault. Use an item from an allowed vault. |
 | "the value holds an op:// reference to vault X, which is not allowed here" | Store references to the allowed vaults only, or add the vault with `--vault`. |
