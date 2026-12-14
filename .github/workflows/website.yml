@@ -1,0 +1,62 @@
+name: Website
+
+# Builds sbxtools.dev from website/ on every pull request and push that can
+# change it, and publishes it to GitHub Pages from main. The build checks the
+# page against README.md, install.sh, sbxenv.yaml and cli/src/mcp.rs, so a
+# change to those re-checks it. See docs/website-plan.md (D-W12, D-W13).
+on:
+  push:
+    branches: [main]
+    paths:
+      - website/**
+      - .github/workflows/website.yml
+      - README.md
+      - install.sh
+      - sbxenv.yaml
+      - cli/src/mcp.rs
+  pull_request:
+    paths:
+      - website/**
+      - .github/workflows/website.yml
+      - README.md
+      - install.sh
+      - sbxenv.yaml
+      - cli/src/mcp.rs
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: website-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Installs pnpm and Node, builds with build:ci (content check, astro
+      # check, build, dist check, link check) and uploads dist/ as the Pages
+      # artifact.
+      - uses: withastro/action@a8b97df764791eb61fbf3338ef713b0e61ae05c5 # v6.1.4
+        with:
+          path: website
+          node-version: "26"
+          package-manager: pnpm@12.29.0
+          build-cmd: pnpm run build:ci
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

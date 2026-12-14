@@ -1,0 +1,17 @@
+---
+import Base from "../layouts/Base.astro";
+import { pages, nav } from "../data/site";
+---
+
+<Base page={pages.notFound} noindex>
+  <section class="py-(--section-gap)">
+    <div class="wrap flex flex-col gap-lg">
+      <h1 class="text-display-s max-w-[14ch]">Nothing at this path.</h1>
+      <p class="lead text-ink-2">The page may have moved, or the link has a typo.</p>
+      <div class="flex flex-wrap items-center gap-md">
+        <a class="btn btn--primary" href="/">Go to the home page</a>
+        <a class="btn btn--ghost" href={nav.github.href}>Open the repo on GitHub</a>
+      </div>
+    </div>
+  </section>
+</Base>

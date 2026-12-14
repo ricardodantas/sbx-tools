@@ -1,0 +1,15 @@
+---
+import Logo from "./Logo.astro";
+import { nav, site } from "../data/site";
+---
+
+<header class="mast border-b border-rule">
+  <div class="wrap grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-md py-lg sm:gap-lg">
+    <a href={nav.docs.href} class="justify-self-start text-sm">{nav.docs.label}</a>
+    <a href="/#top" aria-label={`${site.name} home`} class="flex items-center gap-sm text-ink">
+      <Logo size={36} />
+      <span class="wordmark text-lg sm:text-2xl">{site.name}</span>
+    </a>
+    <a href={nav.github.href} class="justify-self-end text-sm">{nav.github.label}</a>
+  </div>
+</header>

@@ -1,0 +1,28 @@
+---
+import { sandboxDiff } from "../data/site";
+const { heading } = sandboxDiff;
+const sign = { hunk: "", del: "-", add: "+" } as const;
+---
+
+<section class="pt-(--section-gap-s) pb-(--section-gap) border-t border-rule">
+  <div class="wrap flex flex-col gap-2xl">
+    <div class="headsplit">
+      <h2>{heading}</h2>
+      <p class="text-ink-2 max-w-[44ch]">{sandboxDiff.intro}</p>
+    </div>
+    <div class="well diff" role="figure" aria-label={sandboxDiff.label}>
+      <div class="diff-head"><span>{sandboxDiff.from}</span><span>{sandboxDiff.to}</span></div>
+      <div class="py-md">
+        {
+          sandboxDiff.lines.map((line, i) => (
+            <div class={`ln ${line.kind === "hunk" ? "" : line.kind}`}>
+              <span class="no" aria-hidden="true">{i + 1}</span>
+              <span class="sign">{sign[line.kind]}</span>
+              <span class={line.kind === "hunk" ? "hunk" : undefined}>{line.text}</span>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  </div>
+</section>

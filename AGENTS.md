@@ -52,6 +52,27 @@ Words: a **template** is a workload kit (one per sandbox, owns the
 entrypoint); a **kit** is a mixin kit (added with `--kit`). Neither is
 `sbx template save`.
 
+## Work in a git worktree
+
+Several agents work in this repo at the same time, so the main checkout
+stays on `main` with a clean tree. Do every task in its own worktree, next
+to the main checkout:
+
+```console
+$ git worktree add ../sbx-wt-<topic> -b <branch> main
+$ cd ../sbx-wt-<topic>
+```
+
+- Never switch the main checkout's branch or leave changes in it. Another
+  agent may be working there.
+- Each worktree installs its own dependencies (`pnpm install` in
+  `website/`, `cargo` builds in `cli/`). `node_modules/`, `dist/` and
+  `target/` are never shared.
+- The stash stack is shared by every worktree. Set work aside with a WIP
+  commit, not a bare `git stash`.
+- Once the branch is merged, remove the worktree (`git worktree remove`)
+  and delete the branch.
+
 ## Kit authoring gotchas
 
 Check details against the v3 spec and the sbx docs listed in

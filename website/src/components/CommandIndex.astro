@@ -1,0 +1,26 @@
+---
+import { commandIndex } from "../data/site";
+const { heading } = commandIndex;
+---
+
+<section id="commands" class="pt-(--section-gap-s) pb-(--section-gap)">
+  <div class="wrap index-grid">
+    <div class="flex flex-col gap-lg">
+      <h2>{heading}</h2>
+      <p class="text-ink-2 max-w-[32ch]">{commandIndex.intro}</p>
+    </div>
+    <div>
+      {
+        commandIndex.rows.map((row) => (
+          <div class="row">
+            <code class="cmd">
+              <span class="prompt">$ </span>
+              {row.base} <span class="arg">{row.arg}</span>
+            </code>
+            <p class="text-ink-2">{row.what}</p>
+          </div>
+        ))
+      }
+    </div>
+  </div>
+</section>

@@ -1,0 +1,20 @@
+---
+// The sandbox printed in the README's own letters (D-W10). Decorative: the
+// wrapper is aria-hidden and the image has an empty alt.
+import { Picture } from "astro:assets";
+import heroSandbox from "../assets/hero-sandbox.png";
+---
+
+<div class="art" aria-hidden="true">
+  <Picture
+    src={heroSandbox}
+    formats={["avif", "webp"]}
+    widths={[720, 1312, 1968, 2587]}
+    sizes="(min-width: 90rem) 1312px, (min-width: 60rem) calc(100vw - 128px), (min-width: 40rem) calc(100vw - 48px), calc(100vw - 32px)"
+    quality={45}
+    alt=""
+    loading="eager"
+    fetchpriority="high"
+  />
+  <span class="caret left-[57.143%] top-[23.077%] w-[7.143%] h-[38.462%]"></span>
+</div>

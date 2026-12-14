@@ -1,0 +1,33 @@
+---
+import { delegation } from "../data/site";
+const { heading } = delegation;
+---
+
+<section class="py-(--section-gap-l) border-t border-rule">
+  <div class="wrap flex flex-col gap-2xl">
+    <div class="headsplit">
+      <h2>{heading}</h2>
+      <p class="text-ink-2 max-w-[46ch]">{delegation.intro}</p>
+    </div>
+    <div class="split items-start">
+      <div class="well p-lg">
+        <pre class="typed typed--wrap">{delegation.commands.map((cmd, i) => <>{i > 0 && "\n"}<span class="prompt">$ </span>{cmd.base} <span class="arg">{cmd.arg}</span></>)}</pre>
+      </div>
+      <table class="tools">
+        <thead>
+          <tr><th scope="col">Tool</th><th scope="col">What it does</th></tr>
+        </thead>
+        <tbody>
+          {
+            delegation.tools.map((tool) => (
+              <tr>
+                <td class="tool">{tool.name}</td>
+                <td>{tool.what}</td>
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>

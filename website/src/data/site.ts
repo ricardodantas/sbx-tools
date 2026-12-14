@@ -1,0 +1,239 @@
+// Every command, route, tool, diff line and link the site shows (D-W9).
+// Components and the Markdown twins (D-W15, D-W16) only render this file;
+// scripts/check-content.mjs compares it with the repo.
+//
+// Plain, erasable TypeScript with no imports, so Node can load it directly
+// (type stripping) in scripts/check-content.mjs.
+
+export const SITE_URL = "https://sbxtools.dev";
+export const REPO_URL = "https://github.com/ricardodantas/sbx-tools";
+const BLOB = `${REPO_URL}/blob/main`;
+const RAW = "https://raw.githubusercontent.com/ricardodantas/sbx-tools/main";
+
+export interface Link {
+  readonly label: string;
+  readonly href: string;
+}
+
+export interface PageMeta {
+  /** Route path of the HTML page, e.g. "/" */
+  readonly path: string;
+  /** Path of its Markdown twin, or null for pages without one (404). */
+  readonly markdownPath: string | null;
+  readonly title: string;
+  readonly description: string;
+}
+
+export const site = {
+  name: "sbx-tools",
+  tagline: "Kits, templates and a CLI for Docker Sandboxes.",
+  license: { name: "Apache-2.0", url: "https://www.apache.org/licenses/LICENSE-2.0" },
+  licenseLine: "Apache-2.0. The images also contain third-party software under their own licenses.",
+  docsUrl: `${REPO_URL}/tree/main/docs`,
+  author: { name: "Ricardo Dantas", url: "https://ricardodantas.me" },
+} as const;
+
+export const pages = {
+  home: {
+    path: "/",
+    markdownPath: "/index.md",
+    title: "sbx-tools: sandboxed agents, with your setup",
+    description:
+      "sbx-tools runs AI coding agents in Docker Sandboxes with your MCP servers, skills and toolchain. Open source, Apache-2.0.",
+  },
+  notFound: {
+    path: "/404",
+    markdownPath: null,
+    title: "Nothing at this path · sbx-tools",
+    description: "This page does not exist on sbxtools.dev.",
+  },
+} as const satisfies Record<string, PageMeta>;
+
+export const hero = {
+  headline: "Sandboxed agents, with your setup.",
+  lead: "sbx-tools brings your MCP servers, skills and toolchain into Docker Sandboxes.",
+  primary: { label: "All install routes", href: "#install" },
+  secondary: { label: "Read the source", href: REPO_URL },
+} as const;
+
+export type InstallRouteId = "curl" | "brew" | "mise" | "cargo";
+
+export interface InstallRoute {
+  readonly id: InstallRouteId;
+  /** The command as the README writes it (D-W9 a). */
+  readonly base: string;
+  /** What the hero tab shows and copies: one line that leaves a working install (D-W8). */
+  readonly oneLine: string;
+}
+
+const SETUP = "sbx-tools setup";
+const CURL = `curl -fsSL ${RAW}/install.sh | sh`;
+
+export const install = {
+  setupCommand: SETUP,
+  routes: [
+    { id: "curl", base: CURL, oneLine: CURL },
+    { id: "brew", base: "brew install ricardodantas/tap/sbx-tools", oneLine: `brew install ricardodantas/tap/sbx-tools && ${SETUP}` },
+    {
+      id: "mise",
+      base: "mise use -g --postinstall 'sbx-tools setup' 'github:ricardodantas/sbx-tools[version_prefix=cli-v]'",
+      oneLine: "mise use -g --postinstall 'sbx-tools setup' 'github:ricardodantas/sbx-tools[version_prefix=cli-v]'",
+    },
+    { id: "cargo", base: "cargo binstall sbx-tools", oneLine: `cargo binstall sbx-tools && ${SETUP}` },
+  ],
+  sbxVersion: "v0.56",
+} as const satisfies { setupCommand: string; routes: readonly InstallRoute[]; sbxVersion: string };
+
+/** A command split into the part set plain and the part set in the accent. */
+export interface Command {
+  readonly base: string;
+  readonly arg: string;
+}
+
+export const commandText = (c: Command): string => `${c.base} ${c.arg}`;
+
+export const commandIndex = {
+  heading: "The sbx you know.",
+  intro: "The first run creates the sandbox. Every run after that re-attaches to it.",
+  rows: [
+    { base: "sbx run", arg: "claude", what: "Claude Code, with your remote MCP servers." },
+    { base: "sbx run", arg: "omp", what: "Oh My Pi, with your skills and settings." },
+    { base: "sbx run", arg: "agy", what: "Antigravity, signed in once for every project." },
+    { base: "sbx run", arg: "codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1", what: "Any sbx agent, plus a toolchain." },
+    { base: "sbx-tools", arg: "init", what: "Saves the project setup in sbxenv.yaml." },
+    { base: "sbx-tools", arg: "mcp", what: "Hands tasks between sandboxes." },
+  ],
+} as const satisfies { heading: string; intro: string; rows: readonly (Command & { what: string })[] };
+
+export type DiffKind = "hunk" | "del" | "add";
+
+export const sandboxDiff = {
+  heading: "What a new sandbox starts with.",
+  intro: "Plain sbx starts every agent clean. sbx-tools brings what it already had on your machine.",
+  label: "A diff of a new sandbox, before and after sbx-tools",
+  from: "--- a/sbx run omp",
+  to: "+++ b/sbx run omp, with sbx-tools",
+  lines: [
+    { kind: "hunk", text: "@@ a first run in my-project @@" },
+    { kind: "del", text: "an empty ~/.omp and ~/.gemini" },
+    { kind: "del", text: "none of your MCP servers" },
+    { kind: "add", text: "your MCP servers, skills, agents and settings" },
+    { kind: "add", text: "a mise toolchain that follows .mise.toml" },
+    { kind: "add", text: "the same sandbox again tomorrow" },
+  ],
+} as const satisfies { lines: readonly { kind: DiffKind; text: string }[] } & Record<string, unknown>;
+
+/** A line of typed art: segments, each plain, muted or accent. */
+export type Tone = "plain" | "muted" | "accent" | "prompt";
+export type Segment = readonly [Tone, string];
+
+export const secrets = {
+  heading: "Secrets stay on the host.",
+  intro: "An allowlist of your config is copied in, through a read-only mount.",
+  facts: [
+    { before: "Tokens, sessions and agent databases stay behind unless you pass ", code: "--with-credentials", after: "." },
+    { before: "A Claude subscription reaches omp through the sbx credential proxy.", code: "", after: "" },
+  ],
+  diagramLabel:
+    "Diagram of config sync: host config is copied through an allowlist to a staging folder, mounted read-only into the sandbox, then copied to the agent's home; tokens, sessions and databases stay on the host",
+  diagram: [
+    [["muted", "host"], ["plain", "                                 "], ["muted", "sandbox"]],
+    [],
+    [["plain", "~/.omp   ~/.gemini                    /home/agent"]],
+    [["plain", "    |                                      ^"]],
+    [["plain", "    | "], ["accent", "allowlist copy"], ["plain", "                       | "], ["accent", "sbx-config-sync"]],
+    [["plain", "    v                                      |"]],
+    [["plain", "~/.cache/sbx-tools/<name>/config  --ro-->  /run/host-config"]],
+    [],
+    [["muted", "not copied: tokens   sessions   databases"]],
+  ],
+} as const satisfies { diagram: readonly (readonly Segment[])[] } & Record<string, unknown>;
+
+export const delegation = {
+  heading: "Agents hand work to agents.",
+  intro: "One sandbox starts omp or agy in another and gets the answer back.",
+  commands: [
+    { base: "sbx mcp add sbx-tools --command sbx-tools", arg: "--args mcp,--allow-root,$HOME/dev" },
+    { base: "sbx run omp", arg: "--static-mcp sbx-tools" },
+  ],
+  tools: [
+    { name: "delegate", what: "Starts a task" },
+    { name: "delegation_result", what: "Waits for the answer" },
+    { name: "list_delegations", what: "Lists its sandboxes" },
+    { name: "remove_delegation", what: "Removes one" },
+  ],
+} as const satisfies { commands: readonly Command[]; tools: readonly { name: string; what: string }[] } & Record<string, unknown>;
+
+/** `sbxenv.yaml` with its `#` comment lines removed (checked, D-W9 e). */
+export const sbxenvSample = `schemaVersion: "1"
+name: "claude-sbx"
+agent: "claude"
+kits:
+  - "ghcr.io/ricardodantas/sbx-tools/mise:1"
+workspace: .`;
+
+export const installBand = {
+  heading: "Install in one line.",
+  requirement: `Needs the sbx CLI ${install.sbxVersion} or later, on macOS with Apple silicon or Linux with KVM.`,
+  rows: [
+    { base: `curl -fsSL ${RAW}/install.sh`, arg: "| sh" },
+    { base: "brew install", arg: "ricardodantas/tap/sbx-tools" },
+    { base: "cargo binstall", arg: "sbx-tools" },
+  ],
+  note: `After brew or cargo, run ${SETUP}.`,
+  sessionLabel: "A session in the sbx-tools repo: sbx-tools init writes sbxenv.yaml, then sbx env run starts the sandbox",
+  sessionPrompt: "~/sbx $ ",
+  session: {
+    init: { base: "sbx-tools init", arg: "--agent claude --kit mise --yes" },
+    cat: "cat sbxenv.yaml",
+    run: "sbx env run",
+  },
+} as const satisfies { rows: readonly Command[] } & Record<string, unknown>;
+
+export const nav = {
+  docs: { label: "Docs", href: site.docsUrl },
+  github: { label: "GitHub", href: REPO_URL },
+} as const satisfies Record<string, Link>;
+
+export const footer = {
+  columns: [
+    {
+      heading: "Docs",
+      links: [
+        { label: "Config sync", href: `${BLOB}/docs/config-sync.md` },
+        { label: "Image size", href: `${BLOB}/docs/image-size.md` },
+        { label: "mise kit", href: `${BLOB}/docs/kits/mise.md` },
+        { label: "omp template", href: `${BLOB}/docs/templates/omp.md` },
+        { label: "agy template", href: `${BLOB}/docs/templates/agy.md` },
+      ],
+    },
+    {
+      heading: "Install",
+      links: [
+        { label: "install.sh", href: `${BLOB}/install.sh` },
+        { label: "crates.io", href: "https://crates.io/crates/sbx-tools" },
+        { label: "Releases", href: `${REPO_URL}/releases` },
+        { label: "Agent skill", href: `${BLOB}/skills/sbx-tools/SKILL.md` },
+      ],
+    },
+    {
+      heading: "Project",
+      links: [
+        { label: "Source", href: REPO_URL },
+        { label: "Plan", href: `${BLOB}/docs/plan.md` },
+        { label: "Apache-2.0", href: `${BLOB}/LICENSE` },
+        { label: "Ricardo Dantas", href: site.author.url },
+      ],
+    },
+  ],
+} as const satisfies { columns: readonly { heading: string; links: readonly Link[] }[] };
+
+/** Raw Markdown sources agents can read (llms.txt, D-W16). */
+export const agentDocs = [
+  { label: "README", href: `${RAW}/README.md`, what: "Install, usage and every command" },
+  { label: "Config sync", href: `${RAW}/docs/config-sync.md`, what: "What is copied into a sandbox and what stays on the host" },
+  { label: "mise kit", href: `${RAW}/docs/kits/mise.md`, what: "The toolchain mixin kit" },
+  { label: "omp template", href: `${RAW}/docs/templates/omp.md`, what: "The Oh My Pi workload template" },
+  { label: "agy template", href: `${RAW}/docs/templates/agy.md`, what: "The Antigravity workload template" },
+  { label: "Agent skill", href: `${RAW}/skills/sbx-tools/SKILL.md`, what: "The sbx-tools skill for coding agents" },
+] as const satisfies readonly (Link & { what: string })[];
