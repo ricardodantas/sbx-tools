@@ -22,8 +22,7 @@ Before changing something, read the design doc for the part you touch:
 - install and setup: `install.sh` only downloads, checks and calls
   `sbx-tools setup` (`cli/src/setup.rs`), which owns the shell rc,
   `kit.allowedSources`, MCP refresh (`cli/src/mcp_refresh.rs`: register
-  `sbx-tools mcp` servers that run an old binary again; name, never
-  remove, registrations of the removed `op-mcp`) and skill
+  `sbx-tools mcp` servers that run an old binary again) and skill
   (`npx skills add`) steps; Homebrew's caveats and mise's `--postinstall`
   point at the same command. Tests: `tests/install.test.sh`,
   `tests/sbx-tools-setup.test.sh`
@@ -44,10 +43,7 @@ Before changing something, read the design doc for the part you touch:
   delegation server): [docs/1password.md](docs/1password.md), plan D13 and
   phase 13. The token goes to `sbx create` as a bare
   `-e OP_SERVICE_ACCOUNT_TOKEN`, never as a value on a command line or in
-  any output; notes go to stderr. The `sbx-tools op-mcp` server was removed
-  in 1.17.0 (D-OP14 in [docs/1password-mcp-plan.md](docs/1password-mcp-plan.md),
-  which keeps D-OP1 to D-OP14 as history); a hidden `op-mcp` command stays
-  so old sbx registrations fail with a note
+  any output; notes go to stderr
 - any Dockerfile or base image change: [docs/image-size.md](docs/image-size.md)
 - CI, tags, versions, releases: [docs/release-workflow.md](docs/release-workflow.md)
 - the website (`website/`, Astro and Tailwind, deployed to https://sbxtools.dev

@@ -118,9 +118,6 @@ comment.
   workflow.
 - [references.md](references.md): the sources these docs rely on.
 - [1password.md](1password.md): 1Password in the sandbox (D13, phase 13).
-  [1password-mcp-plan.md](1password-mcp-plan.md) is the history of the
-  `sbx-tools op-mcp` server it replaced, with its own decisions (D-OP1 to
-  D-OP14), phases and results.
 
 ## Decisions to confirm
 
@@ -141,7 +138,7 @@ expensive after.
 | D10 | Host CLI language (asked for during phase 2) | Rust, as one `sbx-tools` binary: `run` (stage config, create, attach), `stage`, `shell-init`, and `init`, which writes an `sbxenv.yaml` interactively (pick agent and kits) or from flags. A POSIX sh `sbx-tools` script was the prototype and the behaviour spec; its tests were ported, and it was deleted in 5.3 once the Rust CLI passed them. The generated `sbxenv.yaml` uses `lifecycle.initialize` (a host command) to run `sbx-tools stage`, so `sbx env run` also gets the config sync. |
 | D11 | Agents in one sandbox driving agents in another (asked for during phase 4, via Rex) | Phases 6, 10 and 11 (Phase 10: the task can go to any agent sbx runs, not only omp and agy; Phase 11: into a sandbox the user already has, opt-in with `--allow-sandbox`). Use sbx's MCP gateway: every sandbox gets `MCP_GATEWAY_URL` (no setup; checked in a probe sandbox), and a server registered with `sbx mcp add --command` runs on the **host**. A small host-side MCP server with narrow tools (start a sandboxed agent, send it a prompt, read its result) can open a Rex pane on the host so you can watch. Rejected: baking Rex into the templates or giving a sandbox the Rex socket (Rex runs any command on the host, so the sandbox is gone), and a Rex server per sandbox (sandboxes can't reach each other without publishing host ports, and any one could then type into another). |
 | D12 | CLI name (asked for after the first CLI release) | `sbx-tools`, renamed from `sbx-kits`: the binary, the crate, the Homebrew formula, the MCP server name and the cache folder (`~/.cache/sbx-tools`). The repo followed (`ricardodantas/sbx-tools`; GitHub redirects the old URL). The images moved too, to `ghcr.io/ricardodantas/sbx-tools/<image>` from 1.3.0 (GHCR can't rename a package, so 1.0.0 to 1.2.0 were published under `ghcr.io/ricardodantas/sbx/<image>`; those packages were deleted on 2026-12-14). `kit.allowedSources` needs the new prefix. CLI 1.0.0, released mid-rename, points at the deleted image names; use 1.1.0 or later. |
-| D13 | Agents using 1Password (asked for after phase 9; changed in CLI 1.17.0) | **`op` in the sandbox**, signed in as a 1Password **service account** whose token `sbx-tools run` passes in from the host environment (`-e OP_SERVICE_ACCOUNT_TOKEN`, by name; `--no-op-token` skips it); the mise kit installs `op` on first use and allows the 1Password hosts. The agent can read the token and every secret the service account reaches; the user limits that (one vault, read-only, an expiry, revoke). From CLI 1.6.0 to 1.16.0 this was a host-side MCP server, `sbx-tools op-mcp`, that kept the token on the host and never returned a value, so agents couldn't use a secret with a CLI such as `hcloud`; it was removed for that reason (D-OP14 in [1password-mcp-plan.md](1password-mcp-plan.md)). Guide: [1password.md](1password.md). |
+| D13 | Agents using 1Password (asked for after phase 9; changed in CLI 1.17.0) | **`op` in the sandbox**, signed in as a 1Password **service account** whose token `sbx-tools run` passes in from the host environment (`-e OP_SERVICE_ACCOUNT_TOKEN`, by name; `--no-op-token` skips it); the mise kit installs `op` on first use and allows the 1Password hosts. The agent can read the token and every secret the service account reaches; the user limits that (one vault, read-only, an expiry, revoke). From CLI 1.6.0 to 1.16.0 this was a host-side MCP server, `sbx-tools op-mcp`, that kept the token on the host and never returned a value, so agents couldn't use a secret with a CLI such as `hcloud`; it was removed for that reason, and the hidden stub and migration notes left for it went in 1.18.0. Guide: [1password.md](1password.md). |
 
 ## Phases
 
@@ -713,7 +710,7 @@ registrations of a fake server and a throwaway sandbox (sbx 0.56, macOS):
 | Fix | `sbx-tools mcp refresh`, run by `setup` (which the install script, mise's postinstall and Homebrew's caveat run after an upgrade). Registering a stable path alone can't help a registration that already names a versioned one |
 | What is stale | A local server whose command's file name is `sbx-tools` and whose first argument is `mcp` (or, until 1.17.0, `op-mcp`), given as a full path that no longer exists or that resolves to another sbx-tools binary. A bare name, a relative path, a launcher (a script, or a link to another program such as a mise shim) and this binary are left alone; so is every other server |
 | What it registers | The first `sbx-tools` on `PATH` that resolves to this binary (Homebrew's link, `~/.local/bin`, mise's `latest`), else the path it runs from. (Until 1.17.0, `op-mcp add` used the same rule.) |
-| `op-mcp` registrations (since 1.17.0) | Never registered again or removed: the output names each, says `sbx-tools op-mcp` was removed, and gives `sbx mcp rm NAME`. Removing a registration is the user's call |
+| `op-mcp` registrations (1.17.0 only) | Never registered again or removed: the output named each and gave `sbx mcp rm NAME`. Since 1.18.0 they are just another server, left alone |
 | How | `sbx mcp add NAME --command NEW --args <the same args, CSV-quoted>`, over the old one, so a failed add leaves it in place. Only stale ones, so nothing changes when nothing is stale. The arguments are never printed (they're the user's server flags) |
 | Loaded sandboxes | The output names each server registered again and the `sbx mcp load` that sandboxes need; `setup` also notes that a running server keeps the old version until loaded again |
 | Opt-out and preview | `setup --no-mcp-refresh`; `mcp refresh --dry-run`; `mcp refresh NAME...` for some servers only. In `setup` a failure only warns |
@@ -753,7 +750,7 @@ token, and accepts that the agent can read it.
 | Existing sandboxes | sbx sets the variable at creation only, so a reused sandbox keeps the token it was made with; a stderr note says so and how to recreate it |
 | Delegation server | The same for every sandbox it creates (`run::prepare` for omp, agy and claude; its own `sbx create` for sbx's built-in agents), from the server's environment, which is sbx's daemon's. No new MCP arguments |
 | `op` | The mise kit's lazy `1password-cli` tool. mise 2026.12 takes the command name, `op`, from its registry, so no `lazy_bins`; it installs through the vfox plugin (version list from `app-updates.agilebits.com`, download from `cache.agilebits.com`). The kit's network policy allows those and 1Password's hosts (`*.1password.com` and the others on its ports-and-domains page) |
-| op-mcp | Removed. `sbx-tools op-mcp` stays as a hidden command that takes any arguments and exits 1 with a note, so old registrations fail clearly; `mcp refresh` names them |
+| op-mcp | Removed. In 1.17.0 `sbx-tools op-mcp` stayed as a hidden command that exited 1 with a note, and `mcp refresh` named its registrations; 1.18.0 removed both (phase 14) |
 
 - [x] **13.1** Token forwarding, `--no-op-token`, the `op-mcp` stub, the
   refresh note, the kit tool and hosts, docs, website and skill.
@@ -776,6 +773,25 @@ token, and accepts that the agent can read it.
   `sbx kit validate ./kits/mise` passed with the wildcard hosts. Not
   checked end to end: `op` in a real sandbox against a real 1Password
   account.
+
+### Phase 14: every sbx agent, op-mcp gone (CLI 1.18.0)
+
+`sbx-tools run` took only omp, agy and claude. The owner asked for every
+agent sbx ships, and for op-mcp to be gone from everything.
+
+| Question | Decision |
+| --- | --- |
+| Agents | omp and agy (this repo's templates), and every name in `init::BUILTIN_AGENTS`: claude, codex, copilot, cursor, devin, docker-agent, droid, kiro, opencode, shell. Anything else is refused before sbx is called |
+| What the others get | The mise kit, the 1Password token and the same flags, workspaces and agent arguments; the kit is sbx's own agent of that name (`SBX_<NAME>_KIT` overrides it). No host config is staged and no `/run/host-config` or `/run/host-auth` is mounted: only omp, agy and claude have a config sync. `--with-credentials` is refused for them |
+| `shell-init` | Unchanged: `sbx run omp`, `agy` and `claude` go to sbx-tools, `sbx run codex` stays sbx's own command |
+| op-mcp | The hidden stub, `mcp refresh`'s note about its registrations, the migration sections and its design doc (`1password-mcp-plan.md`) are removed. A leftover registration is an ordinary server to refresh, left alone |
+
+- [x] **14.1** Run every sbx agent, remove the op-mcp leftovers, docs.
+  `cargo test` covers `check_agent` and `kit_ref` for built-in agents;
+  `tests/sbx-tools.test.sh` checks `run codex` (mise kit, token, no config
+  mount, no policy calls, no staged folder), `run shell --no-mise`, an
+  unknown agent and `codex --with-credentials` (both refused before sbx
+  runs).
 
 ## Lessons carried over from `sandbox-dev`
 

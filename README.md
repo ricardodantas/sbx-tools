@@ -215,9 +215,8 @@ instead:
 3. **Keep MCP registrations current.** After an upgrade, the delegation
    server that `sbx` starts by a full path to an old version, such as
    mise's folder for that version, is registered again to run the new one,
-   with the same arguments; nothing else is touched. A registration of the
-   1Password server removed in 1.17.0 (`sbx-tools op-mcp`) is named with
-   the command that removes it. `--no-mcp-refresh` skips this step. By
+   with the same arguments; nothing else is touched. `--no-mcp-refresh`
+   skips this step. By
    hand: `sbx-tools mcp refresh` (`--dry-run` to preview).
 
 4. **Install the agent skill** ([below](#agent-skill)) with the skills CLI,
@@ -247,17 +246,21 @@ $ sbx run agy
 # sbx's built-in Claude agent, plus your remote MCP servers
 $ sbx run claude
 
-# any other agent, plus the mise toolchain
-$ sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1
+# any other sbx agent (codex, copilot, cursor, devin, docker-agent, droid,
+# kiro, opencode, shell), with the mise kit and your 1Password token
+$ sbx-tools run codex
 ```
 
-`sbx run omp|agy|claude` creates the sandbox `<agent>-<folder>` (for example
-`omp-myproject`) the first time and re-attaches after that.
+`sbx run omp|agy|claude` and `sbx-tools run <agent>` create the sandbox
+`<agent>-<folder>` (for example `omp-myproject`) the first time and
+re-attach after that. Only omp, agy and claude get your host config;
+`sbx run codex` and the other sbx agents stay plain sbx unless you call
+`sbx-tools run`.
 
 | Option | Effect |
 | --- | --- |
 | `--name NAME` | Use this sandbox name instead of `<agent>-<folder>` |
-| `--with-credentials` | Also hand over your host sign-ins |
+| `--with-credentials` | Also hand over your host sign-ins (omp, agy, claude) |
 | `--no-sync` | Don't copy your host config |
 | `--no-mise` | Leave out the mise kit |
 | `--dry-run` | Print the `sbx` commands instead of running them |
@@ -458,8 +461,7 @@ In the sandbox, the agent runs tools with secrets resolved on the spot:
 reach, until you revoke it. Give agents a service account of their own,
 limited to one vault, read-only and with an expiry. The
 [1Password guide](docs/1password.md) covers the trade-off, sbx's
-custom secrets for keys the agent should never see, rate limits, and
-moving from the `sbx-tools op-mcp` server that 1.17.0 removed.
+custom secrets for keys the agent should never see, and rate limits.
 
 ## Agent skill
 
@@ -506,9 +508,7 @@ reference). The files below are the design and contributor docs.
   [agy template](docs/templates/agy.md)
 - [Releases and CI](docs/release-workflow.md): automatic image and CLI
   releases (GHCR, GitHub, Homebrew tap, crates.io) and CI
-- [1Password in the sandbox](docs/1password.md), and the
-  [design history](docs/1password-mcp-plan.md) of the `op-mcp` server it
-  replaced
+- [1Password in the sandbox](docs/1password.md)
 - [References](docs/references.md): the sbx docs and spec these rely on
 
 ## Releases

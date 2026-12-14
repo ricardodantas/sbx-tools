@@ -1,8 +1,6 @@
 //! `sbx-tools mcp refresh`, which `setup` also runs: after an upgrade, point
 //! sbx's registrations of `sbx-tools mcp` at this binary when they still run
-//! an old one. A registration of `sbx-tools op-mcp`, removed in 1.17.0, is
-//! never registered again or removed: the output names it and says how to
-//! remove it (`sbx mcp rm NAME`), since removing it is the user's call.
+//! an old one.
 //!
 //! What sbx (0.56) does with `sbx mcp add NAME --command CMD`: it stores CMD
 //! as given and runs it each time it starts the server. A bare name is looked
@@ -49,8 +47,6 @@ enum Status {
     Current,
     /// Another sbx-tools binary, or a path that no longer exists.
     Stale { gone: bool },
-    /// `sbx-tools op-mcp`, removed in 1.17.0: left alone, with a note.
-    Removed,
 }
 
 /// What a path on disk is: `None` when it doesn't exist.
@@ -78,15 +74,12 @@ fn is_sbx_tools(command: &[String]) -> bool {
     let named = Path::new(command.first().map_or("", String::as_str))
         .file_name()
         .is_some_and(|n| n == "sbx-tools");
-    named && matches!(command.get(1).map(String::as_str), Some("mcp" | "op-mcp"))
+    named && matches!(command.get(1).map(String::as_str), Some("mcp"))
 }
 
 fn classify(command: &[String], me: &Path, probe: impl Fn(&Path) -> Option<Target>) -> Status {
     if !is_sbx_tools(command) {
         return Status::Other;
-    }
-    if command[1] == "op-mcp" {
-        return Status::Removed;
     }
     let path = Path::new(&command[0]);
     if !path.is_absolute() {
@@ -275,7 +268,6 @@ fn report(outcomes: &[Outcome], named: bool, dry_run: bool) -> Vec<String> {
                 format!("{name}: runs {cmd}, which picks the sbx-tools to start; nothing to do")
             }
             (Status::Current, ..) => format!("{name}: up to date ({cmd})"),
-            (Status::Removed, ..) => removed_note(name),
             (Status::Stale { gone }, Some(new), err) => {
                 let why = if *gone {
                     format!("{cmd} no longer exists")
@@ -294,13 +286,6 @@ fn report(outcomes: &[Outcome], named: bool, dry_run: bool) -> Vec<String> {
         lines.push(line);
     }
     lines
-}
-
-/// What to do about a registration of `sbx-tools op-mcp`.
-fn removed_note(name: &str) -> String {
-    format!(
-        "{name}: runs sbx-tools op-mcp, which was removed in 1.17.0 (agents now run op in the sandbox with OP_SERVICE_ACCOUNT_TOKEN: https://sbxtools.dev/docs/guides/1password/); left as it is. Remove it with: sbx mcp rm {name}"
-    )
 }
 
 /// Servers registered again: their sandboxes need to load them again.
@@ -414,24 +399,6 @@ mod tests {
     }
 
     #[test]
-    fn an_op_mcp_registration_is_removed_wherever_it_runs_from() {
-        let me = Path::new(ME);
-        let old = "/h/.local/share/mise/installs/sbx-tools/1.9.0/sbx-tools";
-        for c in [
-            &["sbx-tools", "op-mcp", "--vault", "Agents"][..],
-            &["/opt/homebrew/bin/sbx-tools", "op-mcp"],
-            &[old, "op-mcp", "--token-ref", "op://Private/sbx/credential"],
-        ] {
-            assert_eq!(
-                classify(&words(c), me, |_| binary(ME)),
-                Status::Removed,
-                "{c:?}"
-            );
-            assert_eq!(classify(&words(c), me, |_| None), Status::Removed, "{c:?}");
-        }
-    }
-
-    #[test]
     fn a_path_to_this_binary_is_current() {
         let me = Path::new(ME);
         // Homebrew's link resolves to this binary.
@@ -542,21 +509,14 @@ mod tests {
                 Status::Stale { gone: true },
                 Some("/new/sbx-tools"),
             ),
-            outcome("1password", Status::Removed, None),
         ];
         let lines = report(&outcomes, false, false);
-        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(lines.len(), 3, "{lines:?}");
         assert!(lines[0].starts_with("by-name: registered by name (/old/sbx-tools), so sbx finds"));
         assert_eq!(lines[1], "current-one: up to date (/old/sbx-tools)");
         assert_eq!(
             lines[2],
             "old-one: registered again to run /new/sbx-tools (/old/sbx-tools no longer exists)"
-        );
-        assert!(
-            lines[3].starts_with("1password: runs sbx-tools op-mcp, which was removed in 1.17.0")
-                && lines[3].ends_with("Remove it with: sbx mcp rm 1password"),
-            "{}",
-            lines[3]
         );
         assert_eq!(reloaded(&outcomes), ["old-one"]);
         let dry = report(&outcomes[3..], false, true);

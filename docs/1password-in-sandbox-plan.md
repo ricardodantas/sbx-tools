@@ -1,9 +1,10 @@
 # Plan: 1Password inside the sandbox (sbx-tools 1.17.0)
 
 Status: implemented for sbx-tools 1.17.0 (all steps below done and
-tested). Replaces the host-side 1Password MCP server (`sbx-tools op-mcp`,
-see [1password-mcp-plan.md](1password-mcp-plan.md)) with the real `op` CLI
-running inside the sandbox.
+tested). Replaces the host-side 1Password MCP server (`sbx-tools op-mcp`)
+with the real `op` CLI running inside the sandbox. 1.18.0 removed what was
+left of op-mcp (a hidden stub, `mcp refresh`'s note about its
+registrations, migration notes, and its design doc, `1password-mcp-plan.md`).
 
 ## Goal
 
@@ -45,7 +46,7 @@ every secret the service account can reach, until the token is revoked.
 | Keep op-mcp only | Can't hand a value to a CLI, by design. |
 | varlock broker on the host, placeholders in the sandbox | Works for HTTP APIs, but needs a broker bound off-loopback (`--expose`), a shared data-plane token and an sbx policy rule for `localhost:PORT`. Doesn't cover SSH keys or database passwords. More moving parts than the problem needs. |
 | `sbx secret set ... --ref op://…` for the service account token | `sbx secret set` only takes built-in services (anthropic, github, openai, …). `set-custom` gives the sandbox a placeholder and swaps the real value into HTTP headers only; `op` decodes the token locally (end-to-end encryption) before any request, so a placeholder fails with `failed to DecodeSACredentials`. |
-| `sbx secret set-custom --ref op://…` for each API token | Good for single HTTP API keys the agent should never see, and documented as such. Not a general answer: headers only, experimental, one command per secret. An earlier test on sbx v0.56.0 found it didn't swap the value in (D-OP11 in [1password-mcp-plan.md](1password-mcp-plan.md)), so the guide says to check it first. |
+| `sbx secret set-custom --ref op://…` for each API token | Good for single HTTP API keys the agent should never see, and documented as such. Not a general answer: headers only, experimental, one command per secret. An earlier test on sbx v0.56.0 found it didn't swap the value in (D-OP11 of the op-mcp design doc, deleted in 1.18.0), so the guide says to check it first. |
 
 ## Design
 

@@ -17,7 +17,7 @@ use std::path::PathBuf;
 #[command(
     name = "sbx-tools",
     version,
-    about = "Run the omp and agy sbx templates with your host agent config"
+    about = "Run AI coding agents in Docker Sandboxes with your host agent config"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -26,7 +26,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Start (or re-attach to) a sandbox of TEMPLATE with your host config.
+    /// Start (or re-attach to) a sandbox for omp, agy, claude or another sbx agent.
+    ///
+    /// AGENT is omp, agy or one of sbx's built-in agents (claude, codex,
+    /// copilot, cursor, devin, docker-agent, droid, kiro, opencode, shell).
+    /// omp, agy and claude get your host config; every agent gets the mise
+    /// kit and the 1Password token.
     ///
     /// Options: --with-credentials (also hand your host sign-ins over),
     /// --no-sync (copy no host config), --no-mise (leave the mise kit out),
@@ -36,7 +41,10 @@ enum Cmd {
     /// `--` go to the agent.
     #[command(disable_help_flag = true)]
     Run {
-        /// omp, agy or claude (sbx's built-in agent, plus your MCP servers)
+        /// omp, agy, claude (plus your MCP servers), or another sbx agent:
+        /// codex, copilot, cursor, devin, docker-agent, droid, kiro,
+        /// opencode, shell
+        #[arg(value_name = "AGENT")]
         template: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
         args: Vec<String>,
@@ -77,7 +85,7 @@ enum Cmd {
         #[arg(default_value = ".")]
         dir: PathBuf,
     },
-    /// Print a shell function that makes `sbx run omp|agy` call sbx-tools.
+    /// Print a shell function that makes `sbx run omp|agy|claude` call sbx-tools.
     ShellInit,
     /// One-time setup: load shell-init from your shell's rc file, allow the
     /// sbx-tools images in sbx's kit.allowedSources, and install the agent
@@ -114,21 +122,13 @@ enum Cmd {
         #[command(flatten)]
         serve: McpServeArgs,
     },
-    /// Removed in 1.17.0: agents run `op` in the sandbox instead. Kept,
-    /// hidden, so a registration that still starts it fails with a note.
-    #[command(name = "op-mcp", hide = true, disable_help_flag = true)]
-    OpMcp {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
-        _args: Vec<String>,
-    },
 }
 
 #[derive(Subcommand)]
 enum McpAction {
     /// After an upgrade, point sbx's registrations of `sbx-tools mcp` that
     /// still run an old sbx-tools binary at this one, keeping their
-    /// arguments, and name the `op-mcp` ones to remove. `sbx-tools setup`
-    /// runs it.
+    /// arguments. `sbx-tools setup` runs it.
     Refresh {
         /// Only these registered servers (default: all)
         #[arg(value_name = "NAME")]
@@ -156,11 +156,6 @@ struct McpServeArgs {
     #[arg(long)]
     rex: bool,
 }
-
-/// What `sbx-tools op-mcp` says since 1.17.0.
-const OP_MCP_REMOVED: &str = "sbx-tools op-mcp was removed in 1.17.0. Agents now run op inside the \
-sandbox with OP_SERVICE_ACCOUNT_TOKEN: see https://sbxtools.dev/docs/guides/1password/ . \
-Remove this MCP registration with: sbx mcp rm NAME (sbx mcp ls lists the names)";
 
 pub fn log(msg: &str) {
     eprintln!("sbx-tools: {msg}");
@@ -231,10 +226,6 @@ fn real_main() -> Result<()> {
             allow_sandboxes: s.allow_sandboxes,
             rex: s.rex,
         }),
-        Cmd::OpMcp { .. } => {
-            log(OP_MCP_REMOVED);
-            std::process::exit(1);
-        }
         Cmd::Setup {
             no_modify_rc,
             no_sbx_settings,

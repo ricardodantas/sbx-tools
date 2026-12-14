@@ -18,11 +18,6 @@ and an example. Run every command on the host, not inside a sandbox.
 | [`mcp`](#sbx-tools-mcp) | The delegation MCP server |
 | [`mcp refresh`](#sbx-tools-mcp-refresh) | After an upgrade, point `sbx`'s registrations of the delegation server at the new binary |
 
-`sbx-tools op-mcp`, the 1Password MCP server, was removed in 1.17.0: agents
-run `op` in the sandbox instead ([1Password in the sandbox](/docs/guides/1password/)).
-The command is still there, hidden, only so an old registration fails with
-a note that says how to remove it.
-
 ## Version and help
 
 ```console
@@ -56,20 +51,25 @@ $ SBX_OMP_KIT=ghcr.io/ricardodantas/sbx-tools/omp:1.2.0 sbx-tools run omp --name
 ## sbx-tools run
 
 ```console
-$ sbx-tools run TEMPLATE [--name NAME] [--with-credentials] [--no-sync] [--no-mise] [--no-op-token] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
+$ sbx-tools run AGENT [--name NAME] [--with-credentials] [--no-sync] [--no-mise] [--no-op-token] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
 ```
 
-Use it to work in a project with omp, agy or Claude Code in a sandbox that
-has your host config. `TEMPLATE` is `omp`, `agy` or `claude` (sbx's
-built-in agent, plus your MCP servers). After [`setup`](#sbx-tools-setup),
-`sbx run omp|agy|claude` calls it for you; type `sbx-tools run` in a shell
-that hasn't loaded the hook yet.
+Use it to work in a project with an agent in a sandbox that has the mise kit
+and your 1Password token. `AGENT` is `omp` or `agy` (this repo's templates),
+`claude` (sbx's built-in agent, plus your MCP servers), or any other agent
+sbx ships: `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`,
+`kiro`, `opencode` or `shell`. omp, agy and claude also get your host
+config; the others start as sbx makes them, so `--with-credentials` is
+refused for them. After [`setup`](#sbx-tools-setup), `sbx run
+omp|agy|claude` calls it for you; type `sbx-tools run` for the other agents,
+or in a shell that hasn't loaded the hook yet.
 
 ```console
 $ cd my-project
 $ sbx-tools run omp                         # creates omp-my-project, or re-attaches to it
 $ sbx-tools run claude --name claude-api    # a name that isn't tied to the folder
 $ sbx-tools run agy --no-sync --no-mise     # a clean agy: no host config, no mise kit
+$ sbx-tools run codex                       # sbx's Codex, plus the mise kit and the 1Password token
 ```
 
 Each run copies your host config again, creates the sandbox if it doesn't
@@ -359,16 +359,12 @@ you rarely need to.
 It leaves alone every other server, a server registered as the name
 `sbx-tools` (sbx looks that up on its `PATH` each time it starts the
 server), a launcher such as a mise shim, and a server that already runs
-this binary. With nothing stale, it changes nothing. A registration of
-`sbx-tools op-mcp`, removed in 1.17.0, gets a line that says so and gives
-the `sbx mcp rm NAME` that removes it; `mcp refresh` never removes one
-itself.
+this binary. With nothing stale, it changes nothing.
 
 ```console
 $ sbx-tools mcp refresh
 delegate: registered again to run ~/.local/share/mise/installs/github-ricardodantas-sbx-tools/latest/sbx-tools (was ~/.local/share/mise/installs/github-ricardodantas-sbx-tools/1.12.0/sbx-tools)
 sbx-tools: registered by name (sbx-tools), so sbx finds the upgraded one on its PATH; nothing to do
-1password: runs sbx-tools op-mcp, which was removed in 1.17.0 (agents now run op in the sandbox with OP_SERVICE_ACCOUNT_TOKEN: https://sbxtools.dev/docs/guides/1password/); left as it is. Remove it with: sbx mcp rm 1password
 Sandboxes that had delegate loaded refuse its tools until you load it again (restarting the sandbox isn't enough): sbx mcp load delegate --sandbox SANDBOX
 ```
 

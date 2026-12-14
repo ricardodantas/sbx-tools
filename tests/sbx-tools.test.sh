@@ -153,11 +153,6 @@ test_run_no_sync_stages_nothing() {
   assert_eq "$(ls -A "$T/cache/sbx-tools/agy-my-project/config" | wc -l | tr -d ' ')" 0
 }
 
-test_unknown_template_fails() {
-  fake_home; fake_sbx
-  if kits run codex 2>/dev/null; then fail "accepted codex"; fi
-}
-
 test_stage_claude_keeps_remote_mcp_servers_only() {
   fake_home
   HOME="$T/home" "$SCRIPT" stage claude "$T/out"
@@ -176,6 +171,30 @@ test_run_claude_uses_builtin_agent_and_merges_mcp() {
   assert_contains "$c" "policy allow network mcp.example.org:443 --sandbox claude-my-project"
   assert_contains "$c" "exec claude-my-project sh -c"
   assert_contains "$c" "run --name claude-my-project"
+}
+
+test_run_other_sbx_agents_get_mise_and_token_but_no_config() {
+  fake_home; fake_sbx
+  OP_TOKEN="$DUMMY_TOKEN" kits run codex 2> "$T/err"
+  c="$T/calls"
+  assert_contains "$c" "create --name codex-my-project -e OP_SERVICE_ACCOUNT_TOKEN --kit ghcr.io/ricardodantas/sbx-tools/mise:1 codex ."
+  assert_not_contains "$c" host-config
+  assert_not_contains "$c" "policy allow"
+  assert_contains "$c" "run --name codex-my-project"
+  assert_no_file "$T/cache/sbx-tools/codex-my-project"
+  kits run shell --no-mise
+  assert_contains "$c" "create --name shell-my-project shell ."
+}
+
+test_run_rejects_unknown_agents_and_credentials_for_others() {
+  fake_home; fake_sbx
+  rc=0; kits run nope 2> "$T/err" || rc=$?
+  assert_eq "$rc" 2 "exit code for an unknown agent"
+  assert_contains "$T/err" "unknown agent 'nope'"
+  rc=0; kits run codex --with-credentials 2> "$T/err" || rc=$?
+  assert_eq "$rc" 2 "exit code for codex --with-credentials"
+  assert_contains "$T/err" "--with-credentials works with omp, agy and claude only"
+  assert_no_file "$T/calls"
 }
 
 test_run_claude_with_credentials_keeps_headers() {
@@ -399,24 +418,6 @@ test_run_existing_sandbox_keeps_its_op_token() {
   assert_not_contains "$T/calls" create
   assert_contains "$T/err" "omp-my-project exists, so it keeps the OP_SERVICE_ACCOUNT_TOKEN it was created with"
   assert_not_contains "$T/err" DUMMY-TOKEN
-}
-
-# Old sbx registrations still start `sbx-tools op-mcp ...`: it must parse
-# whatever they pass and fail with a note that says what to do.
-test_op_mcp_is_gone_with_a_note() {
-  local args rc
-  for args in "" "--token-ref op://Private/sbx/credential --vault Agents" "add --vault Agents" "--help"; do
-    rc=0
-    # shellcheck disable=SC2086 # split on purpose: an old registration's arguments
-    "$SCRIPT" op-mcp $args > "$T/out" 2> "$T/err" || rc=$?
-    assert_eq "$rc" 1 "exit code of op-mcp $args"
-    assert_contains "$T/err" "sbx-tools op-mcp was removed in 1.17.0"
-    assert_contains "$T/err" "https://sbxtools.dev/docs/guides/1password/"
-    assert_contains "$T/err" "sbx mcp rm NAME"
-    assert_eq "$(wc -c < "$T/out" | tr -d ' ')" 0 "stdout of op-mcp $args"
-  done
-  "$SCRIPT" --help > "$T/help"
-  assert_not_contains "$T/help" op-mcp
 }
 
 run_tests

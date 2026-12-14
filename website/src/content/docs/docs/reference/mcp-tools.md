@@ -168,9 +168,3 @@ sandbox.
 It returns `Removed dlg-omp-my-app.` It refuses a sandbox for a folder this
 server doesn't allow, one that is still working, and every sandbox allowed
 with `--allow-sandbox`: the server never removes the user's own sandboxes.
-
-## 1Password
-
-The 1Password server, `sbx-tools op-mcp`, and its tools were removed in
-1.17.0. Agents run the 1Password CLI, `op`, in the sandbox instead; see
-[1Password in the sandbox](/docs/guides/1password/).
