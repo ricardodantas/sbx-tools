@@ -15,16 +15,22 @@ $ sbx run agy
 # the built-in Claude agent from sbx, plus your remote MCP servers
 $ sbx run claude
 
-# any other agent, plus the mise toolchain
-$ sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1
+# any other sbx agent, plus the mise kit and your 1Password token
+$ sbx-tools run codex
 ```
 
 `sbx run omp`, `sbx run agy` and `sbx run claude` go through
 `sbx-tools run` (the shell hook from [setup](/docs/install/#what-setup-does)
 routes them). They create the sandbox `<agent>-<folder>` the first time, for
 example `omp-myproject`, and re-attach to it after that. All three add the
-[mise kit](/docs/guides/mise-kit/) by default. Every other agent, like
-`codex`, is plain `sbx`.
+[mise kit](/docs/guides/mise-kit/) by default and copy in your host config.
+
+`sbx-tools run` also starts every other agent sbx ships: `codex`, `copilot`,
+`cursor`, `devin`, `docker-agent`, `droid`, `kiro`, `opencode` and `shell`.
+Those get the mise kit and your
+[1Password token](/docs/guides/1password/), but no host config, so
+`--with-credentials` is refused for them. The hook leaves them alone:
+`sbx run codex` stays plain `sbx`, so call `sbx-tools run codex`.
 
 In a shell where the hook isn't loaded yet (right after install, or in a
 script), call the command directly. It takes the same options:
@@ -38,7 +44,7 @@ $ sbx-tools run omp
 | Option | Use it when | Without it |
 | --- | --- | --- |
 | `--name NAME` | You want a second sandbox for the same folder, or a name of your own | The name is `<agent>-<folder>`, lowercased |
-| `--with-credentials` | You trust this sandbox with your host sign-ins and don't want to sign in again | Sign in once inside the sandbox; host tokens stay on the host |
+| `--with-credentials` (omp, agy, claude) | You trust this sandbox with your host sign-ins and don't want to sign in again | Sign in once inside the sandbox; host tokens stay on the host |
 | `--no-sync` | You want the agent's own defaults, not your host config | Your allowlisted host config is copied in on every run |
 | `--no-mise` | You bring your own toolchain, or want the smallest sandbox | The mise kit is added when the sandbox is created |
 | `--dry-run` | You want to see the `sbx` commands before anything runs | The commands run |

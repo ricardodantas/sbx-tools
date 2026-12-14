@@ -83,7 +83,12 @@ mise installs from the GitHub release and runs `sbx-tools setup` after it.
 `version_prefix` makes it read only the CLI's releases (`cli-v*`), not the
 image releases in the same repo. mise checks the checksum and the build
 attestation. Update with `mise up`; mise waits until a release is a day
-old.
+old. To take one sooner, name its version and skip mise's version mirror,
+which can lag a new release:
+
+```console
+$ MISE_USE_VERSIONS_HOST=0 mise install 'github:ricardodantas/sbx-tools[version_prefix=cli-v]@1.18.0'
+```
 
 ## Cargo
 

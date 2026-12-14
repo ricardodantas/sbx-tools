@@ -59,13 +59,13 @@ So you sign in once per template, not once per sandbox.
 ## The mise kit
 
 `ghcr.io/ricardodantas/sbx-tools/mise:1` is a mixin: a file overlay built
-`FROM scratch`, added to any sandbox with `--kit`. `sbx run omp|agy|claude`
-add it for you.
+`FROM scratch`, added to any sandbox with `--kit`. `sbx-tools run AGENT`
+(and `sbx run omp|agy|claude` after setup) adds it for you.
 
 | Option | Default | Use it when |
 | --- | --- | --- |
-| `--no-mise` (on `sbx run omp\|agy\|claude`) | The kit is added | The project doesn't need a toolchain |
-| `--kit ghcr.io/ricardodantas/sbx-tools/mise:1` (on plain `sbx`) | Not added | You run another sbx agent, such as `codex`, and want the toolchain |
+| `--no-mise` (on `sbx-tools run`) | The kit is added | The project doesn't need a toolchain |
+| `--kit ghcr.io/ricardodantas/sbx-tools/mise:1` (on plain `sbx`) | Not added | You start an agent with plain `sbx run` and want the toolchain |
 | `--kit-arg mise.writeProjectConfig=false` | `true`: writes a `.mise.toml` into a project that has none | You don't want the kit to add a file to your project |
 
 ```console

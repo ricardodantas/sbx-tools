@@ -176,6 +176,12 @@ agent-context note tells the agent to run `mise install` and wait.
 A tool whose downloads come from a host not on this list needs
 `sbx policy allow network "<host>:443"`.
 
+sbx copies the kit's rules into a sandbox policy when it creates the
+sandbox (`sbx policy ls --source kit` shows one per sandbox). A sandbox
+made before a kit release keeps the old list, so a host added later shows
+up there as "Approval required" until it gets a rule
+(`--sandbox NAME`) or the sandbox is recreated.
+
 ## Shell setup
 
 An agent's Bash tool runs non-interactive shells, so `PATH` can't rely on
