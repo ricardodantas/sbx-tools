@@ -117,9 +117,10 @@ comment.
 - [release-workflow.md](release-workflow.md): the manual publish and release
   workflow.
 - [references.md](references.md): the sources these docs rely on.
-- [1password-mcp-plan.md](1password-mcp-plan.md) and its user guide
-  [1password-mcp.md](1password-mcp.md): `sbx-tools op-mcp` (D13), with its
-  own decisions, phases and results.
+- [1password.md](1password.md): 1Password in the sandbox (D13, phase 13).
+  [1password-mcp-plan.md](1password-mcp-plan.md) is the history of the
+  `sbx-tools op-mcp` server it replaced, with its own decisions (D-OP1 to
+  D-OP14), phases and results.
 
 ## Decisions to confirm
 
@@ -140,7 +141,7 @@ expensive after.
 | D10 | Host CLI language (asked for during phase 2) | Rust, as one `sbx-tools` binary: `run` (stage config, create, attach), `stage`, `shell-init`, and `init`, which writes an `sbxenv.yaml` interactively (pick agent and kits) or from flags. A POSIX sh `sbx-tools` script was the prototype and the behaviour spec; its tests were ported, and it was deleted in 5.3 once the Rust CLI passed them. The generated `sbxenv.yaml` uses `lifecycle.initialize` (a host command) to run `sbx-tools stage`, so `sbx env run` also gets the config sync. |
 | D11 | Agents in one sandbox driving agents in another (asked for during phase 4, via Rex) | Phases 6, 10 and 11 (Phase 10: the task can go to any agent sbx runs, not only omp and agy; Phase 11: into a sandbox the user already has, opt-in with `--allow-sandbox`). Use sbx's MCP gateway: every sandbox gets `MCP_GATEWAY_URL` (no setup; checked in a probe sandbox), and a server registered with `sbx mcp add --command` runs on the **host**. A small host-side MCP server with narrow tools (start a sandboxed agent, send it a prompt, read its result) can open a Rex pane on the host so you can watch. Rejected: baking Rex into the templates or giving a sandbox the Rex socket (Rex runs any command on the host, so the sandbox is gone), and a Rex server per sandbox (sandboxes can't reach each other without publishing host ports, and any one could then type into another). |
 | D12 | CLI name (asked for after the first CLI release) | `sbx-tools`, renamed from `sbx-kits`: the binary, the crate, the Homebrew formula, the MCP server name and the cache folder (`~/.cache/sbx-tools`). The repo followed (`ricardodantas/sbx-tools`; GitHub redirects the old URL). The images moved too, to `ghcr.io/ricardodantas/sbx-tools/<image>` from 1.3.0 (GHCR can't rename a package, so 1.0.0 to 1.2.0 were published under `ghcr.io/ricardodantas/sbx/<image>`; those packages were deleted on 2026-12-14). `kit.allowedSources` needs the new prefix. CLI 1.0.0, released mid-rename, points at the deleted image names; use 1.1.0 or later. |
-| D13 | Agents using 1Password (asked for after phase 9) | A host-side MCP server, `sbx-tools op-mcp`, signed in as a 1Password **service account** only, reached through sbx's MCP gateway, so the token never enters a sandbox. Read secrets and Environments by name and reference; since CLI 1.13.0, create and update wherever the service account can write (D-OP13); nothing deleted. Rejected for now: `op` in the sandbox, because `op` decrypts locally and needs the real token, which sbx's credential proxy can't stand in for. Plan: [1password-mcp-plan.md](1password-mcp-plan.md). |
+| D13 | Agents using 1Password (asked for after phase 9; changed in CLI 1.17.0) | **`op` in the sandbox**, signed in as a 1Password **service account** whose token `sbx-tools run` passes in from the host environment (`-e OP_SERVICE_ACCOUNT_TOKEN`, by name; `--no-op-token` skips it); the mise kit installs `op` on first use and allows the 1Password hosts. The agent can read the token and every secret the service account reaches; the user limits that (one vault, read-only, an expiry, revoke). From CLI 1.6.0 to 1.16.0 this was a host-side MCP server, `sbx-tools op-mcp`, that kept the token on the host and never returned a value, so agents couldn't use a secret with a CLI such as `hcloud`; it was removed for that reason (D-OP14 in [1password-mcp-plan.md](1password-mcp-plan.md)). Guide: [1password.md](1password.md). |
 
 ## Phases
 
@@ -710,8 +711,9 @@ registrations of a fake server and a throwaway sandbox (sbx 0.56, macOS):
 | Question | Decision |
 | --- | --- |
 | Fix | `sbx-tools mcp refresh`, run by `setup` (which the install script, mise's postinstall and Homebrew's caveat run after an upgrade). Registering a stable path alone can't help a registration that already names a versioned one |
-| What is stale | A local server whose command's file name is `sbx-tools` and whose first argument is `mcp` or `op-mcp`, given as a full path that no longer exists or that resolves to another sbx-tools binary. A bare name, a relative path, a launcher (a script, or a link to another program such as a mise shim) and this binary are left alone; so is every other server |
-| What it registers | The first `sbx-tools` on `PATH` that resolves to this binary (Homebrew's link, `~/.local/bin`, mise's `latest`), else the path it runs from. `op-mcp add` uses the same rule, so it no longer registers an `sbx-tools` on `PATH` that isn't the one running |
+| What is stale | A local server whose command's file name is `sbx-tools` and whose first argument is `mcp` (or, until 1.17.0, `op-mcp`), given as a full path that no longer exists or that resolves to another sbx-tools binary. A bare name, a relative path, a launcher (a script, or a link to another program such as a mise shim) and this binary are left alone; so is every other server |
+| What it registers | The first `sbx-tools` on `PATH` that resolves to this binary (Homebrew's link, `~/.local/bin`, mise's `latest`), else the path it runs from. (Until 1.17.0, `op-mcp add` used the same rule.) |
+| `op-mcp` registrations (since 1.17.0) | Never registered again or removed: the output names each, says `sbx-tools op-mcp` was removed, and gives `sbx mcp rm NAME`. Removing a registration is the user's call |
 | How | `sbx mcp add NAME --command NEW --args <the same args, CSV-quoted>`, over the old one, so a failed add leaves it in place. Only stale ones, so nothing changes when nothing is stale. The arguments are never printed (they're the user's server flags) |
 | Loaded sandboxes | The output names each server registered again and the `sbx mcp load` that sandboxes need; `setup` also notes that a running server keeps the old version until loaded again |
 | Opt-out and preview | `setup --no-mcp-refresh`; `mcp refresh --dry-run`; `mcp refresh NAME...` for some servers only. In `setup` a failure only warns |
@@ -736,6 +738,44 @@ registrations of a fake server and a throwaway sandbox (sbx 0.56, macOS):
   second run said "up to date". `--dry-run` over all registrations
   classified the existing ones without changing them. The throwaway
   registrations and sandbox were removed.
+
+### Phase 13: 1Password in the sandbox (D13, CLI 1.17.0)
+
+The host-side 1Password server never returned a value (D-OP11), so an
+agent could find the reference to a Hetzner token but not run `hcloud`
+with it. The owner chose `op` in the sandbox with the service account
+token, and accepts that the agent can read it.
+
+| Question | Decision |
+| --- | --- |
+| How the token gets in | `sbx-tools run` adds `-e OP_SERVICE_ACCOUNT_TOKEN` to `sbx create` when the variable is set and not empty in its environment. The bare key: `sbx create` takes the value from the environment it inherits (its help, sbx 0.56: "a bare KEY to take the value from the current environment"), so the token is on no command line, in no `--dry-run` output and in no log. One stderr line says it happens (stdout is the delegation server's protocol channel) |
+| Opt-out and overrides | `--no-op-token`, parsed by `sbx-tools run` like `--no-mise`. A `-e`/`--env` of the variable the user passes (bare or `=value`) wins; no second one is added |
+| Existing sandboxes | sbx sets the variable at creation only, so a reused sandbox keeps the token it was made with; a stderr note says so and how to recreate it |
+| Delegation server | The same for every sandbox it creates (`run::prepare` for omp, agy and claude; its own `sbx create` for sbx's built-in agents), from the server's environment, which is sbx's daemon's. No new MCP arguments |
+| `op` | The mise kit's lazy `1password-cli` tool. mise 2026.12 takes the command name, `op`, from its registry, so no `lazy_bins`; it installs through the vfox plugin (version list from `app-updates.agilebits.com`, download from `cache.agilebits.com`). The kit's network policy allows those and 1Password's hosts (`*.1password.com` and the others on its ports-and-domains page) |
+| op-mcp | Removed. `sbx-tools op-mcp` stays as a hidden command that takes any arguments and exits 1 with a note, so old registrations fail clearly; `mcp refresh` names them |
+
+- [x] **13.1** Token forwarding, `--no-op-token`, the `op-mcp` stub, the
+  refresh note, the kit tool and hosts, docs, website and skill.
+
+  *Result:* unit tests in `run.rs` cover when the token is passed (set,
+  unset, empty, `--no-op-token`, the user's own `-e`/`--env`/`--env=`, and
+  the name as another flag's value). `tests/sbx-tools.test.sh` runs the
+  binary with a fake `sbx` that records the token it inherits: the create
+  call has `-e OP_SERVICE_ACCOUNT_TOKEN` once, the fake sees the dummy
+  value, and the value is in no recorded argv, stdout, stderr or staged
+  file; `--dry-run` shows the flag without the value; unset, empty and
+  `--no-op-token` pass nothing; a user's `-e OP_SERVICE_ACCOUNT_TOKEN=x`
+  isn't doubled; a reused sandbox gets the note. The stub exits 1 with the
+  note for old registrations' arguments, `--help` included.
+  `tests/sbx-tools-mcp.test.sh` checks the delegation server passes its
+  token to an omp and a codex sandbox; `tests/sbx-tools-mcp-refresh.test.sh`
+  that `op-mcp` registrations get the note and are never added or removed.
+  A lazy `1password-cli` in a scratch mise home made an `op` shim with and
+  without `lazy_bins`; running it installed `op` 2.43.0 through vfox.
+  `sbx kit validate ./kits/mise` passed with the wildcard hosts. Not
+  checked end to end: `op` in a real sandbox against a real 1Password
+  account.
 
 ## Lessons carried over from `sandbox-dev`
 

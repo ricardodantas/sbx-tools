@@ -16,7 +16,6 @@ on:
       - cli/src/main.rs
       - cli/src/run.rs
       - cli/src/mcp.rs
-      - cli/src/op_mcp.rs
   pull_request:
     paths:
       - website/**
@@ -27,7 +26,6 @@ on:
       - cli/src/main.rs
       - cli/src/run.rs
       - cli/src/mcp.rs
-      - cli/src/op_mcp.rs
   workflow_dispatch:
 
 permissions: {}

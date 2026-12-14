@@ -1011,12 +1011,14 @@ impl Server {
         Ok(())
     }
 
-    /// Plain `sbx create AGENT WS` for one of sbx's own agents.
+    /// Plain `sbx create AGENT WS` for one of sbx's own agents, with this
+    /// server's 1Password token, as `sbx-tools run` passes it.
     fn create_builtin(&self, agent: &str, name: &str, ws: &Path, no_mcp: &[String]) -> Result<()> {
         // stdout is the MCP channel: sbx's progress goes to stderr.
         let ok = Command::new(sbx_bin())
             .args(["create", "--name", name])
             .args(no_mcp)
+            .args(run::op_token_flags(no_mcp, false))
             .arg(agent)
             .arg(ws)
             .stdin(Stdio::null())

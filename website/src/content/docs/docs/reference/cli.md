@@ -16,9 +16,12 @@ and an example. Run every command on the host, not inside a sandbox.
 | [`stage`](#sbx-tools-stage) | Copy the allowlisted host config into a folder |
 | [`allow-mcp-hosts`](#sbx-tools-allow-mcp-hosts) | Allow the remote MCP hosts in a staged config |
 | [`mcp`](#sbx-tools-mcp) | The delegation MCP server |
-| [`mcp refresh`](#sbx-tools-mcp-refresh) | After an upgrade, point `sbx`'s registrations of sbx-tools servers at the new binary |
-| [`op-mcp`](#sbx-tools-op-mcp) | The 1Password MCP server |
-| [`op-mcp add`](#sbx-tools-op-mcp-add) | Check and register the 1Password server with `sbx` |
+| [`mcp refresh`](#sbx-tools-mcp-refresh) | After an upgrade, point `sbx`'s registrations of the delegation server at the new binary |
+
+`sbx-tools op-mcp`, the 1Password MCP server, was removed in 1.17.0: agents
+run `op` in the sandbox instead ([1Password in the sandbox](/docs/guides/1password/)).
+The command is still there, hidden, only so an old registration fails with
+a note that says how to remove it.
 
 ## Version and help
 
@@ -41,6 +44,7 @@ reasons below applies.
 | `SBX_BIN` | `sbx` | Your `sbx` isn't on `PATH`, or you want sbx-tools to call a wrapper or another build |
 | `SBX_OMP_KIT`, `SBX_AGY_KIT`, `SBX_MISE_KIT` | `ghcr.io/ricardodantas/sbx-tools/<image>:1` | You want a pinned release (such as `omp:1.2.0`) instead of the newest `1.x` |
 | `SBX_CLAUDE_KIT` | `claude` | You start `claude` from another kit than sbx's built-in agent |
+| `OP_SERVICE_ACCOUNT_TOKEN` | Unset: no 1Password token goes into sandboxes | Agents should run `op` with a 1Password service account. `run`, and the delegation server for the sandboxes it creates, pass it by name to each new sandbox (`--no-op-token` skips it). See [1Password in the sandbox](/docs/guides/1password/) |
 | `XDG_CACHE_HOME` | `$HOME/.cache` | You keep caches elsewhere. Staged config goes to `$XDG_CACHE_HOME/sbx-tools/<sandbox>/`, delegation state to `$XDG_CACHE_HOME/sbx-tools/delegations/` |
 
 A new image only reaches a new sandbox, so give a pinned run its own name:
@@ -52,7 +56,7 @@ $ SBX_OMP_KIT=ghcr.io/ricardodantas/sbx-tools/omp:1.2.0 sbx-tools run omp --name
 ## sbx-tools run
 
 ```console
-$ sbx-tools run TEMPLATE [--name NAME] [--with-credentials] [--no-sync] [--no-mise] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
+$ sbx-tools run TEMPLATE [--name NAME] [--with-credentials] [--no-sync] [--no-mise] [--no-op-token] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
 ```
 
 Use it to work in a project with omp, agy or Claude Code in a sandbox that
@@ -79,6 +83,7 @@ exist, allows the remote MCP hosts in that config, then attaches. For
 | `--with-credentials` | Off: tokens, sign-ins, MCP `headers` and keys in config files stay on the host | You trust this sandbox with your host sign-ins and don't want to sign in again inside it |
 | `--no-sync` | Off: your config is copied on every run | You want the agent without your MCP servers, skills and settings, for example to rule them out while debugging |
 | `--no-mise` | Off: the mise kit is added | The project doesn't need the toolchain, or you add your own kit. Applies only when the sandbox is created |
+| `--no-op-token` | Off: when `OP_SERVICE_ACCOUNT_TOKEN` is set and not empty, `-e OP_SERVICE_ACCOUNT_TOKEN` is added to `sbx create` (by name, so the value is on no command line) and stderr says so | This sandbox shouldn't get your 1Password service account token. Applies only when the sandbox is created; see [1Password in the sandbox](/docs/guides/1password/) |
 | `--dry-run` | Off | You want to see the `sbx` commands (name, kits, mounts) before anything is created. It still copies your config, but runs no host program (`omp auth export`) |
 
 `--dry-run` prints each command quoted, one per line. From `my-project`,
@@ -115,9 +120,9 @@ such as `~/oss/app` and `~/dev/app`, `run` stops before copying anything
 and says so: pass `--name`, or `sbx rm` the old sandbox. This keeps your
 config and `--with-credentials` sign-ins out of another project's sandbox.
 
-`--no-mise`, `sbx create` flags and extra workspaces only apply when the
-sandbox is created. On an existing sandbox they're ignored with a warning;
-`sbx rm` it and run again to change them. See
+`--no-mise`, `sbx create` flags, extra workspaces and the 1Password token
+only apply when the sandbox is created. On an existing sandbox they're
+ignored with a warning; `sbx rm` it and run again to change them. See
 [Running agents](/docs/guides/running-agents/).
 
 ## sbx-tools setup
@@ -342,8 +347,8 @@ path into one version's folder is what
 $ sbx-tools mcp refresh [--dry-run] [NAME...]
 ```
 
-After an upgrade, registers again each sbx-tools server (`mcp` or
-`op-mcp`) that `sbx` starts by a full path to another sbx-tools binary, or
+After an upgrade, registers again each delegation server (`sbx-tools mcp`)
+that `sbx` starts by a full path to another sbx-tools binary, or
 to one that no longer exists, such as an old version's folder under mise.
 The new registration runs the sbx-tools you run this with: a stable path
 to it from your `PATH` when there is one (Homebrew's link, `~/.local/bin`,
@@ -354,13 +359,17 @@ you rarely need to.
 It leaves alone every other server, a server registered as the name
 `sbx-tools` (sbx looks that up on its `PATH` each time it starts the
 server), a launcher such as a mise shim, and a server that already runs
-this binary. With nothing stale, it changes nothing.
+this binary. With nothing stale, it changes nothing. A registration of
+`sbx-tools op-mcp`, removed in 1.17.0, gets a line that says so and gives
+the `sbx mcp rm NAME` that removes it; `mcp refresh` never removes one
+itself.
 
 ```console
 $ sbx-tools mcp refresh
-1password: registered again to run ~/.local/share/mise/installs/github-ricardodantas-sbx-tools/latest/sbx-tools (was ~/.local/share/mise/installs/github-ricardodantas-sbx-tools/1.12.0/sbx-tools)
+delegate: registered again to run ~/.local/share/mise/installs/github-ricardodantas-sbx-tools/latest/sbx-tools (was ~/.local/share/mise/installs/github-ricardodantas-sbx-tools/1.12.0/sbx-tools)
 sbx-tools: registered by name (sbx-tools), so sbx finds the upgraded one on its PATH; nothing to do
-Sandboxes that had 1password loaded refuse its tools until you load it again (restarting the sandbox isn't enough): sbx mcp load 1password --sandbox SANDBOX
+1password: runs sbx-tools op-mcp, which was removed in 1.17.0 (agents now run op in the sandbox with OP_SERVICE_ACCOUNT_TOKEN: https://sbxtools.dev/docs/guides/1password/); left as it is. Remove it with: sbx mcp rm 1password
+Sandboxes that had delegate loaded refuse its tools until you load it again (restarting the sandbox isn't enough): sbx mcp load delegate --sandbox SANDBOX
 ```
 
 | Flag | Default | Use it when |
@@ -371,76 +380,3 @@ Sandboxes that had 1password loaded refuse its tools until you load it again (re
 A server already running in a sandbox keeps the old version after an
 upgrade until you load it again with `sbx mcp load NAME --sandbox SANDBOX`;
 restarting the sandbox doesn't restart it.
-
-## sbx-tools op-mcp
-
-The 1Password MCP server (stdio) that sbx starts. Register it with
-[`op-mcp add`](#sbx-tools-op-mcp-add), which passes these flags for you;
-run it directly only from another MCP client or to test it.
-
-It takes the service account token from the first of `--token-ref`,
-`--token-file` and `OP_SERVICE_ACCOUNT_TOKEN` in its environment. Started
-by sbx, that environment is the sbx daemon's, not your shell's. See
-[Give it the token](/docs/guides/1password/#give-it-the-token).
-
-| Flag | Effect | When to use it |
-| --- | --- | --- |
-| `--token-ref op://...` | Reference to the service account token, read with your own `op` when the server starts | The default way to give the token |
-| `--token-file PATH` | File holding the token (mode 0600), instead | The unlock prompt per sandbox is too often |
-| `--vault NAME` | Vault agents may use, by name or ID, for reads and writes. Repeatable; default every vault the service account sees | Always, to name the vaults agents get |
-| `--environment NAME` | Environment agents may use, for reads and writes. Repeatable; default every Environment it sees | To narrow Environments |
-| `--op-bin PATH` | The `op` to run, such as the 1Password CLI beta for Environments | Any use of Environments |
-| `--name NAME` | Label for this server in the audit log | Several servers write to one log |
-
-```console
-$ OP_SERVICE_ACCOUNT_TOKEN="$(op read "op://Private/sbx agents service account/credential")" sbx-tools op-mcp --vault Agents
-```
-
-Writes have no flag: agents can create and update items in any vault the
-service account can write to (within `--vault`), create vaults if it may,
-and create Environments and set variables where 1Password lets it. Nothing
-can be deleted. For a read-only server, give the service account read-only
-access in 1Password; see
-[What agents can write](/docs/guides/1password/#what-agents-can-write).
-Servers registered before 1.13.0 with the old write flags keep working:
-the server ignores those flags and prints a note.
-
-## sbx-tools op-mcp add
-
-```console
-$ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" --vault Agents
-$ sbx-tools op-mcp add --token-file ~/.config/sbx-tools/op-token --vault Agents --vault Shared
-$ sbx-tools op-mcp add --vault Agents     # token in OP_SERVICE_ACCOUNT_TOKEN
-```
-
-Checks the token and vaults, then registers the server with `sbx mcp add`.
-The check shows each vault as read or read and write: agents can write
-wherever the service account can. The token comes from `--token-ref`,
-`--token-file` (not both) or, with neither, `OP_SERVICE_ACCOUNT_TOKEN`;
-`add` stops if that is unset or empty. With the variable, the server is
-registered with no token flag and reads it from the sbx daemon's
-environment, so the daemon must have been started with it set; `add`
-checks only your shell and ends with a note saying so. See
-[Give it the token](/docs/guides/1password/#with-sbx).
-
-| Flag | Effect | When to use it |
-| --- | --- | --- |
-| `--token-ref op://...` | Reference to the service account token | The default way to give the token |
-| `--token-file PATH` | File holding the token (mode 0600), instead. Stored as an absolute path | The unlock prompt per sandbox is too often |
-| neither | Use `OP_SERVICE_ACCOUNT_TOKEN`: checked from your shell, read by the server from the sbx daemon's environment | The daemon was started with the variable set |
-| `--vault NAME` | Vault agents may use, for reads and writes. Repeatable; default every vault the service account sees | Always, to name the vaults agents get |
-| `--environment NAME` | Environment agents may use, for reads and writes. Repeatable; default all | To narrow Environments |
-| `--op-bin PATH` | The `op` to run, such as the 1Password CLI beta (needed for Environments) | Any use of Environments |
-| `--name NAME` | Name to register under (default `1password`), used with `--static-mcp` and `sbx mcp load` | A second server with other access |
-| `--replace` | Register again over an existing server of that name | After changing any flag. After an upgrade, [`mcp refresh`](#sbx-tools-mcp-refresh) (which `setup` runs) registers it again for you, keeping its flags |
-| `--no-check` | Skip the check that the token and vaults work | You can't run the check now, for example offline |
-| `--dry-run` | Print the `sbx` commands instead of running them. Checks nothing | To preview, or to register by hand |
-
-Writes have no flag. Agents can create and update items in any vault the
-service account can write to, create vaults when it was created with
-`--can-create-vaults`, and create Environments and set variables where
-1Password lets it. Nothing can be deleted. For a read-only server, give the
-service account read-only access in 1Password.
-
-See [1Password for agents](/docs/guides/1password/), with an example for
-each flag in [Choose the flags](/docs/guides/1password/#choose-the-flags).

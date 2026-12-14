@@ -189,9 +189,11 @@ runs it each time it starts the server:
 
 `sbx-tools setup` registers the stale ones again, with the same arguments,
 and the install script, mise and Homebrew's reminder all run it after an
-upgrade. It only changes sbx-tools servers (`mcp` and `op-mcp`) whose full
-path isn't the sbx-tools you just installed, and says what it changed. To
-check or do it by hand:
+upgrade. It only changes `sbx-tools mcp` registrations whose full path
+isn't the sbx-tools you just installed, and says what it changed. A
+registration of the removed 1Password server, `sbx-tools op-mcp`, gets a
+line with the `sbx mcp rm NAME` that removes it. To check or do it by
+hand:
 
 ```console
 $ sbx-tools mcp refresh --dry-run   # what would change
@@ -203,8 +205,6 @@ server keeps the old version until you load it again, and restarting the
 sandbox doesn't restart it. A server that was registered again is worse
 off until then: sandboxes that had it loaded refuse its tools. In both
 cases, load it again with `sbx mcp load sbx-tools --sandbox NAME`.
-
-The [1Password server](/docs/guides/1password/) works the same way.
 
 ## Use it in a sandbox
 
@@ -336,8 +336,7 @@ Here, a Copilot sandbox called `reviewer`:
 
 The task runs with that sandbox's own config, sign-ins and MCP servers,
 not the bare setup a `dlg-` sandbox gets. The agent there can use every
-MCP server loaded in it: the [1Password server](/docs/guides/1password/)
-if you loaded it, and `sbx-tools` itself, so it can hand tasks on again
+MCP server loaded in it, `sbx-tools` itself included, so it can hand tasks on again
 (a loop). Each server process runs at most 4 tasks at once, which limits
 a loop but doesn't stop it.
 

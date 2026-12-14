@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Tests for `sbx-tools mcp refresh` and the setup step that runs it: sbx
-# registrations of sbx-tools servers that run an old binary are registered
-# again, with the same arguments, and nothing else is touched.
+# registrations of `sbx-tools mcp` that run an old binary are registered
+# again, with the same arguments; `sbx-tools op-mcp` ones (removed in
+# 1.17.0) get a note and are left in place; nothing else is touched.
 source "$(dirname "$0")/lib.sh"
 SCRIPT="${SBX_TOOLS:-$ROOT/cli/target/debug/sbx-tools}"
 TOKEN_REF='op://Private/sbx agents/credential'
+ROOTS='/h/dev, shared'
 
 setup() {
   mkdir -p "$T/home" "$T/bin" "$T/reg" "$T/old"
@@ -52,15 +54,35 @@ old_binary() { mkdir -p "$T/old/1.9.0"; cp "$SCRIPT" "$T/old/1.9.0/sbx-tools"; e
 test_reregisters_an_old_binary_with_the_same_args() {
   setup
   old="$(old_binary)"
-  reg 1password local "$old" op-mcp --token-ref "$TOKEN_REF" --vault 'Agents, shared'
+  reg sbx-tools local "$old" mcp --allow-root "$ROOTS" --rex
   sbxt mcp refresh > "$T/out"
   # A comma in an argument is quoted, as sbx reads --args as CSV.
-  assert_eq "$(adds)" "mcp add 1password --command $T/bin/sbx-tools --args op-mcp,--token-ref,$TOKEN_REF,--vault,\"Agents, shared\""
-  assert_contains "$T/out" "1password: registered again to run $T/bin/sbx-tools (was $old)"
-  assert_contains "$T/out" "sbx mcp load 1password --sandbox SANDBOX"
+  assert_eq "$(adds)" "mcp add sbx-tools --command $T/bin/sbx-tools --args mcp,--allow-root,\"$ROOTS\",--rex"
+  assert_contains "$T/out" "sbx-tools: registered again to run $T/bin/sbx-tools (was $old)"
+  assert_contains "$T/out" "sbx mcp load sbx-tools --sandbox SANDBOX"
   # The server's own flags are never printed.
-  assert_not_contains "$T/out" "$TOKEN_REF"
+  assert_not_contains "$T/out" "$ROOTS"
   assert_not_contains "$T/sbx-calls" "mcp rm"
+}
+
+# op-mcp was removed in 1.17.0: its registrations, old binary or current,
+# are never registered again or removed; the output says how to remove them.
+test_op_mcp_registrations_get_a_note_and_stay() {
+  setup
+  old="$(old_binary)"
+  reg 1password local "$old" op-mcp --token-ref "$TOKEN_REF" --vault Agents
+  reg op-current local "$T/bin/sbx-tools" op-mcp
+  reg op-by-name local sbx-tools op-mcp
+  sbxt mcp refresh > "$T/out"
+  assert_eq "$(adds)" ""
+  assert_not_contains "$T/sbx-calls" "mcp rm"
+  for n in 1password op-current op-by-name; do
+    assert_contains "$T/out" "$n: runs sbx-tools op-mcp, which was removed in 1.17.0"
+    assert_contains "$T/out" "Remove it with: sbx mcp rm $n"
+  done
+  assert_contains "$T/out" "https://sbxtools.dev/docs/guides/1password/"
+  assert_not_contains "$T/out" "sbx mcp load"
+  assert_not_contains "$T/out" "$TOKEN_REF"
 }
 
 test_reregisters_a_binary_that_is_gone() {
@@ -71,16 +93,6 @@ test_reregisters_a_binary_that_is_gone() {
   assert_contains "$T/out" "$T/old/1.8.0/sbx-tools no longer exists"
 }
 
-test_keeps_flags_older_releases_wrote() {
-  setup
-  old="$(old_binary)"
-  # Write flags that op-mcp now ignores stay as registered: refresh never
-  # rewrites a server's arguments.
-  reg 1password local "$old" op-mcp --allow-write --token-ref "$TOKEN_REF" --vault Agents --write-vault Agents
-  sbxt mcp refresh > "$T/out"
-  assert_eq "$(adds)" "mcp add 1password --command $T/bin/sbx-tools --args op-mcp,--allow-write,--token-ref,$TOKEN_REF,--vault,Agents,--write-vault,Agents"
-}
-
 test_leaves_current_by_name_and_launcher_registrations_alone() {
   setup
   reg current-one local "$T/bin/sbx-tools" mcp
@@ -88,7 +100,7 @@ test_leaves_current_by_name_and_launcher_registrations_alone() {
   mkdir -p "$T/shims"
   printf '#!/bin/sh\nexec sbx-tools "$@"\n' > "$T/shims/sbx-tools"
   chmod +x "$T/shims/sbx-tools"
-  reg shim-one local "$T/shims/sbx-tools" op-mcp
+  reg shim-one local "$T/shims/sbx-tools" mcp
   sbxt mcp refresh > "$T/out"
   assert_eq "$(adds)" ""
   assert_contains "$T/out" "current-one: up to date ($T/bin/sbx-tools)"
@@ -112,11 +124,11 @@ test_never_touches_other_servers() {
 test_dry_run_changes_nothing() {
   setup
   old="$(old_binary)"
-  reg 1password local "$old" op-mcp --token-ref "$TOKEN_REF"
+  reg sbx-tools local "$old" mcp --allow-root "$ROOTS"
   sbxt mcp refresh --dry-run > "$T/out"
   assert_eq "$(adds)" ""
-  assert_contains "$T/out" "1password: would register it again to run $T/bin/sbx-tools (was $old)"
-  assert_not_contains "$T/out" "$TOKEN_REF"
+  assert_contains "$T/out" "sbx-tools: would register it again to run $T/bin/sbx-tools (was $old)"
+  assert_not_contains "$T/out" "$ROOTS"
 }
 
 test_names_limit_what_is_refreshed() {
@@ -138,19 +150,19 @@ test_without_a_stable_path_registers_the_running_binary() {
   # The sbx-tools on PATH is another copy, so it isn't this binary.
   rm "$T/bin/sbx-tools"
   cp "$SCRIPT" "$T/bin/sbx-tools"
-  reg 1password local "$old" op-mcp
+  reg sbx-tools local "$old" mcp
   sbxt mcp refresh > "$T/out"
-  assert_eq "$(adds)" "mcp add 1password --command $SCRIPT --args op-mcp"
+  assert_eq "$(adds)" "mcp add sbx-tools --command $SCRIPT --args mcp"
 }
 
 test_a_failed_add_is_reported() {
   setup
   old="$(old_binary)"
-  reg 1password local "$old" op-mcp
+  reg sbx-tools local "$old" mcp
   echo 1 > "$T/add-exit"
   if sbxt mcp refresh > "$T/out" 2>&1; then fail "refresh hid a failed sbx mcp add"; fi
-  assert_contains "$T/out" "1password: couldn't register it again"
-  assert_not_contains "$T/out" "sbx mcp load 1password"
+  assert_contains "$T/out" "sbx-tools: couldn't register it again"
+  assert_not_contains "$T/out" "sbx mcp load sbx-tools"
 }
 
 test_the_mcp_server_still_starts() {
@@ -168,14 +180,18 @@ run_setup() {
 test_setup_registers_old_binaries_again() {
   setup
   old="$(old_binary)"
-  reg 1password local "$old" op-mcp --token-ref "$TOKEN_REF"
+  reg delegate local "$old" mcp --allow-root "$ROOTS"
   reg sbx-tools local sbx-tools mcp
+  reg 1password local "$old" op-mcp --token-ref "$TOKEN_REF"
   run_setup > "$T/out"
-  assert_eq "$(adds)" "mcp add 1password --command $T/bin/sbx-tools --args op-mcp,--token-ref,$TOKEN_REF"
-  assert_contains "$T/out" "mcp: 1password: registered again"
+  assert_eq "$(adds)" "mcp add delegate --command $T/bin/sbx-tools --args mcp,--allow-root,\"$ROOTS\""
+  assert_contains "$T/out" "mcp: delegate: registered again"
   assert_contains "$T/out" "mcp: sbx-tools: registered by name (sbx-tools)"
+  assert_contains "$T/out" "mcp: 1password: runs sbx-tools op-mcp, which was removed in 1.17.0"
   assert_contains "$T/out" "keeps the old version until you load it again"
   assert_not_contains "$T/out" "$TOKEN_REF"
+  assert_not_contains "$T/out" "$ROOTS"
+  assert_not_contains "$T/sbx-calls" "mcp rm"
 }
 
 test_setup_says_nothing_without_sbx_tools_servers() {
@@ -197,7 +213,7 @@ test_setup_only_warns_when_sbx_cant_list_servers() {
 test_setup_flag_skips_the_step() {
   setup
   old="$(old_binary)"
-  reg 1password local "$old" op-mcp
+  reg sbx-tools local "$old" mcp
   run_setup --no-mcp-refresh > "$T/out"
   assert_not_contains "$T/sbx-calls" "mcp "
 }

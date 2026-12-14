@@ -1,6 +1,8 @@
 //! `sbx-tools mcp refresh`, which `setup` also runs: after an upgrade, point
-//! sbx's registrations of sbx-tools servers (`mcp` and `op-mcp`) at this
-//! binary when they still run an old one.
+//! sbx's registrations of `sbx-tools mcp` at this binary when they still run
+//! an old one. A registration of `sbx-tools op-mcp`, removed in 1.17.0, is
+//! never registered again or removed: the output names it and says how to
+//! remove it (`sbx mcp rm NAME`), since removing it is the user's call.
 //!
 //! What sbx (0.56) does with `sbx mcp add NAME --command CMD`: it stores CMD
 //! as given and runs it each time it starts the server. A bare name is looked
@@ -47,6 +49,8 @@ enum Status {
     Current,
     /// Another sbx-tools binary, or a path that no longer exists.
     Stale { gone: bool },
+    /// `sbx-tools op-mcp`, removed in 1.17.0: left alone, with a note.
+    Removed,
 }
 
 /// What a path on disk is: `None` when it doesn't exist.
@@ -80,6 +84,9 @@ fn is_sbx_tools(command: &[String]) -> bool {
 fn classify(command: &[String], me: &Path, probe: impl Fn(&Path) -> Option<Target>) -> Status {
     if !is_sbx_tools(command) {
         return Status::Other;
+    }
+    if command[1] == "op-mcp" {
+        return Status::Removed;
     }
     let path = Path::new(&command[0]);
     if !path.is_absolute() {
@@ -163,6 +170,21 @@ fn sbx_output(sbx: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// sbx reads `--args` as one CSV record: quote a value with a comma or a
+/// quote in it.
+fn csv_join(args: &[String]) -> String {
+    args.iter()
+        .map(|a| {
+            if a.contains([',', '"', '\n']) {
+                format!("\"{}\"", a.replace('"', "\"\""))
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// One registration refresh looked at.
 pub struct Outcome {
     name: String,
@@ -219,7 +241,7 @@ pub fn check(o: &Options) -> Result<Vec<Outcome>> {
             };
             outcome.new = Some(new.clone());
             if !o.dry_run {
-                let csv = crate::op_mcp::csv_join(&command[1..]);
+                let csv = csv_join(&command[1..]);
                 let cmd = new.to_string_lossy();
                 let add = [
                     "mcp",
@@ -253,6 +275,7 @@ fn report(outcomes: &[Outcome], named: bool, dry_run: bool) -> Vec<String> {
                 format!("{name}: runs {cmd}, which picks the sbx-tools to start; nothing to do")
             }
             (Status::Current, ..) => format!("{name}: up to date ({cmd})"),
+            (Status::Removed, ..) => removed_note(name),
             (Status::Stale { gone }, Some(new), err) => {
                 let why = if *gone {
                     format!("{cmd} no longer exists")
@@ -271,6 +294,13 @@ fn report(outcomes: &[Outcome], named: bool, dry_run: bool) -> Vec<String> {
         lines.push(line);
     }
     lines
+}
+
+/// What to do about a registration of `sbx-tools op-mcp`.
+fn removed_note(name: &str) -> String {
+    format!(
+        "{name}: runs sbx-tools op-mcp, which was removed in 1.17.0 (agents now run op in the sandbox with OP_SERVICE_ACCOUNT_TOKEN: https://sbxtools.dev/docs/guides/1password/); left as it is. Remove it with: sbx mcp rm {name}"
+    )
 }
 
 /// Servers registered again: their sandboxes need to load them again.
@@ -378,16 +408,34 @@ mod tests {
             Status::ByName
         );
         assert_eq!(
-            classify(&words(&["bin/sbx-tools", "op-mcp"]), me, none),
+            classify(&words(&["bin/sbx-tools", "mcp"]), me, none),
             Status::ByName
         );
+    }
+
+    #[test]
+    fn an_op_mcp_registration_is_removed_wherever_it_runs_from() {
+        let me = Path::new(ME);
+        let old = "/h/.local/share/mise/installs/sbx-tools/1.9.0/sbx-tools";
+        for c in [
+            &["sbx-tools", "op-mcp", "--vault", "Agents"][..],
+            &["/opt/homebrew/bin/sbx-tools", "op-mcp"],
+            &[old, "op-mcp", "--token-ref", "op://Private/sbx/credential"],
+        ] {
+            assert_eq!(
+                classify(&words(c), me, |_| binary(ME)),
+                Status::Removed,
+                "{c:?}"
+            );
+            assert_eq!(classify(&words(c), me, |_| None), Status::Removed, "{c:?}");
+        }
     }
 
     #[test]
     fn a_path_to_this_binary_is_current() {
         let me = Path::new(ME);
         // Homebrew's link resolves to this binary.
-        let c = words(&["/opt/homebrew/bin/sbx-tools", "op-mcp", "--vault", "Agents"]);
+        let c = words(&["/opt/homebrew/bin/sbx-tools", "mcp", "--allow-root", "/h"]);
         assert_eq!(classify(&c, me, |_| binary(ME)), Status::Current);
     }
 
@@ -395,7 +443,7 @@ mod tests {
     fn an_old_or_missing_binary_is_stale() {
         let me = Path::new(ME);
         let old = "/h/.local/share/mise/installs/sbx-tools/1.9.0/sbx-tools";
-        let c = words(&[old, "op-mcp", "--vault", "Agents"]);
+        let c = words(&[old, "mcp", "--allow-root", "/h/dev"]);
         assert_eq!(
             classify(&c, me, |_| binary(old)),
             Status::Stale { gone: false }
@@ -494,14 +542,21 @@ mod tests {
                 Status::Stale { gone: true },
                 Some("/new/sbx-tools"),
             ),
+            outcome("1password", Status::Removed, None),
         ];
         let lines = report(&outcomes, false, false);
-        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines.len(), 4, "{lines:?}");
         assert!(lines[0].starts_with("by-name: registered by name (/old/sbx-tools), so sbx finds"));
         assert_eq!(lines[1], "current-one: up to date (/old/sbx-tools)");
         assert_eq!(
             lines[2],
             "old-one: registered again to run /new/sbx-tools (/old/sbx-tools no longer exists)"
+        );
+        assert!(
+            lines[3].starts_with("1password: runs sbx-tools op-mcp, which was removed in 1.17.0")
+                && lines[3].ends_with("Remove it with: sbx mcp rm 1password"),
+            "{}",
+            lines[3]
         );
         assert_eq!(reloaded(&outcomes), ["old-one"]);
         let dry = report(&outcomes[3..], false, true);
@@ -509,6 +564,14 @@ mod tests {
         assert_eq!(
             report(&outcomes[..1], true, false),
             ["other-server: not an sbx-tools server; left alone"]
+        );
+    }
+
+    #[test]
+    fn csv_join_quotes_commas_and_quotes() {
+        assert_eq!(
+            csv_join(&words(&["mcp", "--allow-root", "/h/a,b", "say \"hi\""])),
+            "mcp,--allow-root,\"/h/a,b\",\"say \"\"hi\"\"\""
         );
     }
 }
