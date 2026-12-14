@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/docs/assets/logo.jpg" alt="sbx-tools: secure AI sandbox" width="260">
+  <img src="https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/docs/assets/logo-1024.png" alt="sbx-tools" width="160">
 </p>
 
 <p align="center">

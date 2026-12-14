@@ -1,7 +1,8 @@
 # Plan: the sbxtools.dev website
 
-Status: **planned**, nothing built yet. Written 2026-12-14. Versions,
-DNS and the Pages settings below were checked that day.
+Status: **built**, live at https://sbxtools.dev since 2026-12-14 (PR #1).
+Written 2026-12-14. Versions, DNS and the Pages settings below were
+checked that day; each phase's result is recorded under its box.
 
 The site is one landing page and a 404 page at
 [https://sbxtools.dev](https://sbxtools.dev). It is built with Astro and
@@ -104,6 +105,13 @@ No AAAA records are set; the site is served over IPv4, and the domain
 setup is settled as it is. The one-time Pages setup is already done: the source is GitHub Actions, the
 custom domain is `sbxtools.dev`, and HTTPS is enforced. Nothing in Settings
 needs changing before the first deploy.
+
+After the first deploy the certificate turned out to cover only the apex:
+`https://www.sbxtools.dev` failed TLS instead of redirecting. Removing and
+re-adding the custom domain in Settings › Pages made GitHub issue a new
+certificate for both `sbxtools.dev` and `www.sbxtools.dev` (expires
+2027-03-14), and HTTPS enforcement was turned back on. If `www` ever fails
+TLS again, do the same.
 
 ## Decisions
 
@@ -556,7 +564,35 @@ the build, `check-dist` ok, and `links` 22 checked, 0 broken.
   appear in its checks.
   Result: PR #1. Its checks were `website.yml` `build` (passed in 30 s) and
   `deploy` (skipped), plus the WIP app. No other workflow ran.
-- [ ] **4.3** Merge. `deploy` publishes.
+- [x] **4.3** Merge. `deploy` publishes.
+  - Result: PR #1 merged as `97c9c5e`; its `website.yml` run built and
+    deployed, and the `github-pages` deployment's status is `success`.
+    `https://sbxtools.dev/` answers 200; `http://sbxtools.dev/`,
+    `https://www.sbxtools.dev/` and `http://www.sbxtools.dev/` answer 301
+    to `https://sbxtools.dev/` (after the certificate fix under "Domain and
+    Pages"). `/nope` answers 404 with the site's 404 page. `og.png`,
+    `sitemap-index.xml` and `robots.txt` answer 200.
+    **Agent files:** `/index.md` comes as `text/markdown; charset=utf-8`,
+    `/llms.txt` and `/llms-full.txt` as `text/plain; charset=utf-8`, so
+    Pages' types match the endpoints' headers; the live `llms.txt` is
+    byte-identical to `dist/llms.txt`.
+    **Lighthouse 13.8.0, mobile, on the live URL:** Performance 100,
+    Accessibility 100, Best Practices 100, SEO 100, CLS 0, LCP 1.03 s,
+    TBT 0, 88.8 KB transferred.
+    **Links:** every external link on the page opens (200): the GitHub
+    repo, docs folder and the eight file links, releases, LICENSE,
+    crates.io, ricardodantas.me, and the raw `install.sh` URL in the
+    install command. crates.io answers 404 to a request without
+    `Accept: text/html` (it serves its app by content type) and 200 to a
+    browser; the crate exists in its API.
+    **Open Graph:** the page's `og:` and `twitter:` tags carry the title,
+    description, `https://sbxtools.dev/og.png` (1280 × 640, alt text set)
+    and `summary_large_image`; the live `og.png` is a 1280 × 640 PNG,
+    byte-identical to `website/public/og.png`. opengraph.xyz answered 429
+    (rate limit), so the card was checked with Bluesky's card service
+    (`cardyb.bsky.app/v1/extract`, what the Bluesky composer uses): it
+    returns the title, description and the image, and its image proxy
+    serves `og.png` as a 1280 × 640 PNG.
 
 Acceptance:
 
@@ -564,7 +600,11 @@ Acceptance:
 - `http://sbxtools.dev` and `https://www.sbxtools.dev` redirect to
   `https://sbxtools.dev/`.
 - `https://sbxtools.dev/nope` answers `404` with the site's 404 page.
-- `gh api repos/ricardodantas/sbx-tools/pages --jq .status` says `built`.
+- The latest `github-pages` deployment's status is `success`:
+  `gh api 'repos/ricardodantas/sbx-tools/deployments?environment=github-pages&per_page=1'`,
+  then `gh api repos/ricardodantas/sbx-tools/deployments/<id>/statuses
+  --jq '.[0].state'`. (The Pages API's `status` is `null` for Actions
+  deploys, and its legacy builds endpoint answers 404.)
 - The Open Graph card shows `og.png` in a card validator (opengraph.xyz or
   the X / Bluesky composer).
 - The external links (GitHub, crates.io, raw `install.sh`,
@@ -579,34 +619,79 @@ Acceptance:
 
 ### Phase 5: README, repo settings, docs
 
-- [ ] **5.1** `README.md`: the `<picture>` logo (D-W14), and a website link
+- [x] **5.1** `README.md`: the `<picture>` logo (D-W14), and a website link
   above the badges row (`<a href="https://sbxtools.dev">sbxtools.dev</a>`).
   `cli/README.md`: `logo-1024.png` instead of `logo.jpg`, at
   `width="160"`. This edit starts `cli-release.yml`'s test job but releases
   nothing without a version bump. crates.io shows the new logo from the
   next CLI release on.
-- [ ] **5.2** After the deploy is verified, the repo homepage:
+  - Result: done as written, `alt="sbx-tools"` in both. `logo.jpg` stays
+    for the published crate pages. `pnpm run build:ci` still passes after
+    the README edit (the content check reads it), and the relative paths
+    resolve.
+- [x] **5.2** After the deploy is verified, the repo homepage:
   `gh repo edit ricardodantas/sbx-tools --homepage https://sbxtools.dev`.
-- [ ] **5.3** By hand, on GitHub: Settings › General › Social preview ›
+  - Result: done; `gh repo view --json homepageUrl` returns
+    `https://sbxtools.dev`.
+- [x] **5.3** By hand, on GitHub: Settings › General › Social preview ›
   upload `website/public/og.png` (1280 × 640, 298 KB, within GitHub's
   1 MB limit).
-- [ ] **5.4** `AGENTS.md`:
+  - Result: uploaded on the repo settings page. GitHub's GraphQL API
+    reports `usesCustomOpenGraphImage: true`, and the image at
+    `openGraphImageUrl` is a 1280 × 640 PNG.
+- [x] **5.4** `AGENTS.md`:
   - **Under "Status and source of truth":** add the bullet "the website
     (`website/`, Astro and Tailwind, deployed to https://sbxtools.dev by
-    `website.yml`): [docs/website-plan.md](docs/website-plan.md). Copy and
+    `website.yml`): docs/website-plan.md (linked). Copy and
     commands live in `website/src/data/site.ts`; `pnpm check` in
     `website/` compares them with `README.md`, `install.sh`, `sbxenv.yaml`
     and `cli/src/mcp.rs`, so change both in one PR."
   - **Under "Releases":** add a `website.yml` bullet.
-- [ ] **5.5** `docs/release-workflow.md`:
+  - Result: both added. The "Work in a git worktree" section, added
+    meanwhile, is kept as it was.
+- [x] **5.5** `docs/release-workflow.md`:
   - "Three workflows" becomes four, with a `website.yml` row in the table.
   - Add a "Website (`website.yml`)" section covering the triggers (D-W13),
     build on PRs, deploy on `main`, the content check, and the Pages
     settings already in place.
   - While there, the stale "Manual publish" description of this page in
     `docs/README.md` becomes "CI and automatic releases".
-- [ ] **5.6** This plan: change the status to built, and add each phase's
+  - Result: done. The new section also says how to check a deploy (the
+    deployment's status, since the Pages API's `status` is `null` for
+    Actions deploys). `docs/README.md`'s row for this plan now says
+    built.
+- **Dependabot alerts (found after the merge, fixed in this phase).**
+  After the merge, Dependabot opened seven medium alerts on
+  `website/pnpm-lock.yaml`, one per advisory, on three build-time
+  packages: `css-what` (GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942,
+  GHSA-9j36-46c5-8qff), `glob` (GHSA-c6wh-w8c3-cv3g, GHSA-qxr8-q827-836c)
+  and `minimatch` (GHSA-c859-jr93-m5j4, GHSA-g3hv-75wg-m249). Its three
+  security-update runs failed with `security_update_not_possible`. Not
+  a pnpm 12 problem: Dependabot detected pnpm 12.29.0 from
+  `packageManager` and read the lockfile. Each package is transitive and
+  its parent's range stops below the patched version:
+  `css-what` 7.0.0 (patched 8.1.0) through `svgo` 4.1.0 (`^7.0.0`, via
+  `astro` and `css-select` 6), and `glob` 13.0.7 (patched 14.0.6) and
+  `minimatch` 10.2.6 (Dependabot's lowest safe version 11.0.10) through
+  `linkinator` 8.1.0 (`glob ^13.0.0`). None of them reaches the browser; `svgo` runs only
+  when Astro optimises SVGs, `linkinator` only in the link check. Fixed
+  with `overrides` in `website/pnpm-workspace.yaml` (pnpm 12 reads
+  settings there, not from `package.json`), each scoped to the
+  vulnerable range: `css-what@<8.1.0` → `^8.1.0`, `glob@<14.0.6` →
+  `^14.0.6`, `minimatch@<11.0.10` → `^11.0.10`. Resolved: css-what
+  8.1.0, glob 14.0.9, minimatch 11.0.13. css-what 8 keeps the 7 API
+  (same exports and types; it drops the CommonJS build), and svgo 4.1.0
+  with it still applies a CSS selector rule (`inlineStyles` on
+  `.a > rect[fill=red]:first-child`). `pnpm run build:ci` passes,
+  including the link check on glob 14. No `.github/dependabot.yml`
+  change is needed for these: security updates already run on
+  `/website` without one. The alerts close when the lockfile on `main`
+  has the patched versions. Drop each override once `svgo` and
+  `linkinator` allow the patched ranges.
+- [x] **5.6** This plan: change the status to built, and add each phase's
   result under its box, as in [plan.md](plan.md).
+  - Result: status set to built, every box carries its result, and the
+    open questions are marked answered (0.2).
 
 Acceptance:
 
@@ -638,6 +723,9 @@ Acceptance:
   install, then setup, and that is unlikely to change.
 
 ## Open questions
+
+Both answered in 0.2: curl stays first and selected, and the brand files
+stay out of the repo.
 
 1. **Install tab order and default.** The mockup puts curl first and
    selected. Keep that, or pick the default from the visitor's platform?

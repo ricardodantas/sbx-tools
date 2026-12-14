@@ -1,11 +1,18 @@
 <p align="center">
-  <img src="docs/assets/logo.jpg" alt="sbx-tools: secure AI sandbox" width="320">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-lockup-dark.svg">
+    <img src="docs/assets/logo-lockup-light.svg" alt="sbx-tools" width="420">
+  </picture>
 </p>
 
 # sbx-tools
 
 <p align="center">
   <b>A toolkit for running AI coding agents in Docker Sandboxes, with the setup you already have.</b>
+</p>
+
+<p align="center">
+  <a href="https://sbxtools.dev">sbxtools.dev</a>
 </p>
 
 <p align="center">

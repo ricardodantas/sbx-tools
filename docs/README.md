@@ -10,8 +10,8 @@ Start with the [plan](plan.md). The other pages are its design documents.
 | [kits/mise.md](kits/mise.md) | The `mise` kit |
 | [templates/omp.md](templates/omp.md) | The `omp` template |
 | [templates/agy.md](templates/agy.md) | The `agy` template |
-| [release-workflow.md](release-workflow.md) | Manual publish to GHCR and GitHub releases |
+| [release-workflow.md](release-workflow.md) | CI and automatic releases |
 | [1password-mcp.md](1password-mcp.md) | 1Password for sandboxed agents (`sbx-tools op-mcp`): user guide |
 | [1password-mcp-plan.md](1password-mcp-plan.md) | 1Password for sandboxed agents: decisions, phases, test results |
-| [website-plan.md](website-plan.md) | The sbxtools.dev website: decisions, phases (planned) |
+| [website-plan.md](website-plan.md) | The sbxtools.dev website: decisions, phases (built) |
 | [references.md](references.md) | Sources |

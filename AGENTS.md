@@ -40,6 +40,11 @@ Before changing something, read the design doc for the part you touch:
   holds values and echoes them in errors
 - any Dockerfile or base image change: [docs/image-size.md](docs/image-size.md)
 - CI, tags, versions, releases: [docs/release-workflow.md](docs/release-workflow.md)
+- the website (`website/`, Astro and Tailwind, deployed to https://sbxtools.dev
+  by `website.yml`): [docs/website-plan.md](docs/website-plan.md). Copy and
+  commands live in `website/src/data/site.ts`; `pnpm check` in `website/`
+  compares them with `README.md`, `install.sh`, `sbxenv.yaml` and
+  `cli/src/mcp.rs`, so change both in one PR
 
 `shared/` is the source for `templates/*/bin/` and the generated blocks in
 the template files; edit it, then run `scripts/sync-shared`.
@@ -130,3 +135,7 @@ Leave tags, GHCR pushes, the tap and crates.io to the workflows.
   releases the `cli/Cargo.toml` version when its `cli-v<version>` tag is new.
   Bump that version in the change you want shipped.
 - `ci.yml`: pull requests that change `kits/`, `templates/` or `shared/`.
+- `website.yml`: builds the site on pull requests and pushes that change
+  `website/` or a file its content check reads (`README.md`, `install.sh`,
+  `sbxenv.yaml`, `cli/src/mcp.rs`), and deploys it to GitHub Pages from
+  `main`. It releases nothing else.

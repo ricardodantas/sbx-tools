@@ -1,0 +1,9 @@
+# Security overrides for build-time dependencies that their parents pin
+# below the patched version, so Dependabot can't bump them on its own
+# (docs/website-plan.md, Phase 5 result). Drop each one once the parent
+# allows the patched range: svgo (via astro) for css-what, linkinator for
+# glob and minimatch.
+overrides:
+  "css-what@<8.1.0": "^8.1.0" # GHSA-4x64-245j-54h4
+  "glob@<14.0.6": "^14.0.6" # GHSA-c6wh-w8c3-cv3g
+  "minimatch@<11.0.10": "^11.0.10" # GHSA-c859-jr93-m5j4
