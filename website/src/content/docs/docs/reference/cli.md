@@ -122,47 +122,56 @@ it. See [Delegation](/docs/guides/delegation/).
 ## sbx-tools op-mcp
 
 The 1Password MCP server (stdio) that sbx starts. Register it with
-[`op-mcp add`](#sbx-tools-op-mcp-add), which passes these flags for you.
+[`op-mcp add`](#sbx-tools-op-mcp-add), which passes these flags for you;
+run it directly only from another MCP client or to test it.
 
-| Flag | Effect |
-| --- | --- |
-| `--token-ref op://...` | Reference to the service account token, read with your own `op` when the server starts |
-| `--token-file PATH` | File holding the token (mode 0600), instead |
-| `--vault NAME` | Vault agents may use, by name or ID. Repeatable; default every vault the service account sees |
-| `--environment NAME` | Environment agents may use. Repeatable; default every Environment it sees |
-| `--allow-write` | Turn on the write tools (with the three flags below) |
-| `--write-vault NAME` | Vault agents may create and update items in. Repeatable |
-| `--write-environment NAME` | Environment agents may set variables in. Repeatable |
-| `--allow-create-environment` | Let agents create Environments and set their variables |
-| `--op-bin PATH` | The `op` to run, such as the 1Password CLI beta for Environments |
-| `--name NAME` | Label for this server in the audit log |
+It takes the service account token from the first of `--token-ref`,
+`--token-file` and `OP_SERVICE_ACCOUNT_TOKEN` in its environment. Started
+by sbx, that environment is the sbx daemon's, not your shell's. See
+[Give it the token](/docs/guides/1password/#give-it-the-token).
 
-Without a token flag it reads `OP_SERVICE_ACCOUNT_TOKEN` from its
-environment.
+| Flag | Effect | When to use it |
+| --- | --- | --- |
+| `--token-ref op://...` | Reference to the service account token, read with your own `op` when the server starts | The default way to give the token |
+| `--token-file PATH` | File holding the token (mode 0600), instead | The unlock prompt per sandbox is too often |
+| `--vault NAME` | Vault agents may use, by name or ID. Repeatable; default every vault the service account sees | Always, to name the vaults agents get |
+| `--environment NAME` | Environment agents may use. Repeatable; default every Environment it sees | To narrow Environments |
+| `--allow-write` | Turn on the write tools (with the three flags below) | Only when you register by hand; `add` sets it for you |
+| `--write-vault NAME` | Vault agents may create and update items in. Repeatable | Agents store new keys there |
+| `--write-environment NAME` | Environment agents may set variables in. Repeatable | Agents change that Environment |
+| `--allow-create-environment` | Let agents create Environments and set their variables | Agents set up new Environments |
+| `--op-bin PATH` | The `op` to run, such as the 1Password CLI beta for Environments | Any use of Environments |
+| `--name NAME` | Label for this server in the audit log | Several servers write to one log |
+
+```console
+$ OP_SERVICE_ACCOUNT_TOKEN="$(op read "op://Private/sbx agents service account/credential")" sbx-tools op-mcp --vault Agents
+```
 
 ## sbx-tools op-mcp add
 
 ```console
 $ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" --vault Agents
+$ sbx-tools op-mcp add --token-file ~/.config/sbx-tools/op-token --vault Agents --write-vault Agents
 ```
 
 Checks the token and vaults, then registers the server with `sbx mcp add`.
 Any `--write-*` flag turns writes on. One of `--token-ref` and
-`--token-file` is required.
+`--token-file` is required: `add` can't use `OP_SERVICE_ACCOUNT_TOKEN`.
 
-| Flag | Effect |
-| --- | --- |
-| `--token-ref op://...` | Reference to the service account token |
-| `--token-file PATH` | File holding the token (mode 0600), instead |
-| `--vault NAME` | Vault agents may look in. Repeatable; default every vault the service account sees |
-| `--write-vault NAME` | Vault agents may also create and update items in. Repeatable |
-| `--environment NAME` | Environment agents may look in. Repeatable; default all |
-| `--write-environment NAME` | Environment agents may also set variables in. Repeatable |
-| `--allow-create-environment` | Let agents create Environments |
-| `--op-bin PATH` | The `op` to run, such as the 1Password CLI beta (needed for Environments) |
-| `--name NAME` | Name to register under (default `1password`), used with `--static-mcp` and `sbx mcp load` |
-| `--replace` | Register again over an existing server of that name |
-| `--no-check` | Skip the check that the token and vaults work |
-| `--dry-run` | Print the `sbx` commands instead of running them |
+| Flag | Effect | When to use it |
+| --- | --- | --- |
+| `--token-ref op://...` | Reference to the service account token | The default way to give the token |
+| `--token-file PATH` | File holding the token (mode 0600), instead. Stored as an absolute path | The unlock prompt per sandbox is too often |
+| `--vault NAME` | Vault agents may look in. Repeatable; default every vault the service account sees | Always, to name the vaults agents get |
+| `--write-vault NAME` | Vault agents may also create and update items in. Repeatable; added to the `--vault` list | Agents store new keys or generated values |
+| `--environment NAME` | Environment agents may look in. Repeatable; default all | To narrow Environments |
+| `--write-environment NAME` | Environment agents may also set variables in. Repeatable | Agents change that Environment |
+| `--allow-create-environment` | Let agents create Environments | Agents set up new Environments |
+| `--op-bin PATH` | The `op` to run, such as the 1Password CLI beta (needed for Environments) | Any use of Environments |
+| `--name NAME` | Name to register under (default `1password`), used with `--static-mcp` and `sbx mcp load` | A second server with other access |
+| `--replace` | Register again over an existing server of that name | After changing any flag |
+| `--no-check` | Skip the check that the token and vaults work | You can't run the check now, for example offline |
+| `--dry-run` | Print the `sbx` commands instead of running them. Checks nothing | To preview, or to register by hand |
 
-See [1Password for agents](/docs/guides/1password/).
+See [1Password for agents](/docs/guides/1password/), with an example for
+each flag in [Choose the flags](/docs/guides/1password/#choose-the-flags).

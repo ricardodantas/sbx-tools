@@ -372,8 +372,20 @@ $ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/cred
 $ sbx run claude --static-mcp 1password
 ```
 
-`add` checks the token and vaults, then registers the server with sbx. In
-the sandbox, ask in plain words: "find the Stripe test key in 1Password and
+`add` checks the token and vaults, then registers the server with sbx. The
+server takes the service account token from one of three places:
+
+- **A 1Password item** (recommended): `--token-ref "op://..."`, read with
+  your own `op` when sbx starts the server, as above.
+- **A file** only you can read (mode 0600): `--token-file
+  ~/.config/sbx-tools/op-token`, for when the unlock prompt per sandbox is
+  too often.
+- **`OP_SERVICE_ACCOUNT_TOKEN`** in the server's environment, when another
+  MCP client starts `sbx-tools op-mcp` itself. Started by sbx, that's the sbx
+  daemon's environment, not your shell's, and `add` needs one of the other
+  two.
+
+In the sandbox, ask in plain words: "find the Stripe test key in 1Password and
 put its reference in `.env.op`", then run `op run --env-file .env.op -- npm
 test` on the host.
 
@@ -381,7 +393,7 @@ A sandbox created without `--static-mcp` can add any registered server on
 its own, this one included, so read
 [who can use it](docs/1password-mcp.md#4-who-can-use-it) first. The
 [1Password guide](docs/1password-mcp.md) covers the service account,
-writes, Environments (which need the 1Password CLI beta), prompts to try,
+each token option, when to use each flag, writes, Environments (which need the 1Password CLI beta), prompts to try,
 examples and troubleshooting.
 
 ## Agent skill

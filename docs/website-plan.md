@@ -874,6 +874,29 @@ the landing page is.
     unchanged. `pnpm install --frozen-lockfile && pnpm run build:ci` passes
     (`check-docs` ok, `links: ok, 60 checked`, including the new
     `#which-agents` anchor) and `scripts/test` passes.
+  - Later change (after launch): the 1Password guide didn't say how else
+    to give the server its token, or when to use each flag. It gains "Give
+    it the token" (a 1Password item with `--token-ref`, recommended; a 0600
+    file with `--token-file`; `OP_SERVICE_ACCOUNT_TOKEN`), with an example
+    and a "pick it when" line for each, and "Choose the flags", one
+    runnable scenario per flag, replacing "Writes and Environments" and
+    "Several servers". Sources: `load_token` and `add` in
+    `cli/src/op_mcp.rs`, `OpServeArgs`/`OpAddArgs` in `cli/src/main.rs`
+    (`add` requires one of the two token flags), D-OP1 and probe 0.1 in
+    the 1Password plan. The environment variable is the sbx daemon's
+    environment from when it started; `sbx mcp add` has no option to set
+    one for a `--command` server, and neither `sbx daemon restart --help`
+    nor Docker's MCP gateway page says whether a restart takes the
+    caller's environment, so the page says that, tells how to notice it
+    (the tools don't show up), and recommends the item or the file. The
+    variable is the natural route when another MCP client starts
+    `sbx-tools op-mcp` (a stdio server with no subcommand), shown with a
+    Claude Code `.mcp.json` `env` block. The CLI reference gains a "When to
+    use it" column, and README, the skill and `docs/1password-mcp.md` name
+    the three options the same way. `pnpm install --frozen-lockfile && pnpm
+    run build:ci` passes (`check-docs: ok (15 pages, 8 commands, 35 flags,
+    13 MCP tools, 5 theme files)`, `links: ok, 60 checked`) and
+    `scripts/test` passes.
 - [x] **6.4** Agent output and checks: the twin endpoint (D-W24),
   `llms.txt` and `llms-full.txt`, `check-docs.mjs` (D-W25), and the
   `website.yml` paths.

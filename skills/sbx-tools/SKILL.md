@@ -104,7 +104,12 @@ account and stores its token in 1Password):
 `sbx-tools op-mcp add --token-ref "op://Private/<item>/credential" --vault <vault>`
 
 It checks the token and vaults, then runs `sbx mcp add` (`--dry-run`
-prints that command). Add `--write-vault <vault>` for item writes,
+prints that command). The token comes from a 1Password item
+(`--token-ref`, recommended; may ask the user to unlock 1Password once per
+sandbox) or a 0600 file (`--token-file PATH`, no prompts). The server also
+reads `OP_SERVICE_ACCOUNT_TOKEN`, but only from its own environment: under
+sbx that's the sbx daemon's, not the user's shell, and `add` requires one of
+the two flags. Add `--write-vault <vault>` for item writes,
 `--op-bin <1Password CLI beta>` for Environments, `--allow-create-environment`
 or `--write-environment <name>` for Environment writes, and `--replace`
 to change an existing registration. Then start the
