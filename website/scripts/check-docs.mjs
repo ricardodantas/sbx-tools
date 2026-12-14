@@ -67,10 +67,15 @@ function subcommands(enumName) {
 const commands = new Set([...subcommands("Cmd"), "help"]);
 const subOf = { "op-mcp": new Set(subcommands("OpMcpAction")) };
 
-/** Every flag clap derives in main.rs, plus the ones run.rs parses by hand. */
+/**
+ * Every flag clap derives in main.rs, plus the ones run.rs parses by hand.
+ * Hidden flags (`hide = true`: old ones kept so old registrations parse)
+ * are left out, so the docs may not name them.
+ */
 const flags = new Set(["--help", "-h", "--version", "-V"]);
 const argRe = /#\[arg\(([^\]]*)\)\]\s*\n\s*(?:pub )?([a-z_]+):/g;
 for (const [, attrs, field] of mainRs.matchAll(argRe)) {
+  if (/\bhide = true\b/.test(attrs)) continue;
   if (/\blong\b/.test(attrs)) flags.add(`--${/long = "([^"]+)"/.exec(attrs)?.[1] ?? kebab(field)}`);
   if (/\bshort\b/.test(attrs)) flags.add(`-${/short = '(.)'/.exec(attrs)?.[1] ?? field[0]}`);
 }

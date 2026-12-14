@@ -38,7 +38,7 @@ Before changing something, read the design doc for the part you touch:
   server made
 - the 1Password server (`cli/src/op_mcp.rs`, sharing the stdio loop in
   `cli/src/mcp_common.rs`): [docs/1password-mcp-plan.md](docs/1password-mcp-plan.md)
-  (decisions D-OP1 to D-OP12). **No tool may return a secret value**
+  (decisions D-OP1 to D-OP13). **No tool may return a secret value**
   (D-OP11): a new tool returns names and `op://` references only, and an
   error that could carry a value goes through `hide`/`scrub`. The token
   stays in that process; every `op` child gets a cleaned environment;

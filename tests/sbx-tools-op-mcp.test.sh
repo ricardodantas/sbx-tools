@@ -20,11 +20,15 @@ setup() {
 # then on (created-vaults); fake-no-create makes it fail as a service
 # account without --can-create-vaults does (or, holding "other", with some
 # other error), echoing the token; fake-create-id sets the ID it returns.
+# The service account can read vault Other (v2) and Environment prod (e2)
+# but not write there: writes to them fail as 1Password refuses them,
+# echoing what they were given and the token.
 d=@DIR@
 printf '%s\n' "$*" >> "$d/calls"
 { echo "--- $1 $2"; env | grep -E '^(OP_|HOME=)' | sort; } >> "$d/envs"
 echo 'Using configuration at non-standard location "/x"' >&2
 fail_echo() { echo "[ERROR] 2026/12/14 15:00:00 rejected: $1 (token $OP_SERVICE_ACCOUNT_TOKEN)" >&2; exit 1; }
+refuse_echo() { echo "[ERROR] 2026/12/14 15:00:00 You do not have permission to perform this action. Permission (101): $1 (token $OP_SERVICE_ACCOUNT_TOKEN)" >&2; exit 1; }
 case "$1 $2" in
   "whoami --format") printf '{"user_type":"%s"}\n' "$(cat "$d/fake-type" 2>/dev/null || echo SERVICE_ACCOUNT)" ;;
   "read --no-newline")
@@ -45,8 +49,8 @@ case "$1 $2" in
     printf '{"id":"%s","name":"%s","content_version":1,"type":"USER_CREATED"}\n' "$id" "$name" ;;
   "item list") echo '[{"id":"i1","title":"Stripe test","category":"API_CREDENTIAL","tags":["staging"]}]' ;;
   "item get")
-    case "$3" in
-      i9|*v=v2*)
+    case "$3 $5" in
+      i9*|*v=v2*|*" v2")
         echo '{"id":"i9","title":"Prod DB","category":"DATABASE","version":1,"vault":{"id":"v2","name":"Other"},"fields":[{"id":"password","label":"password","type":"CONCEALED","value":"other-vault-secret","reference":"op://Other/Prod DB/password"}]}'
         exit 0 ;;
     esac
@@ -64,10 +68,12 @@ J
   "item template") echo '{"title":"","category":"API_CREDENTIAL","fields":[{"id":"notesPlain","type":"STRING","label":"notesPlain","value":""},{"id":"credential","type":"CONCEALED","label":"credential","value":""}]}' ;;
   "item create")
     [ -f "$d/fake-fail" ] && fail_echo "$(cat)"
+    [ "$4" = v2 ] && refuse_echo "$(cat)"
     cat > "$d/stdin-create"
     jq -c '{id:"new1",title,fields:[.fields[]|. + {reference:("op://Agents/"+.label)}]}' "$d/stdin-create" ;;
   "item edit")
     if [ -f "$d/fake-fail" ]; then while [ "$1" != --template ]; do shift; done; fail_echo "$(cat "$2")"; fi
+    if [ "$5" = v2 ]; then while [ "$1" != --template ]; do shift; done; refuse_echo "$(cat "$2")"; fi
     while [ $# -gt 0 ]; do [ "$1" = --template ] && cat "$2" > "$d/edit-template"; shift; done
     echo '{}' ;;
   "environment list"|"environment create"|"environment secret")
@@ -78,6 +84,7 @@ J
       "secret list") echo '[{"name":"API_KEY","value":"env-secret-k1","concealed":true},{"name":"LOG_LEVEL","value":"env-plain-value","concealed":false}]' ;;
       "secret create"|"secret edit")
         [ -f "$d/fake-fail" ] && fail_echo "$(cat)"
+        [ "$7" = e2 ] && refuse_echo "$(cat)"
         cat > "$d/stdin-env-$4"; echo '{}' ;;
     esac ;;
   *) echo "fake op: unexpected $*" >&2; exit 1 ;;
@@ -128,18 +135,21 @@ no_leak() {
 
 # --- phase 1: read-only server
 
+# Every tool, writes included, with no flags: the service account's own
+# permissions decide what works.
 test_default_tools() {
   setup
   opmcp -- "$init" "$list"
   assert_eq "$(reply 2 | jq -r '.tools|map(.name)|join(",")')" \
-    op_list_vaults,op_list_items,op_describe_item,op_list_environments,op_describe_environment,op_create_vault,op_create_item,op_update_item
+    op_list_vaults,op_list_items,op_describe_item,op_list_environments,op_describe_environment,op_create_vault,op_create_item,op_update_item,op_create_environment,op_set_environment_variable
+  assert_not_contains "$T/err" "ignoring"
   assert_eq "$(reply 1 | jq -r .serverInfo.name)" sbx-tools
 }
 
-# D-OP11: no tool returns a secret value, with any flags.
+# D-OP11: no tool returns a secret value.
 test_no_tool_returns_a_value() {
   setup
-  opmcp --allow-write --write-vault Agents --allow-create-environment -- "$init" "$list" \
+  opmcp -- "$init" "$list" \
     "$(call 3 op_read_secret '{"references":["op://Agents/Stripe test/credential"]}')" \
     "$(call 4 op_read_environment '{"environment":"staging"}')" \
     "$(call 5 op_describe_item '{"vault":"Agents","item":"Stripe test"}')" \
@@ -222,13 +232,13 @@ test_vault_outside_allowlist_is_denied_before_op() {
   assert_eq "$(is_error 2)" true
   assert_contains "$T/out" "vault Other is not allowed here (allowed: Agents)"
   assert_not_contains "$T/calls" "item get"
-  assert_eq "$(reply_text 3)" "Agents (v1)"
+  assert_eq "$(reply_text 3)" "Agents (v1) [write]"
   assert_eq "$(audit | jq -r 'select(.tool=="op_describe_item").result')" denied
 }
 
 test_rejects_malformed_references() {
   setup
-  opmcp --allow-write --write-vault Agents -- "$init" \
+  opmcp -- "$init" \
     "$(call 2 op_update_item '{"reference":"Agents/a/b","value":"x"}')" \
     "$(call 3 op_update_item '{"reference":"op://Agents/a/b?ssh-format=openssh","value":"x"}')" \
     "$(call 4 op_update_item '{"reference":"op://Agents/a/b?attribute=otp","value":"x"}')"
@@ -250,42 +260,84 @@ test_list_and_describe_show_no_values() {
 
 # --- phase 2: writes
 
-test_write_flags_need_each_other() {
+# Registrations made before 1.13.0 carry the old write flags in their
+# stored args: they still start, with one line on stderr, and the flags
+# change nothing (not even an unknown --write-vault stops the server).
+test_deprecated_write_flags_are_accepted_and_ignored() {
   setup
-  opmcp --write-vault Agents -- "$init"
-  assert_eq "$(cat "$T/rc")" 2
-  assert_contains "$T/err" "need --allow-write"
+  opmcp --allow-write --write-vault Agents --write-vault Nope --write-environment staging \
+    --allow-create-environment -- "$init" "$list" \
+    "$(call 3 op_create_item '{"vault":"Other","title":"t","category":"password","fields":[{"label":"password","value":"given-value-123"}]}')"
+  assert_eq "$(cat "$T/rc")" 0
+  assert_eq "$(reply 2 | jq -r '.tools|map(.name)|join(",")')" \
+    op_list_vaults,op_list_items,op_describe_item,op_list_environments,op_describe_environment,op_create_vault,op_create_item,op_update_item,op_create_environment,op_set_environment_variable
+  assert_eq "$(grep -c . "$T/err")" 1
+  assert_contains "$T/err" "ignoring --allow-write, --write-vault, --write-environment and --allow-create-environment"
+  assert_contains "$T/err" "writes follow the service account's permissions"
+  # The write went to 1Password, which refused it, as with no flags.
+  assert_contains "$T/calls" "item create --vault v2"
+  assert_contains "$T/out" "the service account can't write to vault Other"
+  # Only the flags that were given are named.
   opmcp --allow-write -- "$init"
-  assert_eq "$(cat "$T/rc")" 2
-  assert_contains "$T/err" "--allow-write needs --write-vault"
-  opmcp --allow-write --write-vault Other --vault Agents -- "$init"
-  assert_eq "$(cat "$T/rc")" 2
-  assert_contains "$T/err" "--write-vault Other: not one of the allowed vaults"
-  # Allowed, but the service account can only read it.
-  opmcp --allow-write --write-vault Other -- "$init"
-  assert_eq "$(cat "$T/rc")" 2
-  assert_contains "$T/err" "can't write items in Other (it needs write_items there"
-  assert_contains "$T/calls" "vault list --permission write_items --format json"
+  assert_eq "$(cat "$T/rc")" 0
+  assert_contains "$T/err" "ignoring --allow-write: "
+  # Hidden from --help, on the server and on add.
+  { "$SCRIPT" op-mcp --help; "$SCRIPT" op-mcp add --help; } > "$T/help" 2>&1
+  assert_contains "$T/help" "--vault"
+  for f in --allow-write --write-vault --write-environment --allow-create-environment; do
+    assert_not_contains "$T/help" "$f"
+  done
 }
 
-test_writes_refused_without_flags_or_outside_write_vaults() {
+# No flags: writes reach 1Password, which allows them where the service
+# account may write (Agents) and refuses them elsewhere (Other), and that
+# refusal comes back plainly, scrubbed of values and the token.
+test_writes_follow_the_service_accounts_permissions() {
   setup
-  create='{"vault":"Agents","title":"t","category":"api_credential","fields":[{"label":"credential","value":"v"}]}'
-  opmcp -- "$init" "$(call 2 op_create_item "$create")" \
-    "$(call 3 op_update_item '{"reference":"op://Agents/Stripe test/credential","value":"v"}')"
-  assert_eq "$(is_error 2)$(is_error 3)" truetrue
-  assert_contains "$T/out" "writes to vault Agents are off"
-  opmcp --allow-write --write-vault Agents -- "$init" "$list" \
-    "$(call 3 op_create_item "$(echo "$create" | jq -c '.vault="Other"')")"
-  assert_eq "$(reply 2 | jq -r '[.tools[].name|select(test("^op_(create|update)_item$"))]|join(",")')" op_create_item,op_update_item
-  assert_eq "$(is_error 3)" true
-  assert_contains "$T/out" "writes to vault Other are off"
-  assert_not_contains "$T/calls" "item create"
+  create='{"vault":"Agents","title":"t","category":"api_credential","fields":[{"label":"credential","value":"given-value-123"}]}'
+  opmcp -- "$init" "$(call 2 op_list_vaults '{}')" \
+    "$(call 3 op_create_item "$create")" \
+    "$(call 4 op_create_item "$(echo "$create" | jq -c '.vault="Other"')")" \
+    "$(call 5 op_update_item '{"reference":"op://Other/Prod DB/password","value":"us-new-777"}')"
+  assert_eq "$(reply_text 2)" "Agents (v1) [write]
+Other (v2)"
+  assert_contains "$T/calls" "vault list --permission write_items --format json"
+  assert_eq "$(is_error 3)$(is_error 4)$(is_error 5)" falsetruetrue
+  for i in 4 5; do
+    reply_text "$i" > "$T/e$i"
+    assert_contains "$T/e$i" "the service account can't write to vault Other"
+    assert_contains "$T/e$i" "Permission (101)"
+    assert_contains "$T/e$i" "[hidden]"
+  done
+  assert_contains "$T/calls" "item create --vault v2 --format json -"
+  assert_contains "$T/calls" "item edit i9 --vault v2 --template"
+  for v in given-value-123 us-new-777; do assert_not_contains "$T/out" "$v"; done
+  no_leak "$T/out" "$T/err" "$T/cache/sbx-tools/op-mcp/audit.log"
+  # The audit log records every write, refused ones too, without values.
+  assert_eq "$(audit | jq -r 'select(.tool=="op_create_item")|[.vault,.result]|join(":")' | tr '\n' ,)" Agents:ok,Other:error,
+  assert_eq "$(audit | jq -r 'select(.tool=="op_update_item").reference')" "op://Other/Prod DB/password"
+}
+
+# --vault still limits what agents see and use, writes included: a write
+# outside it is refused before 1Password is asked.
+test_vault_flag_still_limits_writes() {
+  setup
+  opmcp --vault Agents -- "$init" \
+    "$(call 2 op_create_item '{"vault":"Other","title":"t","category":"password","fields":[{"label":"password","generate":true}]}')" \
+    "$(call 3 op_update_item '{"reference":"op://Other/Prod DB/password","value":"x"}')" \
+    "$(call 4 op_create_item '{"vault":"Agents","title":"t","category":"password","fields":[{"label":"password","generate":true}]}')" \
+    "$(call 5 op_list_vaults '{}')"
+  assert_eq "$(is_error 2)$(is_error 3)$(is_error 4)" truetruefalse
+  assert_eq "$(reply_text 2)" "vault Other is not allowed here (allowed: Agents)"
+  assert_not_contains "$T/calls" "--vault v2"
+  assert_contains "$T/calls" "item create --vault v1"
+  assert_eq "$(reply_text 5)" "Agents (v1) [write]"
+  assert_eq "$(audit | jq -r 'select(.vault=="Other" or .reference!=null).result' | tr '\n' ,)" denied,denied,
 }
 
 test_create_item_sends_values_on_stdin_only() {
   setup
-  opmcp --allow-write --write-vault Agents -- "$init" "$(call 2 op_create_item '{"vault":"Agents","title":"Stripe live","category":"api_credential","tags":["prod"],"fields":[{"label":"credential","value":"given-value-123"},{"label":"region","value":"eu","concealed":false},{"label":"webhook","generate":true}]}')"
+  opmcp -- "$init" "$(call 2 op_create_item '{"vault":"Agents","title":"Stripe live","category":"api_credential","tags":["prod"],"fields":[{"label":"credential","value":"given-value-123"},{"label":"region","value":"eu","concealed":false},{"label":"webhook","generate":true}]}')"
   assert_eq "$(is_error 2)" false
   assert_contains "$T/calls" "item template get API Credential --format json"
   assert_contains "$T/calls" "item create --vault v1 --format json -"
@@ -307,7 +359,7 @@ op://Agents/webhook"
 
 test_update_item_goes_through_a_named_pipe() {
   setup
-  opmcp --allow-write --write-vault Agents -- "$init" \
+  opmcp -- "$init" \
     "$(call 2 op_update_item '{"reference":"op://Agents/Stripe test/extra/region","value":"us-new"}')" \
     "$(call 3 op_update_item '{"reference":"op://Agents/Stripe test/credential","generate":true}')" \
     "$(call 4 op_update_item '{"reference":"op://Agents/Stripe test/missing","value":"x"}')"
@@ -342,7 +394,7 @@ test_errors_never_carry_values() {
   setup
   TOKEN="ops_$(seq 1000 1200 | tr -d '\n')"
   touch "$T/fake-fail"
-  opmcp --allow-write --write-vault Agents --write-environment staging -- "$init" \
+  opmcp -- "$init" \
     "$(call 2 op_create_item '{"vault":"Agents","title":"t","category":"api_credential","fields":[{"label":"credential","value":"given-value-123"},{"label":"w","generate":true}]}')" \
     "$(call 3 op_update_item '{"reference":"op://Agents/Stripe test/extra/region","value":"us-new-777"}')" \
     "$(call 4 op_set_environment_variable '{"environment":"staging","name":"API_KEY","value":"new-key-456"}')"
@@ -366,7 +418,7 @@ test_errors_never_carry_values() {
 # vault is refused before anything is shown or written.
 test_items_outside_the_allowed_vault_are_refused() {
   setup
-  opmcp --vault Agents --allow-write --write-vault Agents -- "$init" \
+  opmcp --vault Agents -- "$init" \
     "$(call 2 op_describe_item '{"vault":"Agents","item":"i9"}')" \
     "$(call 3 op_describe_item '{"vault":"Agents","item":"https://start.1password.com/open/i?a=ACCT&v=v2&i=i9&h=example"}')" \
     "$(call 4 op_update_item '{"reference":"op://Agents/i9/password","value":"x"}')" \
@@ -389,14 +441,14 @@ test_items_outside_the_allowed_vault_are_refused() {
 # again right before writing; a change in between stops the update.
 test_update_item_refuses_an_item_changed_meanwhile() {
   setup
-  opmcp --allow-write --write-vault Agents -- "$init" \
+  opmcp -- "$init" \
     "$(call 2 op_update_item '{"reference":"op://Agents/Stripe test/extra/region","value":"us"}')"
   assert_eq "$(is_error 2)" false
   assert_eq "$(grep -c '^item get' "$T/calls")" 2
   assert_contains "$T/calls" "item get i1 --vault v1 --format json"
   rm -f "$T/calls"
   touch "$T/fake-bump"
-  opmcp --allow-write --write-vault Agents -- "$init" \
+  opmcp -- "$init" \
     "$(call 2 op_update_item '{"reference":"op://Agents/Stripe test/extra/region","value":"us"}')"
   assert_eq "$(is_error 2)" true
   assert_contains "$T/out" "the item changed in 1Password while it was being updated; nothing was written"
@@ -407,7 +459,7 @@ test_update_item_refuses_an_item_changed_meanwhile() {
 # own access, so a stored value may only point into the allowed vaults.
 test_stored_references_stay_in_allowed_vaults() {
   setup
-  opmcp --vault Agents --allow-write --write-vault Agents --write-environment staging -- "$init" \
+  opmcp --vault Agents -- "$init" \
     "$(call 2 op_set_environment_variable '{"environment":"staging","name":"DB","value":"op://Other/Prod DB/password"}')" \
     "$(call 3 op_create_item '{"vault":"Agents","title":"t","category":"secure_note","fields":[{"label":"tpl","value":"pw: {{ op://Private/Bank/password }}"}]}')" \
     "$(call 4 op_update_item '{"reference":"op://Agents/Stripe test/extra/region","value":"op://Other/i9/password"}')" \
@@ -450,7 +502,7 @@ test_op_runs_are_rate_limited() {
 # full list is reused for a while.
 test_environment_allowlist_resolves_at_start() {
   setup
-  opmcp --environment staging --write-environment staging --allow-write -- "$init" \
+  opmcp --environment staging -- "$init" \
     "$(call 2 op_describe_environment '{"environment":"staging"}')" \
     "$(call 3 op_describe_environment '{"environment":"prod"}')" \
     "$(call 4 op_describe_environment '{"environment":"prod"}')" \
@@ -504,24 +556,46 @@ test_environments_need_the_cli_beta() {
   assert_contains "$T/out" "--op-bin"
 }
 
-test_environment_writes_need_flags() {
+# 1Password gives a service account write access per Environment (and to
+# the ones it creates), so the Environment write tools are always listed
+# and 1Password's refusal comes back plainly, scrubbed.
+test_environment_writes_follow_the_service_accounts_permissions() {
   setup
-  opmcp -- "$init" "$(call 2 op_create_environment '{"name":"x"}')" \
-    "$(call 3 op_set_environment_variable '{"environment":"staging","name":"A","value":"v"}')"
-  assert_eq "$(is_error 2)$(is_error 3)" truetrue
-  assert_contains "$T/out" "creating Environments is off"
-  assert_contains "$T/out" "writes to Environment staging are off"
-  opmcp --allow-write --write-environment staging -- "$init" "$list" \
-    "$(call 3 op_set_environment_variable '{"environment":"prod","name":"A","value":"v"}')"
-  assert_eq "$(reply 2 | jq -r '[.tools[].name|select(test("environment"))]|join(",")')" \
-    op_list_environments,op_describe_environment,op_set_environment_variable
-  assert_contains "$T/out" "writes to Environment prod are off"
+  opmcp -- "$init" \
+    "$(call 2 op_set_environment_variable '{"environment":"staging","name":"A","value":"v"}')" \
+    "$(call 3 op_set_environment_variable '{"environment":"prod","name":"API_KEY","value":"new-key-456"}')" \
+    "$(call 4 op_create_environment '{"name":"preview"}')" \
+    "$(call 5 op_list_environments '{}')"
+  assert_eq "$(is_error 2)$(is_error 3)$(is_error 4)" falsetruefalse
+  reply_text 3 > "$T/e3"
+  assert_contains "$T/e3" "the service account can't write to Environment prod"
+  assert_contains "$T/e3" "Permission (101)"
+  assert_contains "$T/e3" "[hidden]"
+  assert_not_contains "$T/out" new-key-456
+  no_leak "$T/out" "$T/err" "$T/cache/sbx-tools/op-mcp/audit.log"
+  assert_contains "$T/calls" "environment secret edit API_KEY - --environment e2"
+  # No [write] marks: 1Password doesn't say which Environments a service
+  # account may write.
+  assert_eq "$(reply_text 5)" "staging (e1)
+prod (e2)
+preview (e9)"
+  assert_eq "$(audit | jq -r 'select(.tool=="op_set_environment_variable")|[.environment,.result]|join(":")' | tr '\n' ,)" staging:ok,prod:error,
+}
+
+# --environment still limits what agents see and use, writes included.
+test_environment_flag_still_limits_writes() {
+  setup
+  opmcp --environment staging -- "$init" \
+    "$(call 2 op_set_environment_variable '{"environment":"prod","name":"A","value":"v"}')"
+  assert_eq "$(is_error 2)" true
+  assert_contains "$T/out" "Environment prod is not allowed here (allowed: staging)"
   assert_not_contains "$T/calls" "secret create"
+  assert_not_contains "$T/calls" "secret edit"
 }
 
 test_sets_environment_variables_through_stdin() {
   setup
-  opmcp --allow-write --write-environment staging -- "$init" \
+  opmcp -- "$init" \
     "$(call 2 op_set_environment_variable '{"environment":"staging","name":"API_KEY","value":"new-key-456"}')" \
     "$(call 3 op_set_environment_variable '{"environment":"staging","name":"WEBHOOK_SECRET","generate":true,"concealed":true}')" \
     "$(call 4 op_set_environment_variable '{"environment":"staging","name":"bad-name","value":"x"}')"
@@ -539,9 +613,11 @@ test_sets_environment_variables_through_stdin() {
   done
 }
 
-test_created_environment_becomes_writable() {
+# An Environment this server creates joins its allowed list, so it can be
+# used beside --environment.
+test_created_environment_joins_the_allowed_list() {
   setup
-  opmcp --allow-write --allow-create-environment --environment staging -- "$init" \
+  opmcp --environment staging -- "$init" \
     "$(call 2 op_create_environment '{"name":"preview"}')" \
     "$(call 3 op_set_environment_variable '{"environment":"preview","name":"A","value":"v"}')" \
     "$(call 4 op_list_environments '{}')" \
@@ -550,7 +626,7 @@ test_created_environment_becomes_writable() {
   assert_eq "$(is_error 3)" false
   assert_contains "$T/calls" "environment secret create A - --environment e9"
   assert_eq "$(reply_text 4)" "staging (e1)
-preview (e9) [write]"
+preview (e9)"
   assert_eq "$(is_error 5)" true
   assert_not_contains "$T/calls" "create --help"
 }
@@ -565,9 +641,9 @@ test_create_vault_and_item_tools_are_always_listed() {
     op_create_vault,op_create_item,op_update_item
 }
 
-# No flags: the agent creates a vault and writes items into it. Existing
-# vaults stay read-only.
-test_created_vault_is_writable_without_allow_write() {
+# The agent creates a vault and writes items into it; it joins the
+# allowed vaults beside --vault.
+test_created_vault_joins_the_allowed_vaults() {
   setup
   opmcp --vault Agents -- "$init" \
     "$(call 2 op_create_vault '{"name":"Agent scratch","description":"made by an agent","icon":"vault-door"}')" \
@@ -584,37 +660,17 @@ test_created_vault_is_writable_without_allow_write() {
   assert_eq "$(grep -E '^vault (list --format|create)' "$T/calls" | cut -d' ' -f1-2 | tr '\n' ';')" "vault list;vault list;vault create;"
   assert_eq "$(is_error 3)" false
   assert_contains "$T/calls" "item create --vault v3 --format json -"
-  assert_eq "$(grep -c '^item create' "$T/calls")" 1
-  assert_eq "$(reply_text 4)" "Agents (v1)
+  assert_eq "$(reply_text 4)" "Agents (v1) [write]
 Agent scratch (v3) [write]"
   assert_eq "$(is_error 5)" false
   assert_contains "$T/calls" "item list --vault v3 --format json"
-  # A vault the user didn't make writable stays read-only; Other stays out.
-  assert_eq "$(is_error 6)$(is_error 7)$(is_error 8)" truetruetrue
-  assert_contains "$T/out" "writes to vault Agents are off"
-  assert_not_contains "$T/calls" "item edit"
+  # Agents is writable by the service account; Other stays out.
+  assert_eq "$(is_error 6)$(is_error 7)$(is_error 8)" falsefalsetrue
+  assert_eq "$(grep -c '^item create' "$T/calls")" 2
   assert_contains "$T/out" "vault Other is not allowed here (allowed: Agents, Agent scratch)"
   assert_eq "$(audit | jq -c 'select(.tool=="op_create_vault")|[.name,.description,.icon,.result]')" \
     '["Agent scratch","made by an agent","vault-door","ok"]'
   no_leak "$T/out" "$T/cache/sbx-tools/op-mcp/audit.log"
-}
-
-# With --allow-write the --write-vault vaults are writable too, as before,
-# and still nothing else.
-test_created_vault_and_write_vaults_with_allow_write() {
-  setup
-  opmcp --allow-write --write-vault Agents -- "$init" \
-    "$(call 2 op_create_vault '{"name":"Agent scratch"}')" \
-    "$(call 3 op_create_item '{"vault":"Agent scratch","title":"a","category":"password","fields":[{"label":"password","generate":true}]}')" \
-    "$(call 4 op_create_item '{"vault":"Agents","title":"b","category":"password","fields":[{"label":"password","generate":true}]}')" \
-    "$(call 5 op_create_item '{"vault":"Other","title":"c","category":"password","fields":[{"label":"password","generate":true}]}')" \
-    "$(call 6 op_list_vaults '{}')"
-  assert_eq "$(is_error 3)$(is_error 4)$(is_error 5)" falsefalsetrue
-  assert_contains "$T/calls" "vault create --format json -- Agent scratch"
-  assert_contains "$T/out" "writes to vault Other are off"
-  assert_eq "$(reply_text 6)" "Agents (v1) [write]
-Other (v2)
-Agent scratch (v3) [write]"
 }
 
 # An agent can't "create" its way into a vault that exists: a name (or ID)
@@ -631,7 +687,7 @@ test_create_vault_refuses_an_existing_name() {
   assert_eq "$(is_error 2)$(is_error 3)$(is_error 4)$(is_error 5)$(is_error 6)" truetruetruefalsetrue
   assert_eq "$(reply_text 2)" "a vault called other already exists; op_create_vault only makes new vaults, so pick another name"
   assert_eq "$(grep -c '^vault create' "$T/calls")" 1
-  assert_eq "$(reply_text 7)" "Agents (v1)
+  assert_eq "$(reply_text 7)" "Agents (v1) [write]
 Scratch (v3) [write]"
   assert_eq "$(audit | jq -r 'select(.tool=="op_create_vault").result' | tr '\n' ,)" denied,denied,denied,ok,denied,
 }
@@ -669,24 +725,25 @@ test_create_vault_without_the_permission() {
   assert_contains "$T/e2" "(403) Forbidden"
   assert_contains "$T/e2" "[hidden]"
   no_leak "$T/out" "$T/err" "$T/cache/sbx-tools/op-mcp/audit.log"
-  assert_eq "$(reply_text 3)" "Agents (v1)
+  assert_eq "$(reply_text 3)" "Agents (v1) [write]
 Other (v2)"
   assert_eq "$(is_error 4)" true
   assert_not_contains "$T/calls" "item create"
   assert_eq "$(audit | jq -r 'select(.tool=="op_create_vault").result')" error
 }
 
-# Only the ID op returns is allowed, and never one that already existed.
+# Only the ID op returns is added, and never one that already existed, so
+# creating can't bring a vault outside --vault in.
 test_create_vault_never_takes_over_an_existing_id() {
   setup
-  echo v1 > "$T/fake-create-id"
+  echo v2 > "$T/fake-create-id"
   opmcp --vault Agents -- "$init" \
     "$(call 2 op_create_vault '{"name":"Fresh"}')" \
-    "$(call 3 op_create_item '{"vault":"Agents","title":"t","category":"password","fields":[{"label":"password","generate":true}]}')" \
+    "$(call 3 op_create_item '{"vault":"v2","title":"t","category":"password","fields":[{"label":"password","generate":true}]}')" \
     "$(call 4 op_list_vaults '{}')"
   assert_eq "$(is_error 2)$(is_error 3)" truetrue
-  assert_contains "$T/out" "op returned the ID of a vault that already existed; it was not made writable"
-  assert_eq "$(reply_text 4)" "Agents (v1)"
+  assert_contains "$T/out" "op returned the ID of a vault that already existed; it was not added to this server's vaults"
+  assert_eq "$(reply_text 4)" "Agents (v1) [write]"
   assert_not_contains "$T/calls" "item create"
 }
 
@@ -744,10 +801,11 @@ REF='op://Private/sbx agents/credential'
 
 test_add_checks_then_registers() {
   setup; fake_sbx
-  add --token-ref "$REF" --vault Agents --write-vault Agents
+  add --token-ref "$REF" --vault Agents --vault Other
   assert_eq "$(cat "$T/rc")" 0
-  assert_contains "$T/err" "OK: signed in as a service account. Vaults: Agents (read and write)."
-  assert_contains "$T/sbx-calls" "mcp add 1password --command $T/bin/sbx-tools --args op-mcp,--allow-write,--token-ref,$REF,--vault,Agents,--write-vault,Agents"
+  assert_contains "$T/err" "OK: signed in as a service account. Vaults: Agents (read and write), Other (read)."
+  assert_contains "$T/sbx-calls" "mcp add 1password --command $T/bin/sbx-tools --args op-mcp,--token-ref,$REF,--vault,Agents,--vault,Other"
+  assert_not_contains "$T/err" "ignoring"
   assert_contains "$T/out" "sbx run claude --static-mcp 1password"
   # The check signs in as the service account read with your own op.
   assert_contains "$T/calls" "read --no-newline $REF"
@@ -755,13 +813,29 @@ test_add_checks_then_registers() {
   for f in "$T/out" "$T/err" "$T/sbx-calls"; do assert_not_contains "$f" ops_from_ref; done
 }
 
-test_add_write_vault_joins_the_allowed_vaults() {
+# add accepts the old write flags, warns once and registers none of them;
+# a --write-vault (or --write-environment) next to --vault (--environment)
+# stays allowed, as it was before.
+test_add_drops_deprecated_write_flags() {
   setup; fake_sbx
-  add --dry-run --token-ref "$REF" --vault Other --write-vault Agents --name web
+  add --dry-run --token-ref "$REF" --vault Other --write-vault Agents --allow-write \
+    --environment prod --write-environment staging --allow-create-environment --name web
   assert_eq "$(cat "$T/rc")" 0
-  assert_contains "$T/out" "--vault,Other,--vault,Agents,--write-vault,Agents,--name,web'"
+  assert_contains "$T/out" "--args 'op-mcp,--token-ref,$REF,--vault,Other,--vault,Agents,--environment,prod,--environment,staging,--name,web'"
+  for f in --write-vault --allow-write --write-environment --allow-create-environment; do
+    assert_not_contains "$T/out" "$f"
+  done
+  assert_eq "$(grep -c ignoring "$T/err")" 1
+  assert_contains "$T/err" "ignoring --allow-write, --write-vault, --write-environment and --allow-create-environment"
   assert_no_file "$T/sbx-calls"
   assert_no_file "$T/calls"
+  # Without --vault every vault is allowed already: nothing is added.
+  add --dry-run --token-ref "$REF" --write-vault Agents
+  assert_contains "$T/out" "--args 'op-mcp,--token-ref,$REF'"
+  # The check and registration run as usual.
+  add --token-ref "$REF" --write-vault Agents
+  assert_eq "$(cat "$T/rc")" 0
+  assert_eq "$(grep '^mcp add' "$T/sbx-calls")" "mcp add 1password --command $T/bin/sbx-tools --args op-mcp,--token-ref,$REF"
 }
 
 test_add_quotes_commas_for_sbx() {
@@ -820,7 +894,7 @@ test_add_uses_the_environment_token() {
   setup; fake_sbx
   ADD_TOKEN="$TOKEN" add --vault Agents
   assert_eq "$(cat "$T/rc")" 0
-  assert_contains "$T/err" "OK: signed in as a service account. Vaults: Agents (read)."
+  assert_contains "$T/err" "OK: signed in as a service account. Vaults: Agents (read and write)."
   assert_contains "$T/envs" "OP_SERVICE_ACCOUNT_TOKEN=$TOKEN"   # the check used it
   assert_eq "$(grep '^mcp add' "$T/sbx-calls")" "mcp add 1password --command $T/bin/sbx-tools --args op-mcp,--vault,Agents"
   assert_not_contains "$T/sbx-calls" "--token"
@@ -849,11 +923,13 @@ test_add_with_a_token_flag_has_no_daemon_note() {
   assert_not_contains "$T/out" "$TOKEN"
 }
 
-test_add_summary_mentions_vault_creation() {
+test_add_summary_says_writes_follow_the_service_account() {
   setup; fake_sbx
-  add --token-ref "$REF" --vault Agents
+  add --token-ref "$REF" --vault Other
   assert_eq "$(cat "$T/rc")" 0
-  assert_contains "$T/err" "Agents may create vaults, if the service account can, and write items in them."
+  assert_contains "$T/err" "Vaults: Other (read)."
+  assert_contains "$T/err" "Agents can write wherever the service account can"
+  assert_contains "$T/err" "Nothing can be deleted."
 }
 
 run_tests

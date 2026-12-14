@@ -176,21 +176,22 @@ a secret value**: not the lists, not the descriptions, not the write tools
 
 | Tool | What it does | Available |
 | --- | --- | --- |
-| `op_list_vaults` | List the vaults it may use, with IDs, and which it may write to | always |
+| `op_list_vaults` | List the vaults it may use, with IDs; `[write]` marks those the service account can write items in | always |
 | `op_list_items` | List items in a vault: title, ID, category, tags. No values | always |
 | `op_describe_item` | Show an item's fields: label, type, section and `op://` reference. No values | always |
 | `op_list_environments` | List the 1Password Environments it may use | always (needs the CLI beta) |
 | `op_describe_environment` | List an Environment's variable names. No values | always (needs the CLI beta) |
 | `op_create_vault` | Create a new vault; returns its name and ID | always (works if the service account has `--can-create-vaults`) |
-| `op_create_item` | Create an item; any field can be a random value the agent never sees | always: in a vault it created, or a `--write-vault` |
-| `op_update_item` | Change one field of an item, or set it to a new random value | always: in a vault it created, or a `--write-vault` |
-| `op_create_environment` | Create an Environment | with `--allow-create-environment` |
-| `op_set_environment_variable` | Add or change a variable, or set it to a random value | with `--write-environment`, or in an Environment it created |
+| `op_create_item` | Create an item; any field can be a random value the agent never sees | always (works where the service account can write items) |
+| `op_update_item` | Change one field of an item, or set it to a new random value | always (works where the service account can write items) |
+| `op_create_environment` | Create an Environment | always (needs the CLI beta; works if 1Password lets the service account) |
+| `op_set_environment_variable` | Add or change a variable, or set it to a random value | always (needs the CLI beta; works where the service account can write) |
 
-The Environment write tools are only listed when they're turned on. The
-item tools are always listed, and write only into a vault the agent created
-with `op_create_vault` or a `--write-vault`; every other vault stays
-read-only. Nothing can be deleted.
+Every tool is always listed. What agents can write is what the service
+account can write, within `--vault` and `--environment`: 1Password decides
+each write, and a refusal comes back as "the service account can't write to
+vault X". Nothing can be deleted. For a read-only server, give the service
+account read-only access in 1Password.
 To use a secret, the agent writes its `op://` reference into config, and you
 resolve it outside the sandbox with `op run` or `op inject`.
 
@@ -283,9 +284,12 @@ A value to store (a field or a variable) that holds an `op://` reference
 must name an allowed vault: whoever resolves it later does so with their
 own access.
 
-When a write isn't allowed, the error says so. The fix is a flag on the
-server's registration, not a different call: see
-[`op-mcp add`](/docs/reference/cli/#sbx-tools-op-mcp-add).
+When 1Password refuses a write, the error says "the service account can't
+write to vault X" (or Environment X), with 1Password's reason. The fix is
+a service account with write access there, not a different call or a flag:
+see [What agents can write](/docs/guides/1password/#what-agents-can-write).
+A vault or Environment outside `--vault` or `--environment` is refused
+before 1Password is asked.
 
 Each server (one per sandbox) runs `op` at most 30 times a minute; past
 that, a call answers "rate limited: ... retry in Ns".

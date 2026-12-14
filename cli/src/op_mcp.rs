@@ -2,7 +2,8 @@
 //! to 1Password as a **service account** only, registered with sbx's MCP
 //! gateway (`sbx mcp add 1password --command sbx-tools --args op-mcp,...`).
 //! Agents in sandboxes find secrets (names and `op://` references) and store
-//! new ones through it, and **never get a secret value back**: no tool
+//! new ones through it, wherever the service account may write (D-OP13),
+//! and **never get a secret value back**: no tool
 //! returns one, and `op` errors are scrubbed of every value the call
 //! handled. Agents put `op://` references in config, and the user or CI
 //! resolves them outside the sandbox (`op run`, `op inject`). The service
@@ -51,12 +52,29 @@ pub struct Options {
     pub token_file: Option<PathBuf>,
     pub vaults: Vec<String>,
     pub environments: Vec<String>,
-    pub allow_write: bool,
-    pub write_vaults: Vec<String>,
-    pub write_environments: Vec<String>,
-    pub allow_create_environment: bool,
     pub op_bin: Option<PathBuf>,
     pub name: Option<String>,
+}
+
+/// The write flags before 1.13.0 (D-OP13). Registrations made then still
+/// pass them, so they are accepted and ignored, with one line on stderr.
+pub const IGNORED_WRITE_FLAGS: [&str; 4] = [
+    "--allow-write",
+    "--write-vault",
+    "--write-environment",
+    "--allow-create-environment",
+];
+
+/// The one stderr line for the old write flags that were given, if any.
+pub fn ignored_flags_note(given: &[&str]) -> Option<String> {
+    let list = match given {
+        [] => return None,
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    Some(format!(
+        "ignoring {list}: writes follow the service account's permissions in 1Password since 1.13.0; for a read-only server, give the service account read-only access"
+    ))
 }
 
 /// A vault or Environment: what `op ... list --format json` gives.
@@ -288,18 +306,19 @@ struct Server {
     op: Op,
     label: String,
     vaults: Vec<Named>,
-    write_vaults: HashSet<String>,
+    /// IDs of the vaults the service account may write items in, from
+    /// `op vault list --permission write_items` at start; `None` if that
+    /// failed. Only for showing: 1Password decides each write (D-OP13).
+    writable_vaults: Option<HashSet<String>>,
     /// `--environment`, resolved at start; empty means every one the
     /// service account sees.
     environments: Vec<Named>,
-    /// `--write-environment`, resolved at start.
-    write_environments: Vec<Named>,
-    allow_write: bool,
-    allow_create_environment: bool,
+    /// Environments this server process created, allowed beside
+    /// `--environment`.
     created_environments: Mutex<Vec<Named>>,
     /// Vaults this server process created with `op_create_vault`, by the ID
-    /// `op` returned: readable and writable here, whatever the flags (the
-    /// service account's own grant on a vault it made is the limit).
+    /// `op` returned: allowed beside `--vault`, and writable (the service
+    /// account gets access to a vault it makes).
     created_vaults: Mutex<Vec<Named>>,
     /// The last `op environment list`, and when it ran.
     env_cache: Mutex<Option<(Instant, Vec<Named>)>>,
@@ -319,23 +338,6 @@ pub fn serve(opts: Options) -> Result<()> {
 /// Returns the server and its private config folder, which the caller
 /// removes when done.
 fn open(opts: Options) -> Result<(Arc<Server>, PathBuf)> {
-    if !opts.allow_write {
-        if !opts.write_vaults.is_empty()
-            || !opts.write_environments.is_empty()
-            || opts.allow_create_environment
-        {
-            bail!(
-                "--write-vault, --write-environment and --allow-create-environment need --allow-write"
-            );
-        }
-    } else if opts.write_vaults.is_empty()
-        && opts.write_environments.is_empty()
-        && !opts.allow_create_environment
-    {
-        bail!(
-            "--allow-write needs --write-vault, --write-environment or --allow-create-environment to say where"
-        );
-    }
     let bin = opts.op_bin.clone().unwrap_or_else(|| PathBuf::from("op"));
     let token = load_token(&opts, &bin)?;
     let dir = mcp_common::cache_dir()?.join("op-mcp");
@@ -429,14 +431,6 @@ pub fn add(mut a: AddOptions) -> Result<()> {
             *p = std::path::absolute(&*p)?;
         }
     }
-    // A write vault must also be an allowed one.
-    if !o.vaults.is_empty() {
-        for w in o.write_vaults.clone() {
-            if !o.vaults.contains(&w) {
-                o.vaults.push(w);
-            }
-        }
-    }
     let args = server_args(o, &name);
     let sbx = crate::run::sbx_bin();
     let command = self_path()?;
@@ -501,10 +495,6 @@ fn clone_options(o: &Options) -> Options {
         token_file: o.token_file.clone(),
         vaults: o.vaults.clone(),
         environments: o.environments.clone(),
-        allow_write: o.allow_write,
-        write_vaults: o.write_vaults.clone(),
-        write_environments: o.write_environments.clone(),
-        allow_create_environment: o.allow_create_environment,
         op_bin: o.op_bin.clone(),
         name: o.name.clone(),
     }
@@ -529,23 +519,11 @@ fn server_args(o: &Options, name: &str) -> Vec<String> {
     for x in &o.environments {
         push("--environment", x.clone());
     }
-    for x in &o.write_vaults {
-        push("--write-vault", x.clone());
-    }
-    for x in &o.write_environments {
-        push("--write-environment", x.clone());
-    }
     if let Some(b) = &o.op_bin {
         push("--op-bin", b.to_string_lossy().into_owned());
     }
     if name != "1password" {
         push("--name", name.to_string());
-    }
-    if o.allow_create_environment {
-        v.insert(1, "--allow-create-environment".into());
-    }
-    if o.allow_write {
-        v.insert(1, "--allow-write".into());
     }
     v
 }
@@ -655,13 +633,10 @@ fn start(opts: Options, op: Op, audit: PathBuf) -> Result<Arc<Server>> {
         }
         v
     };
-    let mut write_vaults = HashSet::new();
-    // The service account's own grants: a write vault it can't write to
-    // would only fail later, in the middle of an agent's task.
-    let writable = if opts.write_vaults.is_empty() {
-        Vec::new()
-    } else {
-        named_list(&op.json(
+    // What the service account may write, for op_list_vaults and the
+    // summary only: 1Password checks each write itself.
+    let writable_vaults = op
+        .json(
             &[
                 "vault",
                 "list",
@@ -671,42 +646,21 @@ fn start(opts: Options, op: Op, audit: PathBuf) -> Result<Arc<Server>> {
                 "json",
             ],
             None,
-        )?)
-    };
-    for want in &opts.write_vaults {
-        match vaults.iter().find(|n| n.matches(want)) {
-            Some(n) if writable.iter().any(|w| w.id == n.id) => {
-                write_vaults.insert(n.id.clone());
-            }
-            Some(n) => bail!(
-                "--write-vault {want}: the service account can't write items in {} (it needs write_items there; 1Password can't change a service account, so create one with --vault {}:read_items,write_items)",
-                n.name,
-                n.name
-            ),
-            None => bail!("--write-vault {want}: not one of the allowed vaults"),
-        }
-    }
+        )
+        .ok()
+        .map(|v| named_list(&v).into_iter().map(|n| n.id).collect());
     // Environments by ID from here on, as vaults are, so a name can't
     // later match another Environment.
     let mut env_cache = None;
-    let (mut environments, mut write_environments) = (Vec::new(), Vec::new());
-    if !opts.environments.is_empty() || !opts.write_environments.is_empty() {
+    let mut environments = Vec::new();
+    if !opts.environments.is_empty() {
         let all = environment_list(&op)?;
-        for (flag, wants, out) in [
-            ("--environment", &opts.environments, &mut environments),
-            (
-                "--write-environment",
-                &opts.write_environments,
-                &mut write_environments,
-            ),
-        ] {
-            for want in wants {
-                match all.iter().find(|n| n.matches(want)) {
-                    Some(n) => out.push(n.clone()),
-                    None => bail!(
-                        "{flag} {want}: the service account can't see an Environment by that name or ID"
-                    ),
-                }
+        for want in &opts.environments {
+            match all.iter().find(|n| n.matches(want)) {
+                Some(n) => environments.push(n.clone()),
+                None => bail!(
+                    "--environment {want}: the service account can't see an Environment by that name or ID"
+                ),
             }
         }
         env_cache = Some((Instant::now(), all));
@@ -715,11 +669,8 @@ fn start(opts: Options, op: Op, audit: PathBuf) -> Result<Arc<Server>> {
         op,
         label: opts.name.unwrap_or_else(|| "1password".into()),
         vaults,
-        write_vaults,
+        writable_vaults,
         environments,
-        write_environments,
-        allow_write: opts.allow_write,
-        allow_create_environment: opts.allow_create_environment,
         created_environments: Mutex::new(Vec::new()),
         created_vaults: Mutex::new(Vec::new()),
         env_cache: Mutex::new(env_cache),
@@ -787,7 +738,7 @@ fn named_list(v: &Value) -> Vec<Named> {
         .unwrap_or_default()
 }
 
-const INSTRUCTIONS: &str = "1Password, through a service account limited to the vaults and Environments the user allowed. No tool returns a secret value, and none can: you work with names and op:// references. Find secrets with op_list_vaults, op_list_items and op_describe_item, and Environments with op_list_environments and op_describe_environment. To use a secret, put its op:// reference in config (for example an .env file of NAME=\"op://...\" lines) for the user or CI to resolve outside this sandbox with op run or op inject. Only reference the vaults op_list_vaults shows. Never ask for, guess or try to recover a value. op_create_vault makes a new vault, if the service account may create vaults; you may then add items to it. Other vaults are writable only when op_list_vaults marks them [write]. generate: true stores a random value without returning it. Nothing can be deleted.";
+const INSTRUCTIONS: &str = "1Password, through a service account, in the vaults and Environments the user allowed. No tool returns a secret value, and none can: you work with names and op:// references. Find secrets with op_list_vaults, op_list_items and op_describe_item, and Environments with op_list_environments and op_describe_environment. To use a secret, put its op:// reference in config (for example an .env file of NAME=\"op://...\" lines) for the user or CI to resolve outside this sandbox with op run or op inject. Only reference the vaults op_list_vaults shows. Never ask for, guess or try to recover a value. You can create and update items in any vault the service account can write to (op_list_vaults marks them [write]), create vaults if it may (op_create_vault), and create Environments and set their variables where 1Password lets it; elsewhere 1Password refuses the write. generate: true stores a random value without returning it. Nothing can be deleted.";
 
 fn gen_or_value() -> Value {
     json!({
@@ -805,7 +756,7 @@ impl Handler for Server {
         let mut tools = vec![
             json!({
                 "name": "op_list_vaults",
-                "description": "List the 1Password vaults this server may use, with their IDs, and which ones you may write to.",
+                "description": "List the 1Password vaults this server may use, with their IDs. [write] marks the ones the service account can create and update items in.",
                 "inputSchema": {"type": "object", "properties": {}}
             }),
             json!({
@@ -835,7 +786,7 @@ impl Handler for Server {
             }),
             json!({
                 "name": "op_list_environments",
-                "description": "List the 1Password Environments this server may use, with their IDs, and which ones you may write to.",
+                "description": "List the 1Password Environments this server may use, with their IDs.",
                 "inputSchema": {"type": "object", "properties": {}}
             }),
             json!({
@@ -861,15 +812,15 @@ impl Handler for Server {
                 "required": ["name"]
             }
         }));
-        // Always listed: a vault this server creates is writable without
-        // flags. Each call checks the vault (`writable_vault`).
+        // The write tools are always listed: 1Password's permissions on the
+        // service account decide each write (D-OP13).
         {
             let mut field = gen_or_value();
             field["label"] = json!({"type": "string", "description": "Field label, e.g. credential, password, username, hostname"});
             field["concealed"] = json!({"type": "boolean", "description": "Hide the value in 1Password (default true)"});
             tools.push(json!({
                 "name": "op_create_item",
-                "description": "Create an item in a vault you may write to (one you made with op_create_vault, or one op_list_vaults marks [write]). Each field takes a value, or generate: true for a random value you never see. Returns the item's op:// references, not its values.",
+                "description": "Create an item in a vault the service account can write to (op_list_vaults marks them [write]; vaults you made with op_create_vault included). 1Password refuses it elsewhere. Each field takes a value, or generate: true for a random value you never see. Returns the item's op:// references, not its values.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -889,24 +840,18 @@ impl Handler for Server {
             props["reference"] = json!({"type": "string", "description": "op://vault/item/field or op://vault/item/section/field of an existing field"});
             tools.push(json!({
                 "name": "op_update_item",
-                "description": "Change one existing field of an item in a vault you may write to (one you made with op_create_vault, or one op_list_vaults marks [write]), to a value or a generated random value (generate: true, not returned).",
+                "description": "Change one existing field of an item in a vault the service account can write to (op_list_vaults marks them [write]), to a value or a generated random value (generate: true, not returned). 1Password refuses it elsewhere. Nothing can be deleted.",
                 "inputSchema": {"type": "object", "properties": props, "required": ["reference"]}
             }));
-        }
-        if self.allow_write && self.allow_create_environment {
             tools.push(json!({
                 "name": "op_create_environment",
-                "description": "Create a 1Password Environment. You may then set its variables with op_set_environment_variable.",
+                "description": "Create a 1Password Environment, if 1Password lets the service account. You may then set its variables with op_set_environment_variable.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {"name": {"type": "string"}},
                     "required": ["name"]
                 }
             }));
-        }
-        if self.allow_write
-            && (self.allow_create_environment || !self.write_environments.is_empty())
-        {
             let mut props = gen_or_value();
             props["environment"] =
                 json!({"type": "string", "description": "Environment name or ID"});
@@ -915,7 +860,7 @@ impl Handler for Server {
             props["concealed"] = json!({"type": "boolean", "description": "Hide the value in 1Password (default true)"});
             tools.push(json!({
                 "name": "op_set_environment_variable",
-                "description": "Create or change a variable in a 1Password Environment you may write to. Takes a value, or generate: true for a random value you never see.",
+                "description": "Create or change a variable in a 1Password Environment the service account can write to (those it was given write access to and those it created). 1Password refuses it elsewhere. Takes a value, or generate: true for a random value you never see.",
                 "inputSchema": {"type": "object", "properties": props, "required": ["environment", "name"]}
             }));
         }
@@ -971,12 +916,10 @@ impl Server {
         let vaults: Vec<String> = self
             .vaults
             .iter()
-            .map(|v| {
-                if self.write_vaults.contains(&v.id) {
-                    format!("{} (read and write)", v.name)
-                } else {
-                    format!("{} (read)", v.name)
-                }
+            .map(|v| match &self.writable_vaults {
+                Some(w) if w.contains(&v.id) => format!("{} (read and write)", v.name),
+                Some(_) => format!("{} (read)", v.name),
+                None => v.name.clone(),
             })
             .collect();
         let mut out = format!(
@@ -990,16 +933,7 @@ impl Server {
         if !self.environments.is_empty() {
             out += &format!(" Environments: {}.", names(&self.environments));
         }
-        if !self.write_environments.is_empty() {
-            out += &format!(
-                " Writable Environments: {}.",
-                names(&self.write_environments)
-            );
-        }
-        if self.allow_create_environment {
-            out += " Agents may create Environments.";
-        }
-        out += " Agents may create vaults, if the service account can, and write items in them.";
+        out += " Agents can write wherever the service account can: items in vaults it may write to, new vaults if it may create them, Environments and their variables where 1Password lets it. Nothing can be deleted.";
         out
     }
 
@@ -1070,26 +1004,18 @@ impl Server {
             })
     }
 
-    /// A vault this server created, or a `--write-vault` with
-    /// `--allow-write` (D-OP4).
+    /// Whether `op_list_vaults` marks the vault `[write]`: one the service
+    /// account may write items in, or one this server created.
     fn vault_writable(&self, id: &str) -> bool {
-        self.created_vaults
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|c| c.id == id)
-            || (self.allow_write && self.write_vaults.contains(id))
-    }
-
-    fn writable_vault(&self, want: &str) -> Result<Named> {
-        let v = self.vault(want)?;
-        if !self.vault_writable(&v.id) {
-            return Err(denied(format!(
-                "writes to vault {} are off: you may write only in vaults you made with op_create_vault and those the user allowed (the server needs --allow-write --write-vault {})",
-                v.name, v.name
-            )));
-        }
-        Ok(v)
+        self.writable_vaults
+            .as_ref()
+            .is_some_and(|w| w.contains(id))
+            || self
+                .created_vaults
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.id == id)
     }
 
     fn list_vaults(&self) -> String {
@@ -1191,7 +1117,7 @@ impl Server {
     }
 
     fn create_item(&self, args: &Value) -> Result<String> {
-        let vault = self.writable_vault(str_arg(args, "vault")?)?;
+        let vault = self.vault(str_arg(args, "vault")?)?;
         let title = name_arg(args, "title")?;
         let category = str_arg(args, "category")?;
         let template_name = CATEGORIES
@@ -1241,7 +1167,7 @@ impl Server {
                 ],
                 Some(&body),
             )
-            .map_err(|e| hide(e, &values))?;
+            .map_err(|e| write_error(e, &values, &format!("write to vault {}", vault.name)))?;
         let mut out = vec![format!(
             "Created {title} ({}) in {}. References:",
             created["id"].as_str().unwrap_or_default(),
@@ -1266,7 +1192,7 @@ impl Server {
         if r.query.is_some() {
             return Err(denied("a reference to update can't have a ?query"));
         }
-        let vault = self.writable_vault(&r.vault)?;
+        let vault = self.vault(&r.vault)?;
         if r.item.starts_with('-') {
             return Err(denied(format!("{reference}: an item can't start with -")));
         }
@@ -1338,7 +1264,7 @@ impl Server {
             }
         }
         self.edit_from_pipe(&id, &vault.id, &body)
-            .map_err(|e| hide(e, &values))?;
+            .map_err(|e| write_error(e, &values, &format!("write to vault {}", vault.name)))?;
         Ok(format!("Updated {reference}."))
     }
 
@@ -1443,17 +1369,6 @@ impl Server {
             })
     }
 
-    fn env_writable(&self, e: &Named) -> bool {
-        self.allow_write
-            && (self
-                .created_environments
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|c| c.id == e.id)
-                || self.write_environments.iter().any(|w| w.id == e.id))
-    }
-
     fn list_environments(&self) -> Result<String> {
         let envs = self.environments()?;
         if envs.is_empty() {
@@ -1461,10 +1376,7 @@ impl Server {
         }
         Ok(envs
             .iter()
-            .map(|e| {
-                let w = if self.env_writable(e) { " [write]" } else { "" };
-                format!("{} ({}){w}", e.name, e.id)
-            })
+            .map(|e| format!("{} ({})", e.name, e.id))
             .collect::<Vec<_>>()
             .join("\n"))
     }
@@ -1491,11 +1403,6 @@ impl Server {
     }
 
     fn create_environment(&self, args: &Value) -> Result<String> {
-        if !(self.allow_write && self.allow_create_environment) {
-            return Err(denied(
-                "creating Environments is off (the server needs --allow-write --allow-create-environment)",
-            ));
-        }
         let name = name_arg(args, "name")?;
         let created = match self
             .op
@@ -1503,7 +1410,7 @@ impl Server {
         {
             Ok(v) => v,
             Err(e) if format!("{e:#}").contains("unknown command") => bail!(NEEDS_BETA),
-            Err(e) => return Err(e),
+            Err(e) => return Err(write_error(e, &[], "create Environments")),
         };
         *self.env_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let env = Named {
@@ -1521,7 +1428,7 @@ impl Server {
     /// `op vault create`, on by default: the service account's own
     /// `--can-create-vaults` permission decides (D-OP12). Only a name no
     /// vault has yet, so creating can't reach an existing vault; the vault
-    /// is allowed and writable here by the ID `op` returns.
+    /// joins the allowed ones here by the ID `op` returns.
     fn create_vault(&self, args: &Value) -> Result<String> {
         let (name, argv) = vault_create_args(args)?;
         // A fresh list, not the one from start: another server may have
@@ -1546,7 +1453,9 @@ impl Server {
             bail!("op did not return the new vault's ID");
         }
         if seen.iter().any(|v| v.id == vault.id) {
-            bail!("op returned the ID of a vault that already existed; it was not made writable");
+            bail!(
+                "op returned the ID of a vault that already existed; it was not added to this server's vaults"
+            );
         }
         let msg = format!("Created vault {} ({}).", vault.name, vault.id);
         self.created_vaults.lock().unwrap().push(vault);
@@ -1555,12 +1464,6 @@ impl Server {
 
     fn set_environment_variable(&self, args: &Value) -> Result<String> {
         let env = self.environment(str_arg(args, "environment")?)?;
-        if !self.env_writable(&env) {
-            return Err(denied(format!(
-                "writes to Environment {} are off (the server needs --allow-write --write-environment {})",
-                env.name, env.name
-            )));
-        }
         let name = str_arg(args, "name")?;
         if !valid_var_name(name) {
             return Err(denied(format!(
@@ -1599,7 +1502,13 @@ impl Server {
                 ],
                 Some(&body),
             )
-            .map_err(|e| hide(e, std::slice::from_ref(&value)))?;
+            .map_err(|e| {
+                write_error(
+                    e,
+                    std::slice::from_ref(&value),
+                    &format!("write to Environment {}", env.name),
+                )
+            })?;
         let how = if generated {
             " to a generated value"
         } else {
@@ -1720,13 +1629,10 @@ fn vault_create_args(args: &Value) -> Result<(String, Vec<String>)> {
     Ok((name, argv))
 }
 
-/// `op vault create`'s error, token scrubbed; a refusal by 1Password
-/// becomes the `--can-create-vaults` hint, anything else stays as `op`
-/// said it.
-fn vault_create_error(e: anyhow::Error, token: &str) -> anyhow::Error {
-    let text = redact(&format!("{e:#}"), &[token]);
+/// Whether `op`'s error text is 1Password refusing for lack of permission.
+fn refused(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    let refused = [
+    [
         "forbidden",
         "(403)",
         "permission",
@@ -1735,8 +1641,28 @@ fn vault_create_error(e: anyhow::Error, token: &str) -> anyhow::Error {
         "unauthorized",
     ]
     .iter()
-    .any(|p| lower.contains(p));
-    if refused {
+    .any(|p| lower.contains(p))
+}
+
+/// A write's `op` error with `secrets` scrubbed from its whole text. A
+/// refusal by 1Password says plainly that the service account can't do
+/// `what` (D-OP13), with `op`'s scrubbed text after it. The token is
+/// scrubbed later, in `call_tool`, from every error.
+fn write_error(e: anyhow::Error, secrets: &[String], what: &str) -> anyhow::Error {
+    let e = hide(e, secrets);
+    if refused(&format!("{e:#}")) {
+        anyhow!("the service account can't {what}: 1Password refused it ({e:#})")
+    } else {
+        e
+    }
+}
+
+/// `op vault create`'s error, token scrubbed; a refusal by 1Password
+/// becomes the `--can-create-vaults` hint, anything else stays as `op`
+/// said it.
+fn vault_create_error(e: anyhow::Error, token: &str) -> anyhow::Error {
+    let text = redact(&format!("{e:#}"), &[token]);
+    if refused(&text) {
         anyhow!("{CANT_CREATE_VAULTS} ({text})")
     } else {
         anyhow!(text)
@@ -2186,6 +2112,55 @@ mod tests {
         let e =
             vault_create_error(anyhow!("op: vault name is reserved {token}"), token).to_string();
         assert_eq!(e, "op: vault name is reserved [hidden]");
+    }
+
+    // D-OP13: a refusal by 1Password says plainly what the service account
+    // can't do, with the values the call handled scrubbed; other errors
+    // stay as op said them, scrubbed too.
+    #[test]
+    fn write_refusals_say_the_service_account_cant_write() {
+        let values = ["given-value-123".to_string()];
+        for refusal in [
+            "op: You do not have permission to perform this action. Permission (101): given-value-123",
+            "op: (403) Forbidden: given-value-123",
+        ] {
+            let e = write_error(anyhow!("{refusal}"), &values, "write to vault Other").to_string();
+            assert!(
+                e.starts_with(
+                    "the service account can't write to vault Other: 1Password refused it ("
+                ),
+                "{e}"
+            );
+            assert!(
+                !e.contains("given-value-123") && e.contains("[hidden]"),
+                "{e}"
+            );
+        }
+        let e = write_error(
+            anyhow!("op: invalid JSON given-value-123"),
+            &values,
+            "write to vault Agents",
+        )
+        .to_string();
+        assert_eq!(e, "op: invalid JSON [hidden]");
+    }
+
+    #[test]
+    fn ignored_flags_note_names_only_the_flags_given() {
+        assert_eq!(ignored_flags_note(&[]), None);
+        let one = ignored_flags_note(&["--allow-write"]).unwrap();
+        assert!(
+            one.starts_with("ignoring --allow-write: writes follow"),
+            "{one}"
+        );
+        let all = ignored_flags_note(&IGNORED_WRITE_FLAGS).unwrap();
+        assert!(
+            all.starts_with(
+                "ignoring --allow-write, --write-vault, --write-environment and --allow-create-environment: "
+            ),
+            "{all}"
+        );
+        assert!(!all.contains('\n'));
     }
 
     #[test]
