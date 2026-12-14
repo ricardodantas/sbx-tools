@@ -6,8 +6,9 @@
 //!
 //! The tools are narrow on purpose: the caller picks the agent, the task, and
 //! optionally a workspace under a root allowed when the server was
-//! registered. It never names a host command, a sandbox it did not start, or
-//! a path outside those roots, and host sign-ins are never handed over.
+//! registered. It never names a host command, a sandbox it did not start
+//! (other than one the user allowed with `--allow-sandbox`), or a path
+//! outside those roots, and host sign-ins are never handed over.
 
 use crate::mcp_common::{self, Handler, text};
 use crate::run::{self, RunArgs, sandbox_exists, sanitize_name, sbx_bin};
@@ -37,6 +38,8 @@ const MAX_SANDBOXES: usize = 12;
 pub struct Options {
     /// Host folders a delegated sandbox may use as its workspace.
     pub allow_roots: Vec<PathBuf>,
+    /// Sandboxes the user made that `delegate` may run a task in.
+    pub allow_sandboxes: Vec<String>,
     /// Show each delegated run in a Rex pane on the host.
     pub rex: bool,
 }
@@ -47,6 +50,10 @@ struct Server {
     /// The roots as registered and as resolved, for the lexical check a
     /// requested workspace passes before anything on the host is looked at.
     spellings: Vec<PathBuf>,
+    /// The user's own sandboxes allowed with `--allow-sandbox`. They never
+    /// enter the state file: this server didn't make them and never removes
+    /// them.
+    sandboxes: Vec<String>,
     rex: bool,
     state_file: PathBuf,
     state: Mutex<()>,
@@ -61,12 +68,15 @@ struct Server {
 struct Run {
     started: Instant,
     result: Option<Value>,
+    /// For a run in one of the user's own sandboxes: the agent it runs.
+    user_agent: Option<&'static str>,
 }
 
 pub fn serve(opts: Options) -> Result<()> {
     let dir = state_dir()?;
     std::fs::create_dir_all(&dir)?;
     let mut server = Server::new(&opts.allow_roots)?;
+    server.sandboxes = allowed_sandbox_names(&opts.allow_sandboxes)?;
     server.rex = opts.rex;
     server.state_file = dir.join("delegations.json");
     let server = Arc::new(server);
@@ -281,23 +291,168 @@ impl Agent {
     }
 }
 
-const INSTRUCTIONS: &str = "Hand a task to another coding agent (omp, agy, claude, codex, copilot, cursor, devin, docker-agent, droid, kiro or opencode) running in its own Docker sandbox and get its answer: call delegate, then call delegation_result until it returns the answer (a run takes minutes; each call waits up to 40 seconds). Each delegated agent has its own sandbox, keeps it between calls for the same workspace, and only sees the workspace it was given. A delegated agent needs a sign-in the user set up on the host; if it has none, the error says how.";
+/// The names given with `--allow-sandbox`, checked when the server starts:
+/// each must look like a sandbox name (so it can't become an `sbx` flag),
+/// and none may start with `dlg-`, the names of the sandboxes this server
+/// makes itself, so a user sandbox can never be taken for one of those.
+fn allowed_sandbox_names(names: &[String]) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        let looks_right = n.len() <= 63
+            && n.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && n.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+        if !looks_right {
+            bail!("--allow-sandbox {n:?} is not a sandbox name");
+        }
+        if n.to_ascii_lowercase().starts_with("dlg-") {
+            bail!(
+                "--allow-sandbox {n}: names starting with dlg- are the sandboxes this server creates itself"
+            );
+        }
+        if !out.contains(n) {
+            out.push(n.clone());
+        }
+    }
+    Ok(out)
+}
 
-fn tools() -> Value {
+/// What `sbx ls --json` says about one sandbox.
+#[derive(Debug, PartialEq)]
+struct SandboxInfo {
+    /// The AGENT column: the agent's name (`omp`, `claude`).
+    agent: String,
+    /// Its workspaces, the primary first: `HOST` (mounted at the same path)
+    /// or `HOST:TARGET`, either one perhaps followed by `:ro`.
+    workspaces: Vec<String>,
+}
+
+/// The entry for sandbox `name` in `sbx ls --json` output (a list, or an
+/// object holding one under `sandboxes`); None when there is none.
+fn find_sandbox(listing: &Value, name: &str) -> Option<SandboxInfo> {
+    let list = listing
+        .as_array()
+        .or_else(|| listing["sandboxes"].as_array())?;
+    let entry = list.iter().find(|s| s["name"].as_str() == Some(name))?;
+    Some(SandboxInfo {
+        agent: entry["agent"].as_str().unwrap_or_default().to_string(),
+        workspaces: entry["workspaces"]
+            .as_array()
+            .map(|w| {
+                w.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    })
+}
+
+/// Ask sbx about sandbox `name`: `sbx ls --json`, which only reads.
+fn sandbox_info(name: &str) -> Result<Option<SandboxInfo>> {
+    let out = Command::new(sbx_bin())
+        .args(["ls", "--json"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .context("cannot run sbx ls")?;
+    if !out.status.success() {
+        bail!("sbx ls failed, so sandbox {name} can't be checked");
+    }
+    let listing: Value =
+        serde_json::from_slice(&out.stdout).context("cannot read the output of sbx ls --json")?;
+    Ok(find_sandbox(&listing, name))
+}
+
+/// The `AGENTS` row for what sbx shows in a sandbox's agent column. sbx
+/// shows a template's agent name (`omp`, `agy`); an image reference such as
+/// `ghcr.io/ricardodantas/sbx-tools/omp:1` is read as the template it names.
+fn agent_of_sandbox(sandbox: &str, column: &str) -> Result<&'static Agent> {
+    if let Some(a) = AGENTS.iter().find(|a| a.name == column) {
+        return Ok(a);
+    }
+    if column == "shell" {
+        bail!("sandbox {sandbox} is sbx's shell sandbox with no agent, so it can't take a task");
+    }
+    let image = column.rsplit('/').next().unwrap_or_default();
+    let base = image.split(['@', ':']).next().unwrap_or_default();
+    if column.contains('/')
+        && let Some(a) = AGENTS
+            .iter()
+            .find(|a| a.name == base && a.create == Create::SbxTools)
+    {
+        return Ok(a);
+    }
+    bail!(
+        "sandbox {sandbox} runs {column:?}, which delegate can't hand a task to; it runs {}",
+        agent_names().join(", ")
+    )
+}
+
+/// One `workspaces` entry as (host path, path in the sandbox). None when it
+/// can't be read without guessing (a path holding `:`).
+fn workspace_mount(entry: &str) -> Option<(&str, &str)> {
+    let entry = entry
+        .strip_suffix(":ro")
+        .or_else(|| entry.strip_suffix(":rw"))
+        .unwrap_or(entry);
+    let mut parts = entry.split(':');
+    let (host, target) = match (parts.next(), parts.next(), parts.next()) {
+        (Some(h), None, None) => (h, h),
+        (Some(h), Some(t), None) => (h, t),
+        _ => return None,
+    };
+    (host.starts_with('/') && target.starts_with('/')).then_some((host, target))
+}
+
+/// Where in sandbox `info` the host folder `ws` (canonical) is: inside a
+/// workspace mounted at the same path as on the host. Config and kit
+/// mounts go elsewhere, so they never count.
+fn mounted_at(info: &SandboxInfo, ws: &Path) -> Option<String> {
+    info.workspaces.iter().find_map(|w| {
+        let (host, target) = workspace_mount(w)?;
+        if host != target {
+            return None;
+        }
+        // sbx mounts the path as it was given: resolve it to compare, then
+        // name the folder the way the sandbox sees it.
+        let real = Path::new(host).canonicalize().ok()?;
+        let rest = ws.strip_prefix(&real).ok()?;
+        Some(Path::new(target).join(rest).display().to_string())
+    })
+}
+
+const INSTRUCTIONS: &str = "Hand a task to another coding agent (omp, agy, claude, codex, copilot, cursor, devin, docker-agent, droid, kiro or opencode) running in its own Docker sandbox and get its answer: call delegate, then call delegation_result until it returns the answer (a run takes minutes; each call waits up to 40 seconds). By default each delegated agent gets a new sandbox of its own (dlg-AGENT-FOLDER), keeps it between calls for the same workspace, and only sees the workspace it was given. A delegated agent needs a sign-in the user set up on the host; if it has none, the error says how. If the user allowed one of their own sandboxes when registering this server (--allow-sandbox NAME; list_delegations shows them), pass its name as `sandbox` to run the task there instead. Such a task runs with that sandbox's own agent, config, sign-ins and MCP servers, so it can reach any MCP server loaded there, such as 1Password or this server itself (a loop). Name a sandbox only when the user asked for it, and never the sandbox you are running in.";
+
+/// The `sandbox` argument's description: which sandboxes this server allows.
+fn sandbox_help(allowed: &[String]) -> String {
+    let which = if allowed.is_empty() {
+        "This server allows none; the user can allow one by registering it with --allow-sandbox NAME.".to_string()
+    } else {
+        format!("Allowed: {}.", allowed.join(", "))
+    };
+    format!(
+        "Name of one of the user's own sandboxes to run the task in, instead of a new dlg- sandbox. \
+         Only sandboxes allowed with --allow-sandbox. The task runs with that sandbox's agent, config, \
+         sign-ins and MCP servers, in its own workspace unless `workspace` names a folder mounted in it. {which}"
+    )
+}
+
+fn tools(allowed: &[String]) -> Value {
     json!([
         {
             "name": "delegate",
-            "description": "Start a task with another coding agent in its own sandbox. Returns at once with the run's name; get the answer with delegation_result. omp, agy and claude start with the user's host config for that agent; the others start as sbx ships them. The same agent and workspace reuse one sandbox, so later tasks can build on earlier work; one task runs per sandbox at a time. The server runs at most 4 tasks at once and keeps at most 12 sandboxes (remove_delegation frees one).",
+            "description": "Start a task with another coding agent. Returns at once with the run's name; get the answer with delegation_result. By default the agent runs in a new sandbox of its own, dlg-AGENT-FOLDER: omp, agy and claude start with the user's host config for that agent; the others start as sbx ships them. The same agent and workspace reuse one sandbox, so later tasks can build on earlier work; one task runs per sandbox at a time. The server runs at most 4 tasks at once and keeps at most 12 sandboxes (remove_delegation frees one). With `sandbox`, the task runs in one of the user's own sandboxes instead (only those allowed with --allow-sandbox), with that sandbox's own agent, config, sign-ins and MCP servers: it can reach every MCP server loaded there, such as 1Password or this server itself (a loop). Never name the sandbox you are running in.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "agent": {"type": "string", "enum": agent_names(), "description": "Which agent runs the task"},
+                    "agent": {"type": "string", "enum": agent_names(), "description": "Which agent runs the task. Needed unless `sandbox` is given; with `sandbox`, omit it or give that sandbox's agent."},
                     "task": {"type": "string", "description": "The full instructions; the agent sees nothing else from this conversation"},
-                    "workspace": {"type": "string", "description": "Absolute host folder to work in, without ':'. Must be inside a folder allowed when this server was registered. Omit for an empty scratch folder."},
+                    "sandbox": {"type": "string", "description": sandbox_help(allowed)},
+                    "workspace": {"type": "string", "description": "Absolute host folder to work in, without ':'. Must be inside a folder allowed when this server was registered (with `sandbox`, also mounted in that sandbox at the same path). Omit for an empty scratch folder, or with `sandbox` for that sandbox's own workspace."},
                     "model": {"type": "string", "description": "Model for this task, passed to the agent's --model: a name that agent knows (for agy, from `agy models`; for opencode and docker-agent, provider/model such as anthropic/claude-sonnet-5). Omit to use the agent's default."},
                     "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MIN, "description": "Give up after this long (default 20)"}
                 },
-                "required": ["agent", "task"]
+                "required": ["task"]
             }
         },
         {
@@ -314,12 +469,12 @@ fn tools() -> Value {
         },
         {
             "name": "list_delegations",
-            "description": "List the delegated sandboxes for folders this server allows, with their agent and workspace.",
+            "description": "List the delegated sandboxes for folders this server allows, with their agent and workspace, and the user's own sandboxes it may run tasks in (--allow-sandbox).",
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
             "name": "remove_delegation",
-            "description": "Remove a delegated sandbox for a folder this server allows.",
+            "description": "Remove a delegated sandbox this server created for a folder it allows. Never removes the user's own sandboxes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"name": {"type": "string", "description": "Name from list_delegations"}},
@@ -372,7 +527,7 @@ impl Handler for Server {
     }
 
     fn tools(&self) -> Value {
-        tools()
+        tools(&self.sandboxes)
     }
 
     /// delegation_result waits for a run: answer other requests meanwhile.
@@ -408,6 +563,7 @@ impl Server {
         Ok(Server {
             roots,
             spellings,
+            sandboxes: Vec::new(),
             rex: false,
             state_file: PathBuf::from("/nonexistent"),
             state: Mutex::new(()),
@@ -522,7 +678,10 @@ impl Server {
     }
 
     fn delegate(self: &Arc<Self>, args: &Value) -> Result<Value> {
-        let agent = agent_spec(args["agent"].as_str().unwrap_or_default())?.name;
+        let asked_sandbox = args["sandbox"].as_str().filter(|s| !s.is_empty());
+        if asked_sandbox.is_none() {
+            agent_spec(args["agent"].as_str().unwrap_or_default())?;
+        }
         let task = args["task"]
             .as_str()
             .filter(|t| !t.trim().is_empty())
@@ -537,6 +696,11 @@ impl Server {
             .as_u64()
             .unwrap_or(DEFAULT_TIMEOUT_MIN)
             .clamp(1, MAX_TIMEOUT_MIN);
+        if let Some(sandbox) = asked_sandbox {
+            // Never falls back to a new sandbox: a refusal here is final.
+            return self.delegate_to_user_sandbox(sandbox, args, task, model, minutes);
+        }
+        let agent = agent_spec(args["agent"].as_str().unwrap_or_default())?.name;
         let ws = self.workspace(agent, args["workspace"].as_str())?;
         let base = ws.file_name().and_then(|n| n.to_str()).unwrap_or("ws");
         let name = sanitize_name(&format!("dlg-{agent}-{base}"));
@@ -555,14 +719,7 @@ impl Server {
                 );
             }
             let mut runs = self.runs.lock().unwrap();
-            if runs.get(&name).is_some_and(|r| r.result.is_none()) {
-                bail!("{name} is still working on a task; wait for it with delegation_result");
-            }
-            if runs.values().filter(|r| r.result.is_none()).count() >= MAX_RUNNING {
-                bail!(
-                    "{MAX_RUNNING} delegated tasks are already running; wait for one with delegation_result"
-                );
-            }
+            claim(&mut runs, &name, None)?;
             map.insert(
                 name.clone(),
                 Delegation {
@@ -570,29 +727,12 @@ impl Server {
                     workspace: ws.display().to_string(),
                 },
             );
-            self.save(&map)?;
-            runs.insert(
-                name.clone(),
-                Run {
-                    started: Instant::now(),
-                    result: None,
-                },
-            );
-        }
-        let (server, agent, run) = (self.clone(), agent.to_string(), name.clone());
-        let started = std::thread::Builder::new().spawn(move || {
-            let result = server
-                .execute(&agent, &task, model.as_deref(), &ws, &run, minutes)
-                .unwrap_or_else(|e| text(format!("{e:#}"), true));
-            if let Some(r) = server.runs.lock().unwrap().get_mut(&run) {
-                r.result = Some(result);
+            if let Err(e) = self.save(&map) {
+                runs.remove(&name);
+                return Err(e);
             }
-            server.done.notify_all();
-        });
-        if let Err(e) = started {
-            self.runs.lock().unwrap().remove(&name);
-            bail!("cannot start the task: {e}");
         }
+        self.spawn_run(agent, task, model, Target::Own(ws), &name, minutes)?;
         Ok(text(
             format!(
                 "Started {name}. Call delegation_result with name \"{name}\" to get the answer; \
@@ -600,6 +740,120 @@ impl Server {
             ),
             false,
         ))
+    }
+
+    /// `delegate` with `sandbox`: run the task in one of the user's own
+    /// sandboxes, which the user allowed with `--allow-sandbox`. The sandbox
+    /// is never created, stopped or removed here, and never enters the state
+    /// file; `sbx exec` starts it if it is stopped.
+    fn delegate_to_user_sandbox(
+        self: &Arc<Self>,
+        name: &str,
+        args: &Value,
+        task: String,
+        model: Option<String>,
+        minutes: u64,
+    ) -> Result<Value> {
+        if self.sandboxes.is_empty() {
+            bail!(
+                "this server may not run tasks in existing sandboxes. The user can allow {name} by registering \
+                 the server with --allow-sandbox {name} (for example: sbx mcp add sbx-tools --command sbx-tools \
+                 --args mcp,--allow-sandbox,{name}). Leave out `sandbox` to start the agent in a new sandbox of its own."
+            );
+        }
+        if !self.sandboxes.iter().any(|s| s == name) {
+            bail!(
+                "{name} is not a sandbox this server may use (allowed: {}). The user can add it by registering \
+                 the server again with --allow-sandbox {name} as well.",
+                self.sandboxes.join(", ")
+            );
+        }
+        let info = sandbox_info(name)?.with_context(|| {
+            format!("sandbox {name} doesn't exist; the user can create it on the host, or leave out `sandbox`")
+        })?;
+        let spec = agent_of_sandbox(name, &info.agent)?;
+        if let Some(asked) = args["agent"].as_str().filter(|a| !a.is_empty())
+            && asked != spec.name
+        {
+            bail!(
+                "sandbox {name} runs {}, not {asked}; omit `agent` to use {}, or leave out `sandbox` to start {asked} in a sandbox of its own",
+                spec.name,
+                spec.name
+            );
+        }
+        let target = match args["workspace"].as_str().filter(|w| !w.is_empty()) {
+            None => {
+                let dir = info
+                    .workspaces
+                    .first()
+                    .and_then(|w| workspace_mount(w))
+                    .map(|(_, target)| target.to_string())
+                    .with_context(|| {
+                        format!("sbx doesn't say which workspace sandbox {name} has, so the task did not start")
+                    })?;
+                Target::User { dir, checked: None }
+            }
+            Some(asked) => {
+                if self.roots.is_empty() {
+                    bail!(
+                        "this server allows no workspaces; omit `workspace` to use {name}'s own workspace (the user can register it with --allow-root DIR)"
+                    );
+                }
+                // The same answer as for a new sandbox, for any folder
+                // outside the roots.
+                let ws = self.allowed_folder(asked).ok_or_else(|| {
+                    anyhow!(
+                        "{asked} is not a folder inside the allowed folders (give an absolute path, without ':')"
+                    )
+                })?;
+                let dir = mounted_at(&info, &ws).with_context(|| {
+                    format!(
+                        "{asked} is not mounted in sandbox {name}; omit `workspace` to use that sandbox's own workspace"
+                    )
+                })?;
+                Target::User {
+                    dir,
+                    checked: Some(ws),
+                }
+            }
+        };
+        claim(&mut self.runs.lock().unwrap(), name, Some(spec.name))?;
+        self.spawn_run(spec.name, task, model, target, name, minutes)?;
+        Ok(text(
+            format!(
+                "Started a task with {agent} in {name}, the user's own sandbox; it runs with that sandbox's \
+                 config, sign-ins and MCP servers. Call delegation_result with name \"{name}\" to get the answer.",
+                agent = spec.name
+            ),
+            false,
+        ))
+    }
+
+    /// Run `execute` on its own thread; its result lands in `runs`.
+    fn spawn_run(
+        self: &Arc<Self>,
+        agent: &'static str,
+        task: String,
+        model: Option<String>,
+        target: Target,
+        name: &str,
+        minutes: u64,
+    ) -> Result<()> {
+        let (server, run) = (self.clone(), name.to_string());
+        let started = std::thread::Builder::new().spawn(move || {
+            let result = server
+                .execute(agent, &task, model.as_deref(), &target, &run, minutes)
+                .unwrap_or_else(|e| text(format!("{e:#}"), true));
+            if let Some(r) = server.runs.lock().unwrap().get_mut(&run) {
+                r.result = Some(result);
+            }
+            server.done.notify_all();
+        });
+        if let Err(e) = started {
+            self.runs.lock().unwrap().remove(name);
+            bail!("cannot start the task: {e}");
+        }
+        Ok(())
     }
 
     fn result(&self, args: &Value) -> Result<Value> {
@@ -633,63 +887,37 @@ impl Server {
         ))
     }
 
-    /// Create or reuse the sandbox and run the task in it. Blocks.
+    /// Get the sandbox ready (one of this server's: create or reuse it) and
+    /// run the task in it. Blocks.
     fn execute(
         &self,
         agent: &str,
         task: &str,
         model: Option<&str>,
-        ws: &Path,
+        target: &Target,
         name: &str,
         minutes: u64,
     ) -> Result<Value> {
         let spec = agent_spec(agent)?;
-        let changed = || {
-            anyhow!(
-                "{} changed after it was checked; the task did not start",
-                ws.display()
-            )
-        };
-        if !self.still_allowed(ws) {
-            return Err(changed());
-        }
-        // No MCP servers in a delegated sandbox: it can't attach this
-        // server and start more sandboxes.
-        let no_mcp = ["--static-mcp".to_string(), "none".to_string()];
-        match spec.create {
-            Create::SbxTools => {
-                let r = RunArgs {
-                    name: Some(name.to_string()),
-                    paths: vec![ws.display().to_string()],
-                    create_flags: no_mcp.to_vec(),
-                    output_to_stderr: true,
-                    checked_workspace: Some(ws.to_path_buf()),
-                    ..Default::default()
-                };
-                run::prepare(agent, &r).map_err(|e| {
-                    // Don't tell the caller which folder the other sandbox has.
-                    if e.downcast_ref::<run::OtherWorkspace>().is_some() {
-                        other_folder(name)
-                    } else {
-                        e
-                    }
-                })?;
+        let dir: std::ffi::OsString = match target {
+            Target::Own(ws) => {
+                self.prepare_own(spec, name, ws)?;
+                ws.as_os_str().to_owned()
             }
-            Create::Builtin => {
-                if run::reusable_sandbox(name, ws).map_err(|_| other_folder(name))? {
-                    // Reused: its folder was mounted when it was made.
-                } else if !self.still_allowed(ws) {
-                    return Err(changed());
-                } else {
-                    self.create_builtin(agent, name, ws, &no_mcp)?;
+            Target::User { dir, checked } => {
+                if let Some(ws) = checked
+                    && !self.still_allowed(ws)
+                {
+                    return Err(changed(ws));
                 }
+                dir.into()
             }
-        }
+        };
 
         let log = state_dir()?.join(format!("{name}.log"));
         let mut cmd = Command::new(sbx_bin());
         cmd.args(["exec", "-w"])
-            .arg(ws)
+            .arg(dir)
             .arg(name)
             .args(spec.exec_args(model, task));
         let view = self
@@ -738,6 +966,47 @@ impl Server {
         })
     }
 
+    /// Create this server's sandbox `name` for `ws`, or check that the one
+    /// there is for `ws` and reuse it.
+    fn prepare_own(&self, spec: &Agent, name: &str, ws: &Path) -> Result<()> {
+        if !self.still_allowed(ws) {
+            return Err(changed(ws));
+        }
+        // No MCP servers in a delegated sandbox: it can't attach this
+        // server and start more sandboxes.
+        let no_mcp = ["--static-mcp".to_string(), "none".to_string()];
+        match spec.create {
+            Create::SbxTools => {
+                let r = RunArgs {
+                    name: Some(name.to_string()),
+                    paths: vec![ws.display().to_string()],
+                    create_flags: no_mcp.to_vec(),
+                    output_to_stderr: true,
+                    checked_workspace: Some(ws.to_path_buf()),
+                    ..Default::default()
+                };
+                run::prepare(spec.name, &r).map_err(|e| {
+                    // Don't tell the caller which folder the other sandbox has.
+                    if e.downcast_ref::<run::OtherWorkspace>().is_some() {
+                        other_folder(name)
+                    } else {
+                        e
+                    }
+                })?;
+            }
+            Create::Builtin => {
+                if run::reusable_sandbox(name, ws).map_err(|_| other_folder(name))? {
+                    // Reused: its folder was mounted when it was made.
+                } else if !self.still_allowed(ws) {
+                    return Err(changed(ws));
+                } else {
+                    self.create_builtin(spec.name, name, ws, &no_mcp)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Plain `sbx create AGENT WS` for one of sbx's own agents.
     fn create_builtin(&self, agent: &str, name: &str, ws: &Path, no_mcp: &[String]) -> Result<()> {
         // stdout is the MCP channel: sbx's progress goes to stderr.
@@ -759,11 +1028,30 @@ impl Server {
 
     fn list(&self) -> Result<Value> {
         let map = self.load();
-        let lines: Vec<String> = map
+        let mut lines: Vec<String> = map
             .iter()
             .filter(|(_, d)| self.owns(d))
             .map(|(n, d)| format!("{n}  agent={}  workspace={}", d.agent, d.workspace))
             .collect();
+        // The user's own sandboxes: listed so the caller can name them, and
+        // marked, since remove_delegation never removes them.
+        let runs = self.runs.lock().unwrap();
+        for n in &self.sandboxes {
+            let state = match runs.get(n) {
+                Some(Run {
+                    user_agent: Some(agent),
+                    result,
+                    ..
+                }) => {
+                    let now = if result.is_none() { "working" } else { "done" };
+                    format!("  agent={agent}  last task: {now}")
+                }
+                _ => String::new(),
+            };
+            lines.push(format!(
+                "{n}  user sandbox (allowed with --allow-sandbox; not removable here){state}"
+            ));
+        }
         if lines.is_empty() {
             return Ok(text("No delegations yet.", false));
         }
@@ -772,6 +1060,11 @@ impl Server {
 
     fn remove(&self, args: &Value) -> Result<Value> {
         let name = args["name"].as_str().unwrap_or_default();
+        if self.sandboxes.iter().any(|s| s == name) {
+            bail!(
+                "{name} is the user's own sandbox (allowed with --allow-sandbox); remove_delegation only removes sandboxes this server created"
+            );
+        }
         let _g = self.state.lock().unwrap();
         let mut map = self.load();
         if !map.get(name).is_some_and(|d| self.owns(d)) {
@@ -874,6 +1167,53 @@ impl Server {
             cut: tail.cut,
         })
     }
+}
+
+/// The error for a workspace that changed between the check and the run.
+fn changed(ws: &Path) -> anyhow::Error {
+    anyhow!(
+        "{} changed after it was checked; the task did not start",
+        ws.display()
+    )
+}
+
+/// Where a delegated task runs.
+enum Target {
+    /// A sandbox this server creates or reuses for this host folder.
+    Own(PathBuf),
+    /// One of the user's own sandboxes (`--allow-sandbox`): `dir` is the
+    /// folder in it to run in. `checked` is the host folder the caller
+    /// asked for, if any, checked again right before the run.
+    User {
+        dir: String,
+        checked: Option<PathBuf>,
+    },
+}
+
+/// Mark `name` as running a task, unless it already runs one or the server
+/// runs as many as it may.
+fn claim(
+    runs: &mut HashMap<String, Run>,
+    name: &str,
+    user_agent: Option<&'static str>,
+) -> Result<()> {
+    if runs.get(name).is_some_and(|r| r.result.is_none()) {
+        bail!("{name} is still working on a task; wait for it with delegation_result");
+    }
+    if runs.values().filter(|r| r.result.is_none()).count() >= MAX_RUNNING {
+        bail!(
+            "{MAX_RUNNING} delegated tasks are already running; wait for one with delegation_result"
+        );
+    }
+    runs.insert(
+        name.to_string(),
+        Run {
+            started: Instant::now(),
+            result: None,
+            user_agent,
+        },
+    );
+    Ok(())
 }
 
 /// The error for a sandbox name taken by another folder. It names no path:
@@ -1353,7 +1693,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            tools()[0]["inputSchema"]["properties"]["agent"]["enum"],
+            tools(&[])[0]["inputSchema"]["properties"]["agent"]["enum"],
             json!(names)
         );
     }
@@ -1405,5 +1745,145 @@ mod tests {
         );
         assert!(valid_model("claude-sonnet-5-5-low") && valid_model("anthropic/claude:1.5"));
         assert!(!valid_model("a b") && !valid_model("-m"));
+    }
+
+    #[test]
+    fn allow_sandbox_takes_sandbox_names_but_not_this_servers_own() {
+        let names = |v: &[&str]| {
+            allowed_sandbox_names(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            names(&["omp-sbx", "My_box.1", "omp-sbx"]).unwrap(),
+            ["omp-sbx", "My_box.1"]
+        );
+        for bad in [
+            "",
+            "-x",
+            "--help",
+            ".x",
+            "a/b",
+            "a b",
+            "a:b",
+            "dlg-omp-app",
+            "DLG-x",
+        ] {
+            assert!(names(&[bad]).is_err(), "{bad:?}");
+        }
+        assert!(names(&[&"a".repeat(64)]).is_err());
+    }
+
+    #[test]
+    fn finds_a_sandbox_in_sbx_ls_json() {
+        // The shape `sbx ls --json` prints (sbx 0.56), and an object form.
+        let listing = json!([
+            {"name": "other-box", "agent": "claude", "workspaces": ["/w/other"]},
+            {"name": "omp-sbx", "id": "x", "agent": "omp", "status": "stopped",
+             "mounts": ["/w/p:/w/p"], "workspaces": ["/w/p", "/c:/run/host-config:ro"]}
+        ]);
+        let want = SandboxInfo {
+            agent: "omp".into(),
+            workspaces: vec!["/w/p".into(), "/c:/run/host-config:ro".into()],
+        };
+        assert_eq!(find_sandbox(&listing, "omp-sbx"), Some(want));
+        assert_eq!(find_sandbox(&listing, "nope"), None);
+        let wrapped = json!({"sandboxes": [{"name": "box-b", "agent": "kiro"}]});
+        assert_eq!(find_sandbox(&wrapped, "box-b").unwrap().agent, "kiro");
+        assert_eq!(find_sandbox(&json!("text"), "box-b"), None);
+    }
+
+    #[test]
+    fn reads_the_agent_column_as_an_agent_or_a_template_image() {
+        let agent = |c: &str| agent_of_sandbox("box", c).map(|a| a.name);
+        for name in agent_names() {
+            assert_eq!(agent(name).unwrap(), name);
+        }
+        assert_eq!(
+            agent("ghcr.io/ricardodantas/sbx-tools/omp:1").unwrap(),
+            "omp"
+        );
+        assert_eq!(agent("example.com/x/agy@sha256:abc").unwrap(), "agy");
+        // Only the templates are read from an image reference.
+        assert!(agent("example.com/x/copilot:1").is_err());
+        let shell = agent("shell").unwrap_err().to_string();
+        assert!(shell.contains("no agent"), "{shell}");
+        let other = agent("gemini").unwrap_err().to_string();
+        assert!(other.contains("omp, agy, claude"), "{other}");
+    }
+
+    #[test]
+    fn reads_workspace_entries() {
+        assert_eq!(workspace_mount("/a/b"), Some(("/a/b", "/a/b")));
+        assert_eq!(workspace_mount("/a/b:ro"), Some(("/a/b", "/a/b")));
+        assert_eq!(
+            workspace_mount("/a:/run/host-config:ro"),
+            Some(("/a", "/run/host-config"))
+        );
+        assert_eq!(workspace_mount("/a:b:/c:/d"), None);
+        assert_eq!(workspace_mount("rel"), None);
+    }
+
+    #[test]
+    fn a_folder_counts_only_inside_a_workspace_mounted_at_the_same_path() {
+        let tmp = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("sbxk-mounted-{}", std::process::id()));
+        let (proj, conf) = (tmp.join("proj"), tmp.join("conf"));
+        std::fs::create_dir_all(proj.join("sub")).unwrap();
+        std::fs::create_dir_all(&conf).unwrap();
+        let info = SandboxInfo {
+            agent: "omp".into(),
+            workspaces: vec![
+                format!("{}/./proj:ro", tmp.display()),
+                format!("{}:/run/host-config:ro", conf.display()),
+            ],
+        };
+        // Named the way the sandbox mounted it.
+        assert_eq!(
+            mounted_at(&info, &proj.join("sub")),
+            Some(format!("{}/./proj/sub", tmp.display()))
+        );
+        assert_eq!(mounted_at(&info, &conf), None);
+        assert_eq!(mounted_at(&info, &tmp), None);
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn a_named_sandbox_needs_allow_sandbox_and_is_never_removed() {
+        let mut s = Server::new(&[]).unwrap();
+        let none = Arc::new(Server::new(&[]).unwrap())
+            .delegate(&json!({"sandbox": "omp-sbx", "task": "x"}))
+            .unwrap_err()
+            .to_string();
+        assert!(none.contains("--allow-sandbox omp-sbx"), "{none}");
+        s.sandboxes = vec!["omp-sbx".into()];
+        let s = Arc::new(s);
+        let other = s
+            .delegate(&json!({"sandbox": "mine", "agent": "omp", "task": "x"}))
+            .unwrap_err()
+            .to_string();
+        assert!(other.contains("allowed: omp-sbx"), "{other}");
+        let rm = s
+            .remove(&json!({"name": "omp-sbx"}))
+            .unwrap_err()
+            .to_string();
+        assert!(rm.contains("user's own sandbox"), "{rm}");
+    }
+
+    #[test]
+    fn schema_names_the_allowed_sandboxes() {
+        let t = tools(&["omp-sbx".into()]);
+        let schema = &t[0]["inputSchema"];
+        assert_eq!(schema["required"], json!(["task"]));
+        let help = schema["properties"]["sandbox"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(help.contains("Allowed: omp-sbx."), "{help}");
+        assert!(help.contains("MCP servers"), "{help}");
+        let none = tools(&[]);
+        let help = none[0]["inputSchema"]["properties"]["sandbox"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(help.contains("--allow-sandbox NAME"), "{help}");
     }
 }

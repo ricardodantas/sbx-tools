@@ -17,10 +17,10 @@ sbx's built-in agents (see
 
 | Tool | What it does |
 | --- | --- |
-| `delegate` | Start a task with another coding agent in its own sandbox: `agent` (one of the values below; `shell` and anything else are refused), `task`, an optional `workspace` inside an `--allow-root` folder (or an empty scratch folder), `model` and `timeout_minutes` (default 20). Returns at once with the run's name |
+| `delegate` | Start a task with another coding agent in its own `dlg-` sandbox: `agent` (one of the values below; `shell` and anything else are refused), `task`, an optional `workspace` inside an `--allow-root` folder (or an empty scratch folder), `model` and `timeout_minutes` (default 20). With `sandbox`, run it in one of the user's own sandboxes allowed with `--allow-sandbox` instead. Returns at once with the run's name |
 | `delegation_result` | Wait up to `wait_seconds` (default 25) for the agent's final answer; while it still works, return its latest output |
-| `list_delegations` | List the delegated sandboxes for folders this server allows, with their agent and workspace |
-| `remove_delegation` | Remove a delegated sandbox for a folder this server allows |
+| `list_delegations` | List the delegated sandboxes for folders this server allows, with their agent and workspace, and the user's sandboxes allowed with `--allow-sandbox` |
+| `remove_delegation` | Remove a delegated sandbox this server created for a folder it allows; never one of the user's own |
 
 A delegation runs in the background because sbx's gateway drops a tool call
 after about 50 seconds. The agent calls `delegate`, then
@@ -33,9 +33,10 @@ fails, then tell me what it changed."
 
 | Argument | Default | Use it when |
 | --- | --- | --- |
-| `agent` | Required | Whichever agent should do the work: `omp`, `agy`, `claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`, `kiro` or `opencode` |
+| `agent` | Required, unless `sandbox` is given | Whichever agent should do the work: `omp`, `agy`, `claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`, `kiro` or `opencode`. With `sandbox`, leave it out (the sandbox's own agent runs) or give that same agent |
 | `task` | Required | Always: it's all the other agent sees, so it must be complete |
-| `workspace` | An empty scratch folder per agent | The task needs a project. An absolute host folder inside an `--allow-root` folder, without `:` |
+| `sandbox` | None: a new `dlg-<agent>-<folder>` sandbox | The user asked for one of their own sandboxes by name, and allowed it with `--allow-sandbox`. The task runs with that sandbox's agent, config, sign-ins and MCP servers |
+| `workspace` | An empty scratch folder per agent; with `sandbox`, that sandbox's primary workspace | The task needs a project. An absolute host folder inside an `--allow-root` folder, without `:`; with `sandbox`, also mounted in that sandbox at the same path |
 | `model` | The agent's default | One model's quota ran out, or the task needs a stronger or cheaper one. A name that agent's `--model` takes: for agy, one from `agy models`; for opencode and docker-agent, `provider/model` |
 | `timeout_minutes` | `20` (1 to 120) | The task is long, such as a full test run or a refactor |
 
@@ -59,6 +60,22 @@ A question for another vendor's agent, with no project files:
 }
 ```
 
+In one of the user's own sandboxes, `omp-sbx`, which the server was
+registered with (`--allow-sandbox,omp-sbx`):
+
+```json
+{
+  "sandbox": "omp-sbx",
+  "task": "Review the uncommitted changes in this repository and list what you would fix."
+}
+```
+
+That task runs in the sandbox's primary workspace with omp, the agent
+`sbx ls` shows for it. `sbx exec` starts the sandbox if it is stopped. The
+agent there keeps every MCP server loaded in that sandbox, which can include
+1Password or this server itself (a loop); see
+[the risks](/docs/guides/delegation/#what-a-task-in-your-sandbox-can-reach).
+
 It answers at once: `Started dlg-omp-my-app. Call delegation_result with
 name "dlg-omp-my-app" to get the answer`. The sandbox is named
 `dlg-<agent>-<folder>` and is reused by the next task for the same agent and
@@ -72,6 +89,10 @@ It refuses, with an error the agent can pass on:
 | `sandbox dlg-... already exists for another folder` | Two folders map to one sandbox name (such as `My App` and `my_app`) | The user runs `sbx rm dlg-...` on the host |
 | `4 delegated tasks are already running` | One server runs at most 4 tasks at once | Wait for one with `delegation_result` |
 | `this server already has 12 delegated sandboxes` | One server keeps at most 12 sandboxes | Remove one with `remove_delegation` |
+| `this server may not run tasks in existing sandboxes` | `sandbox` was given, and the server was registered without `--allow-sandbox` | The user registers it again with `--allow-sandbox NAME`, or the caller leaves `sandbox` out |
+| `... is not a sandbox this server may use (allowed: ...)` | That name wasn't allowed with `--allow-sandbox` | Use an allowed name, or the user adds the flag for this one |
+| `sandbox ... runs omp, not copilot` | `agent` differs from the agent of the named sandbox | Leave `agent` out, or leave `sandbox` out for a new sandbox |
+| `... is not mounted in sandbox ...` | The `workspace` is allowed but not mounted in the named sandbox at the same path | Leave `workspace` out to use the sandbox's own |
 
 ### delegation_result
 
@@ -128,7 +149,10 @@ It returns one line per sandbox, such as
 `dlg-omp-my-app  agent=omp  workspace=/srv/dev/my-app`, or `No delegations
 yet.` Every `sbx-tools mcp` registration shares one list on the host; each
 shows only the sandboxes whose folder it allows (inside its `--allow-root`
-folders, or a scratch folder).
+folders, or a scratch folder). The user's sandboxes allowed with
+`--allow-sandbox` come after them, marked
+`omp-sbx  user sandbox (allowed with --allow-sandbox; not removable here)`,
+with the agent and state of the last task in this session.
 
 ### remove_delegation
 
@@ -141,7 +165,8 @@ sandbox.
 ```
 
 It returns `Removed dlg-omp-my-app.` It refuses a sandbox for a folder this
-server doesn't allow, and one that is still working.
+server doesn't allow, one that is still working, and every sandbox allowed
+with `--allow-sandbox`: the server never removes the user's own sandboxes.
 
 ## 1Password (op-mcp)
 

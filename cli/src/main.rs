@@ -98,14 +98,21 @@ enum Cmd {
         #[arg(long, value_name = "DIR")]
         path_dir: Option<PathBuf>,
     },
-    /// MCP server (stdio) that lets an agent hand tasks to omp or agy in
-    /// another sandbox. Register it on the host:
+    /// MCP server (stdio) that lets an agent hand tasks to another coding
+    /// agent (omp, agy, claude, codex and the other sbx agents) in another
+    /// sandbox. Register it on the host:
     /// sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
     Mcp {
         /// Host folder a delegated sandbox may use as its workspace
         /// (repeatable). Without one, delegations get a scratch folder.
         #[arg(long = "allow-root")]
         allow_roots: Vec<PathBuf>,
+        /// One of your own sandboxes that `delegate` may run tasks in when
+        /// the caller names it (repeatable). The task runs with that
+        /// sandbox's agent, config, sign-ins and MCP servers. Without this
+        /// flag, every delegation gets a new dlg- sandbox of its own.
+        #[arg(long = "allow-sandbox", value_name = "NAME")]
+        allow_sandboxes: Vec<String>,
         /// Show each delegated run in a Rex pane on the host
         #[arg(long)]
         rex: bool,
@@ -271,7 +278,15 @@ fn real_main() -> Result<()> {
             dir,
             output,
         }),
-        Cmd::Mcp { allow_roots, rex } => mcp::serve(mcp::Options { allow_roots, rex }),
+        Cmd::Mcp {
+            allow_roots,
+            allow_sandboxes,
+            rex,
+        } => mcp::serve(mcp::Options {
+            allow_roots,
+            allow_sandboxes,
+            rex,
+        }),
         Cmd::OpMcp {
             action: Some(OpMcpAction::Add(a)),
             ..

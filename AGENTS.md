@@ -26,13 +26,16 @@ Before changing something, read the design doc for the part you touch:
   `tests/sbx-tools-setup.test.sh`
 - [skills/sbx-tools/SKILL.md](skills/sbx-tools/SKILL.md), the agent skill:
   update it in the same change as any CLI command, flag or MCP tool it names
-- the MCP delegation server (`cli/src/mcp.rs`): plan D11, Phases 6 and 10.
+- the MCP delegation server (`cli/src/mcp.rs`): plan D11, Phases 6, 10 and 11.
   sbx's MCP gateway drops a tool call after about 50 seconds, so every tool
   returns fast; long work runs in the background and the caller polls. Each
   agent it can delegate to is one row of `AGENTS` (headless command, where
   the task goes, sign-in line), checked in a sandbox of that agent; a new
   sbx agent needs a row or a refusal (a unit test compares the table with
-  `init::BUILTIN_AGENTS`)
+  `init::BUILTIN_AGENTS`). A sandbox the user allowed with
+  `--allow-sandbox` is only ever run in (`sbx exec`): never created,
+  stopped or removed, and never written to the state file of sandboxes the
+  server made
 - the 1Password server (`cli/src/op_mcp.rs`, sharing the stdio loop in
   `cli/src/mcp_common.rs`): [docs/1password-mcp-plan.md](docs/1password-mcp-plan.md)
   (decisions D-OP1 to D-OP11). **No tool may return a secret value**

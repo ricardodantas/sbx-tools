@@ -138,7 +138,7 @@ expensive after.
 | D8 | GHCR package visibility | Public. GHCR creates new packages as private, so flip each one to public once after its first publish. |
 | D9 | `sbx run omp` / `sbx run agy` (asked for during phase 2) | `sbx` can't do this itself: `kit.shortcuts.*` only exists for its built-in agent names (`sbx settings set kit.shortcuts.omp …` fails with "setting not defined"), and a bare `omp` is read as a sandbox name. So `sbx-tools shell-init` prints a shell function `sbx` that sends `sbx run omp|agy …` to `sbx-tools run` and everything else to the real `sbx`, unchanged. Opt-in, one line in the shell rc. |
 | D10 | Host CLI language (asked for during phase 2) | Rust, as one `sbx-tools` binary: `run` (stage config, create, attach), `stage`, `shell-init`, and `init`, which writes an `sbxenv.yaml` interactively (pick agent and kits) or from flags. A POSIX sh `sbx-tools` script was the prototype and the behaviour spec; its tests were ported, and it was deleted in 5.3 once the Rust CLI passed them. The generated `sbxenv.yaml` uses `lifecycle.initialize` (a host command) to run `sbx-tools stage`, so `sbx env run` also gets the config sync. |
-| D11 | Agents in one sandbox driving agents in another (asked for during phase 4, via Rex) | Phases 6 and 10 (Phase 10: the task can go to any agent sbx runs, not only omp and agy). Use sbx's MCP gateway: every sandbox gets `MCP_GATEWAY_URL` (no setup; checked in a probe sandbox), and a server registered with `sbx mcp add --command` runs on the **host**. A small host-side MCP server with narrow tools (start a sandboxed agent, send it a prompt, read its result) can open a Rex pane on the host so you can watch. Rejected: baking Rex into the templates or giving a sandbox the Rex socket (Rex runs any command on the host, so the sandbox is gone), and a Rex server per sandbox (sandboxes can't reach each other without publishing host ports, and any one could then type into another). |
+| D11 | Agents in one sandbox driving agents in another (asked for during phase 4, via Rex) | Phases 6, 10 and 11 (Phase 10: the task can go to any agent sbx runs, not only omp and agy; Phase 11: into a sandbox the user already has, opt-in with `--allow-sandbox`). Use sbx's MCP gateway: every sandbox gets `MCP_GATEWAY_URL` (no setup; checked in a probe sandbox), and a server registered with `sbx mcp add --command` runs on the **host**. A small host-side MCP server with narrow tools (start a sandboxed agent, send it a prompt, read its result) can open a Rex pane on the host so you can watch. Rejected: baking Rex into the templates or giving a sandbox the Rex socket (Rex runs any command on the host, so the sandbox is gone), and a Rex server per sandbox (sandboxes can't reach each other without publishing host ports, and any one could then type into another). |
 | D12 | CLI name (asked for after the first CLI release) | `sbx-tools`, renamed from `sbx-kits`: the binary, the crate, the Homebrew formula, the MCP server name and the cache folder (`~/.cache/sbx-tools`). The repo followed (`ricardodantas/sbx-tools`; GitHub redirects the old URL). The images moved too, to `ghcr.io/ricardodantas/sbx-tools/<image>` from 1.3.0 (GHCR can't rename a package, so 1.0.0 to 1.2.0 were published under `ghcr.io/ricardodantas/sbx/<image>`; those packages were deleted on 2026-12-14). `kit.allowedSources` needs the new prefix. CLI 1.0.0, released mid-rename, points at the deleted image names; use 1.1.0 or later. |
 | D13 | Agents using 1Password (asked for after phase 9) | A host-side MCP server, `sbx-tools op-mcp`, signed in as a 1Password **service account** only, reached through sbx's MCP gateway, so the token never enters a sandbox. Read secrets and Environments; create and update items only with `--allow-write` in chosen vaults; nothing deleted. Rejected for now: `op` in the sandbox, because `op` decrypts locally and needs the real token, which sbx's credential proxy can't stand in for. Plan: [1password-mcp-plan.md](1password-mcp-plan.md). |
 
@@ -580,6 +580,54 @@ leave green.
   *Result:* `tests/sbx-tools-mcp.test.sh` (27 tests) has a stateful fake
   `sbx` (create records the workspace, inspect prints it) and covers each
   item; `tests/sbx-tools.test.sh` covers the `run` refusal.
+
+### Phase 11: delegate into a sandbox the user already has (D11)
+
+A user asked their agent to delegate to a sandbox by name, and `delegate`
+created `dlg-copilot-sbx` instead: it only ever used sandboxes it made.
+Phase 11 lets the caller name one of the user's own sandboxes, when the
+user opted in. Shipped in sbx-tools 1.11.0.
+
+| Question | Decision |
+| --- | --- |
+| Who decides which sandboxes | The user, at registration: `sbx-tools mcp --allow-sandbox NAME` (repeatable). Without it, or for another name, `delegate` refuses and says which flag allows it; it never falls back to a new sandbox. Names must look like sandbox names (no leading `-`), and names starting with `dlg-` are refused, so a user sandbox can't be taken for one the server made |
+| Which agent | Read from `sbx ls --json` (sbx 0.56 prints a list of `{name, agent, status, workspaces, mounts, ...}`). The agent column must be an `AGENTS` row; a template image reference (`.../sbx-tools/omp:1`) is read as that template. An `agent` argument that differs is refused; without one, the sandbox's agent runs |
+| Where it runs | `sbx exec -w` the primary workspace (the first `workspaces` entry). A `workspace` argument goes through the same root check as for a new sandbox, and must also be inside a `workspaces` entry mounted at the same path; the path given to `-w` is spelled the way sbx mounted it. Config and kit mounts (`HOST:/run/...`) never count |
+| Stopped sandbox | `sbx exec` starts it ("If the sandbox is stopped, it is started first", and checked: about a second) and leaves it running. The server doesn't start or stop it itself |
+| State | A user sandbox never enters `delegations.json`. A run in it is tracked in memory like any other (one task per sandbox, at most 4 at once, same timeout, log, output cap and polling). `list_delegations` lists every allowed sandbox, marked as a user sandbox, with the agent and state of this session's last task; `remove_delegation` refuses it before looking at the state file |
+| Wording and risk | The INSTRUCTIONS, the `delegate` description and the `sandbox` argument say the task runs with that sandbox's own agent, config, sign-ins and MCP servers, so it can reach 1Password or `sbx-tools` itself (a loop). The `sandbox` description lists the allowed names |
+| The caller's own sandbox | Can't be detected: sbx gives a stdio MCP server no caller identity (`--sandbox-identity-headers` is for remote endpoints only), so the docs say not to allow the sandbox you delegate from. A loop is bounded only by the 4 running tasks per server process |
+
+- [x] **11.1** `--allow-sandbox` and the `sandbox` argument, with tests
+  and docs, including how to check the registration (`sbx mcp ls`,
+  `sbx mcp inspect`, the tools in the sandbox) and the upgrade catch: `sbx
+  mcp add --command sbx-tools` stores the path `sbx-tools` resolved to, so a
+  registration made from a versioned install folder (mise) keeps running
+  the old version until it is added again; `op-mcp add` registers the
+  first `sbx-tools` on `PATH` by its full path, with the same effect.
+
+  *Result:* in sandboxes made for the test (sbx 0.56), `sbx ls` showed the
+  agent column `omp` and `agy` for sandboxes of the omp and agy templates
+  (created from their image references), and `copilot` and `claude` for
+  built-in agents. Unit tests cover the flag's name check, reading
+  `sbx ls --json` (list and object forms), the agent column (every agent,
+  template image references, shell and unknown agents refused), workspace
+  entries and the same-path mount rule, the opt-in refusals, removal, and
+  the schema. `tests/sbx-tools-mcp.test.sh` (36 tests) adds 9 with a fake
+  `sbx ls --json`: refused without the flag and for an unlisted name (no
+  `create`, no `exec`, no `dlg-` in the reply), a missing sandbox, agent
+  mismatch, agent read from the sandbox (copilot stopped, omp, an omp image
+  reference, claude) with the task as one argument and `-w` the primary
+  workspace outside every root, a given workspace mounted (read-only, in a
+  subfolder) or not (or mounted elsewhere), shell and unknown agents,
+  listing without removal and no state entry, and the startup refusal of
+  `dlg-` and flag-like names. End to end, with the built binary over stdio
+  and the real `sbx`, in a copilot sandbox made for the test and stopped
+  first: copilot answered "391" (17 x 23), `sbx exec` started the sandbox,
+  `list_delegations` marked it as a user sandbox and `remove_delegation`
+  refused it; a `workspace` in a subfolder of its mount ran there (`pwd`
+  gave that folder); an omp sandbox named with `agent: copilot` was
+  refused. The test sandboxes were removed.
 
 ## Lessons carried over from `sandbox-dev`
 

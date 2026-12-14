@@ -257,6 +257,13 @@ $ sbx mcp unload 1password --sandbox claude-my-project
 $ sbx mcp load 1password --sandbox claude-my-project
 ```
 
+**Register again after upgrading sbx-tools.** `add` registers the first
+`sbx-tools` on your `PATH` (or the running binary) by its full path. When
+that path is a folder for one version (mise, for example, installs each
+version in a folder named after it), sandboxes keep starting the old
+version after an upgrade. Check the path with `sbx mcp inspect 1password`;
+if it names the old version, run the same `add` again with `--replace`.
+
 **Skip the check.** `--no-check` registers without reading the token or
 checking the vaults. Use it only when you can't run the check now, for
 example offline; mistakes then show up when a sandbox first uses the

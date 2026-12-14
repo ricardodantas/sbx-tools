@@ -299,7 +299,9 @@ $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
 
 The delegation MCP server (stdio). Use it when you want an agent in one
 sandbox to hand a task to another coding agent (omp, agy, or any agent sbx
-runs but `shell`) in a sandbox of its own. You don't run
+runs but `shell`). By default each task runs in a sandbox the server
+creates, `dlg-<agent>-<folder>`; with `--allow-sandbox`, also in a sandbox
+of yours that the caller names. You don't run
 it yourself: you register it with `sbx` once, and `sbx` starts it. Then
 give a sandbox the server, at creation or later:
 
@@ -311,6 +313,7 @@ $ sbx mcp load sbx-tools --sandbox omp-my-project
 | Flag | Default | Use it when |
 | --- | --- | --- |
 | `--allow-root DIR` | None: every delegation gets an empty scratch folder | Delegated agents should work on your projects. They may use any folder inside `DIR`. Repeatable |
+| `--allow-sandbox NAME` | None: `delegate` refuses a `sandbox` argument | Tasks may run in `NAME`, a sandbox you made, when the caller names it, with that sandbox's agent, config, sign-ins and MCP servers. Names starting with `dlg-` are refused. Repeatable |
 | `--rex` | Off | You want to watch each delegated run in a Rex pane on the host. Needs `rex` on `PATH`; without it, runs still work |
 
 `--args` takes the server's arguments as one comma-separated list:
@@ -319,10 +322,13 @@ $ sbx mcp load sbx-tools --sandbox omp-my-project
 $ sbx mcp add sbx-tools --command sbx-tools --args mcp                                          # scratch folders only
 $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--allow-root,$HOME/work
 $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--rex
+$ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--allow-sandbox,omp-sbx
 ```
 
 To change the flags later, remove the server with `sbx mcp rm sbx-tools`
-and add it again. See [Delegation](/docs/guides/delegation/) and the
+and add it again. Do the same after upgrading sbx-tools if
+`sbx mcp inspect sbx-tools` shows the old version's path: sbx stores the
+path `sbx-tools` resolved to when you added it. See [Delegation](/docs/guides/delegation/) and the
 [tools it gives agents](/docs/reference/mcp-tools/#delegation-mcp).
 
 ## sbx-tools op-mcp
@@ -382,7 +388,7 @@ checks only your shell and ends with a note saying so. See
 | `--allow-create-environment` | Let agents create Environments | Agents set up new Environments |
 | `--op-bin PATH` | The `op` to run, such as the 1Password CLI beta (needed for Environments) | Any use of Environments |
 | `--name NAME` | Name to register under (default `1password`), used with `--static-mcp` and `sbx mcp load` | A second server with other access |
-| `--replace` | Register again over an existing server of that name | After changing any flag |
+| `--replace` | Register again over an existing server of that name | After changing any flag, or after an upgrade when `sbx mcp inspect 1password` shows the old version's path (the server is registered as the first `sbx-tools` on `PATH`, by its full path) |
 | `--no-check` | Skip the check that the token and vaults work | You can't run the check now, for example offline |
 | `--dry-run` | Print the `sbx` commands instead of running them. Checks nothing | To preview, or to register by hand |
 
