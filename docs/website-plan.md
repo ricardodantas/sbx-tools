@@ -936,8 +936,10 @@ Acceptance:
 
 ### Phase 8: ship the docs
 
-- [ ] **8.1** Open a PR. `website.yml` runs, as `build`; the PR also
+- [x] **8.1** Open a PR. `website.yml` runs, as `build`; the PR also
   touches `README.md`, so no other workflow starts unless `cli/` changed.
+  Result: PR #7. Checks: `website.yml` `build` passed (24 s), `deploy`
+  skipped, plus the WIP app. No other workflow ran.
 - [ ] **8.2** Merge. `deploy` publishes.
 
 Acceptance:
