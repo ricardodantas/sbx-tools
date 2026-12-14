@@ -429,7 +429,10 @@ leave green.
   *Result:* `tests/sbx-tools-setup.test.sh` (7 tests) and
   `tests/install.test.sh` (4 tests, a fake release over `file://`) pass.
   Homebrew can't run it for the user: formulas may not write to the home
-  folder.
+  folder. (1.8.3) zsh reads `$ZDOTDIR/.zshrc` whenever ZDOTDIR is set, even
+  empty or relative; setup treats an empty ZDOTDIR or HOME as unset (an
+  empty one used to put `.zshrc` in the current folder) and leaves the rc
+  file alone, with a note, when ZDOTDIR is relative.
 - [x] **8.2** An agent skill, `skills/sbx-tools/SKILL.md`, covers setup,
   running, credentials, `sbxenv.yaml` and delegation; `sbx-tools setup`
   installs it with the skills CLI (skills.sh).

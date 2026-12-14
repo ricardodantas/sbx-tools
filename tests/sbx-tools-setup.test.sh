@@ -44,6 +44,47 @@ test_is_idempotent() {
   assert_contains "$T/out" "kit images already allowed"
 }
 
+# Runs setup from a scratch working folder with ZDOTDIR set to $1.
+run_setup_with_zdotdir() {
+  mkdir -p "$T/cwd"
+  (cd "$T/cwd" && env HOME="$T/home" ZDOTDIR="$1" SHELL=/bin/zsh PATH="/usr/bin:/bin" \
+    SBX_BIN="$T/sbx" SBX_TOOLS_NPX="$T/npx" "$SCRIPT" setup --no-sbx-settings --no-skill)
+}
+
+test_empty_zdotdir_uses_home() {
+  setup
+  run_setup_with_zdotdir "" > "$T/out"
+  assert_contains "$T/home/.zshrc" 'eval "$(sbx-tools shell-init)"'
+  assert_eq "$(ls -A "$T/cwd")" "" "nothing written to the working folder:"
+}
+
+test_absolute_zdotdir_gets_the_rc_file() {
+  setup
+  mkdir -p "$T/zdot"
+  run_setup_with_zdotdir "$T/zdot" > "$T/out"
+  assert_contains "$T/zdot/.zshrc" 'eval "$(sbx-tools shell-init)"'
+  assert_no_file "$T/home/.zshrc"
+}
+
+test_relative_zdotdir_is_left_alone() {
+  setup
+  run_setup_with_zdotdir "zdot" > "$T/out"
+  assert_contains "$T/out" "ZDOTDIR is a relative path"
+  assert_no_file "$T/home/.zshrc"
+  assert_eq "$(ls -A "$T/cwd")" "" "nothing written to the working folder:"
+}
+
+test_empty_home_is_refused() {
+  setup
+  mkdir -p "$T/cwd"
+  if (cd "$T/cwd" && env -u ZDOTDIR HOME= SHELL=/bin/zsh PATH="/usr/bin:/bin" \
+      "$SCRIPT" setup --no-sbx-settings --no-skill > "$T/out" 2>&1); then
+    fail "setup accepted an empty HOME"
+  fi
+  assert_contains "$T/out" "HOME is not set"
+  assert_eq "$(ls -A "$T/cwd")" "" "nothing written to the working folder:"
+}
+
 test_bash_gets_its_rc_file() {
   setup
   SH=/bin/bash run_setup > /dev/null
