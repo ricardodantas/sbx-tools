@@ -398,4 +398,88 @@ preview (e9) [write]"
   assert_not_contains "$T/calls" "create --help"
 }
 
+# --- op-mcp add: register with sbx
+
+# fake_sbx [REGISTERED-NAME...]: an sbx that records its calls in
+# $T/sbx-calls and lists the given servers.
+fake_sbx() {
+  local names
+  names=$(printf '%s\n' "$@" | jq -R . | jq -sc 'map(select(length>0)|{name:.})')
+  cat > "$T/bin/sbx" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" >> '$T/sbx-calls'
+[ "\$1 \$2" = "mcp ls" ] && echo '$names'
+exit 0
+SH
+  chmod +x "$T/bin/sbx"
+  ln -sf "$SCRIPT" "$T/bin/sbx-tools"
+}
+
+# add ARGS...: run `op-mcp add`, stdout to $T/out, stderr to $T/err.
+add() {
+  set +e
+  env HOME="$T/home" XDG_CACHE_HOME="$T/cache" PATH="$T/bin:$PATH" SBX_BIN="$T/bin/sbx" \
+    "$SCRIPT" op-mcp add "$@" > "$T/out" 2> "$T/err" < /dev/null
+  echo $? > "$T/rc"
+  set -e
+}
+
+REF='op://Private/sbx agents/credential'
+
+test_add_checks_then_registers() {
+  setup; fake_sbx
+  add --token-ref "$REF" --vault Agents --write-vault Agents
+  assert_eq "$(cat "$T/rc")" 0
+  assert_contains "$T/err" "OK: signed in as a service account. Vaults: Agents (read and write)."
+  assert_contains "$T/sbx-calls" "mcp add 1password --command $T/bin/sbx-tools --args op-mcp,--allow-write,--token-ref,$REF,--vault,Agents,--write-vault,Agents"
+  assert_contains "$T/out" "sbx run claude --static-mcp 1password"
+  # The check signs in as the service account read with your own op.
+  assert_contains "$T/calls" "read --no-newline $REF"
+  assert_contains "$T/calls" "whoami --format json"
+  for f in "$T/out" "$T/err" "$T/sbx-calls"; do assert_not_contains "$f" ops_from_ref; done
+}
+
+test_add_write_vault_joins_the_allowed_vaults() {
+  setup; fake_sbx
+  add --dry-run --token-ref "$REF" --vault Other --write-vault Agents --name web
+  assert_eq "$(cat "$T/rc")" 0
+  assert_contains "$T/out" "--vault,Other,--vault,Agents,--write-vault,Agents,--name,web'"
+  assert_no_file "$T/sbx-calls"
+  assert_no_file "$T/calls"
+}
+
+test_add_quotes_commas_for_sbx() {
+  setup; fake_sbx
+  add --dry-run --token-ref 'op://Private/a,b/credential'
+  assert_contains "$T/out" '--args '"'"'op-mcp,--token-ref,"op://Private/a,b/credential"'"'"
+}
+
+test_add_stops_when_the_check_fails() {
+  setup; fake_sbx
+  add --token-ref "$REF" --vault Missing
+  assert_eq "$(cat "$T/rc")" 2
+  assert_contains "$T/err" "--vault Missing: the service account can't see a vault"
+  assert_not_contains "$T/sbx-calls" "mcp add"
+}
+
+test_add_keeps_an_existing_registration_unless_replace() {
+  setup; fake_sbx 1password
+  add --token-ref "$REF"
+  assert_eq "$(cat "$T/rc")" 2
+  assert_contains "$T/err" "already has an MCP server called 1password"
+  assert_not_contains "$T/sbx-calls" "mcp add"
+  assert_no_file "$T/calls"
+  add --token-ref "$REF" --replace
+  assert_eq "$(cat "$T/rc")" 0
+  assert_eq "$(grep -E '^mcp (rm|add)' "$T/sbx-calls" | cut -d' ' -f1-4 | tr '\n' ';')" "mcp rm --force 1password;mcp add 1password --command;"
+  assert_contains "$T/out" "sbx mcp unload 1password --sandbox NAME"
+}
+
+test_add_needs_a_token_source() {
+  setup; fake_sbx
+  add --vault Agents
+  assert_eq "$(cat "$T/rc")" 2
+  assert_contains "$T/err" "--token-ref"
+}
+
 run_tests

@@ -1,7 +1,8 @@
 # Plan: 1Password for sandboxed agents (`sbx-tools op-mcp`)
 
 Status: **built** (CLI 1.6.0); since CLI 1.7.0 **no tool returns a secret
-value** (D-OP11, phase 6). Written and carried out on 2026-12-14. The user guide is
+value** (D-OP11, phase 6), and since 1.8.0 `sbx-tools op-mcp add`
+registers it (phase 7). Written and carried out on 2026-12-14. The user guide is
 [1password-mcp.md](1password-mcp.md); this page is the design and what each
 phase found.
 
@@ -287,6 +288,30 @@ sbx-tools op-mcp [--token-ref op://...] [--token-file PATH]
   `op run` / `op inject` outside the sandbox); D-OP5 now rules out `op` in
   the sandbox. Released as `cli-v1.7.0` (GitHub release, crates.io,
   Homebrew tap) with every job green.
+
+### Phase 7: one command to register (CLI 1.8.0)
+
+Registering meant writing the server's flags as one comma list inside
+`sbx mcp add --args`, plus `--allow-write` beside every write flag, and
+mistakes only showed when a sandbox first used the server.
+
+- [x] **7.1** `sbx-tools op-mcp add` takes the server's flags as normal
+  flags, runs the server's own start-up checks (token, service account,
+  vaults, `write_items`) without serving, then runs `sbx mcp add` with the
+  `--args` list built for it: CSV-quoted values, `--allow-write` implied by
+  any write flag, write vaults added to `--vault`, `--op-bin` and
+  `--token-file` made absolute, and `--command` the `sbx-tools` on `PATH`
+  (a link that survives upgrades). It refuses an existing name unless
+  `--replace`; `--dry-run` prints the commands; `--no-check` skips the
+  check. `sbx-tools op-mcp` with flags and no subcommand is still the
+  server, so existing registrations keep working.
+  *Result:* six tests in `tests/sbx-tools-op-mcp.test.sh` with a fake `sbx`
+  (check then register; write vault joins the allowed list; CSV quoting;
+  no registration when the check fails; existing name and `--replace`; a
+  token source is required). The token never reaches the output.
+- [x] **7.2** The guide's setup uses `add`, and a new section, "What to ask
+  your agent", gives prompts to try. README and skill updated.
+- [ ] **7.3** Release as CLI 1.8.0.
 
 ## Risks
 

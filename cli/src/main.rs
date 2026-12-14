@@ -110,46 +110,105 @@ enum Cmd {
         #[arg(long)]
         rex: bool,
     },
-    /// MCP server (stdio) that gives sandboxed agents 1Password through a
-    /// service account; the token stays on the host. Register it:
-    /// sbx mcp add 1password --command sbx-tools --args op-mcp,--token-ref,op://Private/item/credential,--vault,Agents
-    #[command(name = "op-mcp")]
+    /// 1Password for sandboxed agents through a service account; agents
+    /// never see a secret value or the token. Register it with sbx:
+    /// sbx-tools op-mcp add --token-ref "op://Private/sbx agents/credential" --vault Agents
+    /// (`sbx-tools op-mcp` with no subcommand is the server sbx starts.)
+    #[command(name = "op-mcp", args_conflicts_with_subcommands = true)]
     OpMcp {
-        /// 1Password reference to the service account token, read with your
-        /// own `op` when the server starts
-        #[arg(long, value_name = "op://...", conflicts_with = "token_file")]
-        token_ref: Option<String>,
-        /// File holding the service account token (mode 0600)
-        #[arg(long, value_name = "PATH")]
-        token_file: Option<PathBuf>,
-        /// Vault agents may use, by name or ID (repeatable; default: every
-        /// vault the service account sees)
-        #[arg(long = "vault", value_name = "NAME")]
-        vaults: Vec<String>,
-        /// Environment agents may use, by name or ID (repeatable; default:
-        /// every Environment the service account sees)
-        #[arg(long = "environment", value_name = "NAME")]
-        environments: Vec<String>,
-        /// Turn on the write tools (with --write-vault, --write-environment
-        /// or --allow-create-environment). Nothing can be deleted.
-        #[arg(long)]
-        allow_write: bool,
-        /// Vault agents may create and update items in (repeatable)
-        #[arg(long = "write-vault", value_name = "NAME")]
-        write_vaults: Vec<String>,
-        /// Environment agents may set variables in (repeatable)
-        #[arg(long = "write-environment", value_name = "NAME")]
-        write_environments: Vec<String>,
-        /// Let agents create Environments (and set their variables)
-        #[arg(long)]
-        allow_create_environment: bool,
-        /// The `op` to run, e.g. the 1Password CLI beta for Environments
-        #[arg(long, value_name = "PATH")]
-        op_bin: Option<PathBuf>,
-        /// Label for this server in the audit log
-        #[arg(long)]
-        name: Option<String>,
+        #[command(subcommand)]
+        action: Option<OpMcpAction>,
+        #[command(flatten)]
+        serve: Box<OpServeArgs>,
     },
+}
+
+#[derive(Subcommand)]
+enum OpMcpAction {
+    /// Register the 1Password server with sbx (`sbx mcp add`) after checking
+    /// that the token and vaults work. Any --write-* flag turns writes on.
+    Add(Box<OpAddArgs>),
+}
+
+#[derive(clap::Args)]
+struct OpServeArgs {
+    /// 1Password reference to the service account token, read with your
+    /// own `op` when the server starts
+    #[arg(long, value_name = "op://...", conflicts_with = "token_file")]
+    token_ref: Option<String>,
+    /// File holding the service account token (mode 0600)
+    #[arg(long, value_name = "PATH")]
+    token_file: Option<PathBuf>,
+    /// Vault agents may use, by name or ID (repeatable; default: every
+    /// vault the service account sees)
+    #[arg(long = "vault", value_name = "NAME")]
+    vaults: Vec<String>,
+    /// Environment agents may use, by name or ID (repeatable; default:
+    /// every Environment the service account sees)
+    #[arg(long = "environment", value_name = "NAME")]
+    environments: Vec<String>,
+    /// Turn on the write tools (with --write-vault, --write-environment
+    /// or --allow-create-environment). Nothing can be deleted.
+    #[arg(long)]
+    allow_write: bool,
+    /// Vault agents may create and update items in (repeatable)
+    #[arg(long = "write-vault", value_name = "NAME")]
+    write_vaults: Vec<String>,
+    /// Environment agents may set variables in (repeatable)
+    #[arg(long = "write-environment", value_name = "NAME")]
+    write_environments: Vec<String>,
+    /// Let agents create Environments (and set their variables)
+    #[arg(long)]
+    allow_create_environment: bool,
+    /// The `op` to run, e.g. the 1Password CLI beta for Environments
+    #[arg(long, value_name = "PATH")]
+    op_bin: Option<PathBuf>,
+    /// Label for this server in the audit log
+    #[arg(long)]
+    name: Option<String>,
+}
+
+#[derive(clap::Args)]
+#[command(group = clap::ArgGroup::new("token").required(true).args(["token_ref", "token_file"]))]
+struct OpAddArgs {
+    /// 1Password reference to the service account token, for example
+    /// "op://Private/sbx agents/credential"
+    #[arg(long, value_name = "op://...")]
+    token_ref: Option<String>,
+    /// File holding the service account token (mode 0600) instead
+    #[arg(long, value_name = "PATH")]
+    token_file: Option<PathBuf>,
+    /// Vault agents may look in (repeatable; default: every vault the
+    /// service account sees)
+    #[arg(long = "vault", value_name = "NAME")]
+    vaults: Vec<String>,
+    /// Vault agents may also create and update items in (repeatable)
+    #[arg(long = "write-vault", value_name = "NAME")]
+    write_vaults: Vec<String>,
+    /// Environment agents may look in (repeatable; default: all)
+    #[arg(long = "environment", value_name = "NAME")]
+    environments: Vec<String>,
+    /// Environment agents may also set variables in (repeatable)
+    #[arg(long = "write-environment", value_name = "NAME")]
+    write_environments: Vec<String>,
+    /// Let agents create Environments
+    #[arg(long)]
+    allow_create_environment: bool,
+    /// The `op` to run, e.g. the 1Password CLI beta (needed for Environments)
+    #[arg(long, value_name = "PATH")]
+    op_bin: Option<PathBuf>,
+    /// Name to register under, used with --static-mcp and sbx mcp load
+    #[arg(long, default_value = "1password")]
+    name: String,
+    /// Register again over an existing server of that name
+    #[arg(long)]
+    replace: bool,
+    /// Skip the check that the token and vaults work
+    #[arg(long)]
+    no_check: bool,
+    /// Print the sbx commands instead of running them
+    #[arg(long)]
+    dry_run: bool,
 }
 
 pub fn log(msg: &str) {
@@ -211,27 +270,41 @@ fn real_main() -> Result<()> {
         }),
         Cmd::Mcp { allow_roots, rex } => mcp::serve(mcp::Options { allow_roots, rex }),
         Cmd::OpMcp {
-            token_ref,
-            token_file,
-            vaults,
-            environments,
-            allow_write,
-            write_vaults,
-            write_environments,
-            allow_create_environment,
-            op_bin,
-            name,
+            action: Some(OpMcpAction::Add(a)),
+            ..
+        } => op_mcp::add(op_mcp::AddOptions {
+            server: op_mcp::Options {
+                token_ref: a.token_ref,
+                token_file: a.token_file,
+                vaults: a.vaults,
+                environments: a.environments,
+                allow_write: !a.write_vaults.is_empty()
+                    || !a.write_environments.is_empty()
+                    || a.allow_create_environment,
+                write_vaults: a.write_vaults,
+                write_environments: a.write_environments,
+                allow_create_environment: a.allow_create_environment,
+                op_bin: a.op_bin,
+                name: Some(a.name),
+            },
+            replace: a.replace,
+            check: !a.no_check,
+            dry_run: a.dry_run,
+        }),
+        Cmd::OpMcp {
+            action: None,
+            serve: s,
         } => op_mcp::serve(op_mcp::Options {
-            token_ref,
-            token_file,
-            vaults,
-            environments,
-            allow_write,
-            write_vaults,
-            write_environments,
-            allow_create_environment,
-            op_bin,
-            name,
+            token_ref: s.token_ref,
+            token_file: s.token_file,
+            vaults: s.vaults,
+            environments: s.environments,
+            allow_write: s.allow_write,
+            write_vaults: s.write_vaults,
+            write_environments: s.write_environments,
+            allow_create_environment: s.allow_create_environment,
+            op_bin: s.op_bin,
+            name: s.name,
         }),
         Cmd::Setup {
             no_modify_rc,

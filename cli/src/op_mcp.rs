@@ -249,6 +249,17 @@ struct Server {
 }
 
 pub fn serve(opts: Options) -> Result<()> {
+    let (server, config_dir) = open(opts)?;
+    let result = mcp_common::serve(server);
+    let _ = std::fs::remove_dir_all(&config_dir);
+    result
+}
+
+/// Check the flags, read the token, sign in as the service account and
+/// resolve the vaults: everything `serve` does before it reads requests.
+/// Returns the server and its private config folder, which the caller
+/// removes when done.
+fn open(opts: Options) -> Result<(Arc<Server>, PathBuf)> {
     if !opts.allow_write {
         if !opts.write_vaults.is_empty()
             || !opts.write_environments.is_empty()
@@ -284,9 +295,228 @@ pub fn serve(opts: Options) -> Result<()> {
         path: std::env::var_os("PATH"),
         tmpdir: std::env::var_os("TMPDIR"),
     };
-    let result = start(opts, op, dir.join("audit.log")).and_then(mcp_common::serve);
-    let _ = std::fs::remove_dir_all(&config_dir);
-    result
+    match start(opts, op, dir.join("audit.log")) {
+        Ok(server) => Ok((server, config_dir)),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&config_dir);
+            Err(e)
+        }
+    }
+}
+
+pub struct AddOptions {
+    pub server: Options,
+    pub replace: bool,
+    pub check: bool,
+    pub dry_run: bool,
+}
+
+/// `sbx-tools op-mcp add`: check the setup, then `sbx mcp add` the server
+/// with the right `--args`, so nobody writes that comma list by hand.
+pub fn add(mut a: AddOptions) -> Result<()> {
+    let o = &mut a.server;
+    let name = o.name.clone().unwrap_or_else(|| "1password".into());
+    if let Some(r) = &o.token_ref {
+        Reference::parse(r).map_err(|e| anyhow!("--token-ref: {e}"))?;
+    }
+    // sbx starts the server from its daemon, in another folder.
+    for p in [&mut o.token_file, &mut o.op_bin].into_iter().flatten() {
+        if p.components().count() > 1 || p.is_absolute() {
+            *p = std::path::absolute(&*p)?;
+        }
+    }
+    // A write vault must also be an allowed one.
+    if !o.vaults.is_empty() {
+        for w in o.write_vaults.clone() {
+            if !o.vaults.contains(&w) {
+                o.vaults.push(w);
+            }
+        }
+    }
+    let args = server_args(o, &name);
+    let sbx = crate::run::sbx_bin();
+    let command = self_path()?;
+    let add_cmd = [
+        sbx.clone(),
+        "mcp".into(),
+        "add".into(),
+        name.clone(),
+        "--command".into(),
+        command.to_string_lossy().into_owned(),
+        "--args".into(),
+        csv_join(&args),
+    ];
+    if a.dry_run {
+        if a.replace {
+            println!("+ {}", shell_words(&[&sbx, "mcp", "rm", "--force", &name]));
+        }
+        let words: Vec<&str> = add_cmd.iter().map(String::as_str).collect();
+        println!("+ {}", shell_words(&words));
+        return Ok(());
+    }
+    let exists = registered(&sbx)?.contains(&name);
+    if exists && !a.replace {
+        bail!(
+            "sbx already has an MCP server called {name}. Add --replace to register it again, or --name to pick another name"
+        );
+    }
+    if a.check {
+        eprintln!("Checking the service account and vaults...");
+        let (server, config_dir) = open(clone_options(o))?;
+        let _ = std::fs::remove_dir_all(&config_dir);
+        eprintln!("{}", server.summary());
+    }
+    if exists {
+        run_sbx(&[&sbx, "mcp", "rm", "--force", &name])?;
+    }
+    let words: Vec<&str> = add_cmd.iter().map(String::as_str).collect();
+    run_sbx(&words)?;
+    println!(
+        "Registered {name}. Use it in a new sandbox:\n  sbx run claude --static-mcp {name}\nor in one that runs:\n  sbx mcp load {name} --sandbox NAME"
+    );
+    if exists {
+        println!(
+            "Sandboxes that had {name} loaded lose it until you load it again: sbx mcp unload {name} --sandbox NAME, then sbx mcp load {name} --sandbox NAME"
+        );
+    }
+    println!(
+        "A sandbox created without --static-mcp can add any registered server itself, this one included."
+    );
+    Ok(())
+}
+
+fn clone_options(o: &Options) -> Options {
+    Options {
+        token_ref: o.token_ref.clone(),
+        token_file: o.token_file.clone(),
+        vaults: o.vaults.clone(),
+        environments: o.environments.clone(),
+        allow_write: o.allow_write,
+        write_vaults: o.write_vaults.clone(),
+        write_environments: o.write_environments.clone(),
+        allow_create_environment: o.allow_create_environment,
+        op_bin: o.op_bin.clone(),
+        name: o.name.clone(),
+    }
+}
+
+/// The server's own flags, as `sbx mcp add --args` takes them.
+fn server_args(o: &Options, name: &str) -> Vec<String> {
+    let mut v = vec!["op-mcp".to_string()];
+    let mut push = |flag: &str, value: String| {
+        v.push(flag.into());
+        v.push(value);
+    };
+    if let Some(r) = &o.token_ref {
+        push("--token-ref", r.clone());
+    }
+    if let Some(f) = &o.token_file {
+        push("--token-file", f.to_string_lossy().into_owned());
+    }
+    for x in &o.vaults {
+        push("--vault", x.clone());
+    }
+    for x in &o.environments {
+        push("--environment", x.clone());
+    }
+    for x in &o.write_vaults {
+        push("--write-vault", x.clone());
+    }
+    for x in &o.write_environments {
+        push("--write-environment", x.clone());
+    }
+    if let Some(b) = &o.op_bin {
+        push("--op-bin", b.to_string_lossy().into_owned());
+    }
+    if name != "1password" {
+        push("--name", name.to_string());
+    }
+    if o.allow_create_environment {
+        v.insert(1, "--allow-create-environment".into());
+    }
+    if o.allow_write {
+        v.insert(1, "--allow-write".into());
+    }
+    v
+}
+
+/// sbx reads `--args` as one CSV record: quote a value with a comma or a
+/// quote in it.
+fn csv_join(args: &[String]) -> String {
+    args.iter()
+        .map(|a| {
+            if a.contains([',', '"', '\n']) {
+                format!("\"{}\"", a.replace('"', "\"\""))
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn shell_words(words: &[&str]) -> String {
+    words
+        .iter()
+        .map(|w| {
+            if !w.is_empty()
+                && w.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_./:=@,+".contains(c))
+            {
+                w.to_string()
+            } else {
+                format!("'{}'", w.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// This program as sbx should start it: the `sbx-tools` on PATH (a stable
+/// path, such as Homebrew's link, that survives upgrades), else this binary.
+fn self_path() -> Result<PathBuf> {
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let p = dir.join("sbx-tools");
+            if p.is_file() && p.is_absolute() {
+                return Ok(p);
+            }
+        }
+    }
+    std::env::current_exe().context("cannot find the sbx-tools binary")
+}
+
+/// Names of the MCP servers sbx has registered.
+fn registered(sbx: &str) -> Result<Vec<String>> {
+    let out = Command::new(sbx)
+        .args(["mcp", "ls", "--json"])
+        .output()
+        .with_context(|| format!("cannot run {sbx}"))?;
+    if !out.status.success() {
+        bail!(
+            "sbx mcp ls failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    Ok(v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s["name"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+fn run_sbx(words: &[&str]) -> Result<()> {
+    let status = Command::new(words[0])
+        .args(&words[1..])
+        .status()
+        .with_context(|| format!("cannot run {}", words[0]))?;
+    if !status.success() {
+        bail!("{} failed", shell_words(words));
+    }
+    Ok(())
 }
 
 /// Check the account, resolve the vault lists, build the server.
@@ -571,6 +801,42 @@ const CATEGORIES: [(&str, &str); 5] = [
 ];
 
 impl Server {
+    /// What agents will reach, for `add` to show before registering.
+    fn summary(&self) -> String {
+        let vaults: Vec<String> = self
+            .vaults
+            .iter()
+            .map(|v| {
+                if self.write_vaults.contains(&v.id) {
+                    format!("{} (read and write)", v.name)
+                } else {
+                    format!("{} (read)", v.name)
+                }
+            })
+            .collect();
+        let mut out = format!(
+            "OK: signed in as a service account. Vaults: {}.",
+            if vaults.is_empty() {
+                "none".into()
+            } else {
+                vaults.join(", ")
+            }
+        );
+        if !self.environments.is_empty() {
+            out += &format!(" Environments: {}.", self.environments.join(", "));
+        }
+        if !self.write_environments.is_empty() {
+            out += &format!(
+                " Writable Environments: {}.",
+                self.write_environments.join(", ")
+            );
+        }
+        if self.allow_create_environment {
+            out += " Agents may create Environments.";
+        }
+        out
+    }
+
     /// One audit line: what was asked and how it ended, never a value.
     fn log(&self, tool: &str, args: &Value, outcome: &str) {
         let mut entry = json!({

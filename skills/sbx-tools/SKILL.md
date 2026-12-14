@@ -95,11 +95,13 @@ there is no tool for it and no flag to add one. Full guide: `docs/1password-mcp.
 the sbx-tools repo. On the host, once (the user creates the service
 account and stores its token in 1Password):
 
-`sbx mcp add 1password --command sbx-tools --args "op-mcp,--token-ref,op://Private/<item>/credential,--vault,<vault>"`
+`sbx-tools op-mcp add --token-ref "op://Private/<item>/credential" --vault <vault>`
 
-Add `--allow-write --write-vault <vault>` for item writes,
+It checks the token and vaults, then runs `sbx mcp add` (`--dry-run`
+prints that command). Add `--write-vault <vault>` for item writes,
 `--op-bin <1Password CLI beta>` for Environments, `--allow-create-environment`
-or `--write-environment <name>` for Environment writes. Then start the
+or `--write-environment <name>` for Environment writes, and `--replace`
+to change an existing registration. Then start the
 sandbox with `--static-mcp 1password` or `sbx mcp load 1password --sandbox
 <name>`. Warn the user that a sandbox created **without** `--static-mcp`
 can add any registered server itself (sbx's `mcp-add`), this one included.

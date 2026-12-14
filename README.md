@@ -350,17 +350,21 @@ sessions, nothing can be deleted, and every call goes to an audit log
 without values.
 
 ```console
-$ sbx mcp add 1password --command sbx-tools \
-    --args "op-mcp,--token-ref,op://Private/sbx agents service account/credential,--vault,Agents"
+$ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" --vault Agents
 $ sbx run claude --static-mcp 1password
 ```
+
+`add` checks the token and vaults, then registers the server with sbx. In
+the sandbox, ask in plain words: "find the Stripe test key in 1Password and
+put its reference in `.env.op`", then run `op run --env-file .env.op -- npm
+test` on the host.
 
 A sandbox created without `--static-mcp` can add any registered server on
 its own, this one included, so read
 [who can use it](docs/1password-mcp.md#4-who-can-use-it) first. The
 [1Password guide](docs/1password-mcp.md) covers the service account,
-writes, Environments (which need the 1Password CLI beta), examples and
-troubleshooting.
+writes, Environments (which need the 1Password CLI beta), prompts to try,
+examples and troubleshooting.
 
 ## Agent skill
 
