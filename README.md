@@ -382,10 +382,10 @@ server takes the service account token from one of three places:
 - **A file** only you can read (mode 0600): `--token-file
   ~/.config/sbx-tools/op-token`, for when the unlock prompt per sandbox is
   too often.
-- **`OP_SERVICE_ACCOUNT_TOKEN`** in the server's environment, when another
-  MCP client starts `sbx-tools op-mcp` itself. Started by sbx, that's the sbx
-  daemon's environment, not your shell's, and `add` needs one of the other
-  two.
+- **`OP_SERVICE_ACCOUNT_TOKEN`**, when you pass neither flag (`sbx-tools
+  op-mcp add --vault Agents`). `add` checks it from your shell and registers
+  no token flag; the server then reads it from the sbx daemon's environment,
+  not your shell's, so the daemon must have been started with it set.
 
 In the sandbox, ask in plain words: "find the Stripe test key in 1Password and
 put its reference in `.env.op`", then run `op run --env-file .env.op -- npm

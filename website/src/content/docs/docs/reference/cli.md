@@ -336,16 +336,23 @@ $ OP_SERVICE_ACCOUNT_TOKEN="$(op read "op://Private/sbx agents service account/c
 ```console
 $ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" --vault Agents
 $ sbx-tools op-mcp add --token-file ~/.config/sbx-tools/op-token --vault Agents --write-vault Agents
+$ sbx-tools op-mcp add --vault Agents     # token in OP_SERVICE_ACCOUNT_TOKEN
 ```
 
 Checks the token and vaults, then registers the server with `sbx mcp add`.
-Any `--write-*` flag turns writes on. One of `--token-ref` and
-`--token-file` is required: `add` can't use `OP_SERVICE_ACCOUNT_TOKEN`.
+Any `--write-*` flag turns writes on. The token comes from `--token-ref`,
+`--token-file` (not both) or, with neither, `OP_SERVICE_ACCOUNT_TOKEN`;
+`add` stops if that is unset or empty. With the variable, the server is
+registered with no token flag and reads it from the sbx daemon's
+environment, so the daemon must have been started with it set; `add`
+checks only your shell and ends with a note saying so. See
+[Give it the token](/docs/guides/1password/#with-sbx).
 
 | Flag | Effect | When to use it |
 | --- | --- | --- |
 | `--token-ref op://...` | Reference to the service account token | The default way to give the token |
 | `--token-file PATH` | File holding the token (mode 0600), instead. Stored as an absolute path | The unlock prompt per sandbox is too often |
+| neither | Use `OP_SERVICE_ACCOUNT_TOKEN`: checked from your shell, read by the server from the sbx daemon's environment | The daemon was started with the variable set |
 | `--vault NAME` | Vault agents may look in. Repeatable; default every vault the service account sees | Always, to name the vaults agents get |
 | `--write-vault NAME` | Vault agents may also create and update items in. Repeatable; added to the `--vault` list | Agents store new keys or generated values |
 | `--environment NAME` | Environment agents may look in. Repeatable; default all | To narrow Environments |

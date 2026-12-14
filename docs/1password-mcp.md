@@ -132,7 +132,7 @@ The server takes the service account token from the first of these:
 | --- | --- | --- |
 | **1Password item** (`--token-ref`), recommended | Almost always | Your own `op` reads it once per sandbox, so 1Password may ask you to unlock it (120 seconds to answer) |
 | **File** (`--token-file`) | The unlock prompt per sandbox is too often, or nobody is at the host | The token sits on disk; the file must be mode 0600 |
-| **`OP_SERVICE_ACCOUNT_TOKEN`** | Another MCP client starts `sbx-tools op-mcp` and has the token in its environment | Under sbx it's the sbx daemon's environment, not your shell's; `add` doesn't take it |
+| **`OP_SERVICE_ACCOUNT_TOKEN`** | Another MCP client starts `sbx-tools op-mcp` with the token in its environment, or sbx's daemon was started with it set | Under sbx the server reads the sbx daemon's environment, not your shell's; `add` uses it when you pass neither flag |
 
 The item is the example above. A file:
 
@@ -153,14 +153,29 @@ a quick test by hand (Ctrl-C stops it):
 $ OP_SERVICE_ACCOUNT_TOKEN="$(op read "op://Private/sbx agents service account/credential")" sbx-tools op-mcp --vault Agents
 ```
 
-With sbx, use the item or the file. `sbx mcp add` has no option to set a
-variable for a local server, and the server sees the sbx daemon's
-environment from when the daemon started (plan probe 0.1). Neither sbx's
-help nor Docker's docs say whether `sbx daemon restart` takes your shell's
-environment, and it isn't tested here. A server registered by hand without
-a token flag (`sbx mcp add 1password --command sbx-tools --args
-op-mcp,--vault,Agents`) whose tools don't show up in a sandbox didn't get
-the variable.
+`add` takes the variable too. In a shell where it is set, leave out both
+token flags:
+
+```console
+$ sbx-tools op-mcp add --vault Agents
+```
+
+`add` checks the token from the variable, then registers the server with
+no token flag (`--args op-mcp,--vault,Agents`), so the token never goes
+into the registration. Without the variable, or with it empty, `add` stops
+and names the three options.
+
+The server, though, reads the variable later, from the sbx daemon's
+environment as it was when the daemon started (plan probe 0.1), not from
+the shell where you ran `add`; `sbx mcp add` has no option to set a
+variable for a local server. `add` can only check your shell, so it ends
+with a note that the daemon must have been started with the variable set.
+Neither sbx's help nor Docker's docs say how to give the daemon a variable
+(or whether `sbx daemon restart` takes your shell's), and it isn't tested
+here. A daemon that has the token also passes it to every other local MCP
+server it starts. If the tools don't show up in a sandbox, the daemon
+didn't have the variable: register again with `--replace` and
+`--token-ref` or `--token-file`.
 
 ### Writes and Environments
 
@@ -405,6 +420,7 @@ A sandbox without a fixed set could still add either (see
 | --- | --- | --- |
 | `--token-ref op://...` | Read the service account token with your own `op` when the server starts | The default way to give the token |
 | `--token-file PATH` | Read it from a file only you can read (mode 0600) instead | The unlock prompt per sandbox is too often |
+| neither | Use `OP_SERVICE_ACCOUNT_TOKEN`: `add` checks it from your shell, the server reads it from the sbx daemon's environment | The daemon was started with the variable set |
 | `--vault NAME` | Allow this vault (name or ID); repeat for more. Without it, every vault the service account sees | Always, to name the vaults agents get |
 | `--write-vault NAME` | Also let agents create and update items in this vault; repeat for more. The service account needs `write_items` there | Agents store new keys or generated values |
 | `--environment NAME` | Allow this Environment (name or ID); repeat for more. Without it, every Environment the service account sees | To narrow Environments |
@@ -419,9 +435,9 @@ A sandbox without a fixed set could still add either (see
 `add` registers `sbx-tools op-mcp` with the same flags (plus
 `--allow-write` when any write flag is given), which is the server sbx
 runs. You can also register that by hand with `sbx mcp add NAME --command
-sbx-tools --args "op-mcp,..."`; without a token flag it takes
-`OP_SERVICE_ACCOUNT_TOKEN` from the sbx daemon's environment (see
-[Where the token comes from](#where-the-token-comes-from)).
+sbx-tools --args "op-mcp,..."`. Without a token flag, either way, the
+server takes `OP_SERVICE_ACCOUNT_TOKEN` from the sbx daemon's environment
+(see [Where the token comes from](#where-the-token-comes-from)).
 
 ## How your secrets are protected
 

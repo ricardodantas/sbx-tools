@@ -59,8 +59,9 @@ the sandbox with `op run` or `op inject`.
    `add` reads the token, signs in as the service account and checks the
    vaults before it registers anything, so a wrong reference or vault name
    shows up here. Then it runs `sbx mcp add` for you. To keep the token in
-   a file instead, see [Give it the token](#give-it-the-token); for other
-   access, [Choose the flags](#choose-the-flags).
+   a file or in `OP_SERVICE_ACCOUNT_TOKEN` instead, see
+   [Give it the token](#give-it-the-token); for other access,
+   [Choose the flags](#choose-the-flags).
 
 4. **Turn it on for a sandbox:**
 
@@ -88,7 +89,7 @@ these it's given:
 | --- | --- | --- |
 | **1Password item** (`--token-ref`), recommended | Almost always. The token stays in your vault. | Your own `op` reads it when sbx starts the server, once per sandbox, so 1Password may ask you to unlock it. You have 120 seconds to answer. |
 | **File** (`--token-file`) | The unlock prompt per sandbox is too often, or nobody is at the host to answer it. | The token sits on disk. The file must be mode 0600, or the server won't start. |
-| **Environment variable** (`OP_SERVICE_ACCOUNT_TOKEN`) | Another MCP client, not sbx, starts the server and already has the token in its environment. | With sbx it's the sbx daemon's environment, not your shell's. `add` doesn't take it. |
+| **Environment variable** (`OP_SERVICE_ACCOUNT_TOKEN`) | Another MCP client starts the server with the token in its environment, or sbx's daemon was started with it set. | With sbx, the server reads the sbx daemon's environment, not your shell's. `add` uses it when you pass neither flag. |
 
 ### 1Password item (recommended)
 
@@ -149,20 +150,35 @@ $ OP_SERVICE_ACCOUNT_TOKEN="$(op read "op://Private/sbx agents service account/c
 That starts the server on stdin and stdout; a token or vault problem shows
 up at once. Press Ctrl-C to stop it.
 
-With sbx, prefer the other two. `sbx-tools op-mcp add` requires
-`--token-ref` or `--token-file`, and `sbx mcp add` has no option to set a
-variable for a local server. sbx starts the server from its daemon, so the
-server sees the **daemon's** environment from when the daemon started, not
-the shell where you ran `sbx mcp add`. Neither sbx's help nor Docker's docs
-say whether `sbx daemon restart` takes your shell's environment, and
-sbx-tools hasn't tested it. If you register by hand anyway:
+#### With sbx
+
+`add` takes the variable too. In a shell where `OP_SERVICE_ACCOUNT_TOKEN`
+is set, leave out both token flags:
 
 ```console
-$ sbx mcp add 1password --command sbx-tools --args op-mcp,--vault,Agents
+$ sbx-tools op-mcp add --vault Agents
 ```
 
-then load it in a sandbox. If the tools don't show up, the daemon didn't
-have the variable: register with `--token-ref` or `--token-file` instead.
+`add` checks the token from the variable, as it would one from a flag, then
+registers the server with no token flag.
+
+The token never goes into the registration: sbx stores only
+`op-mcp,--vault,Agents`. Without the variable, or with it empty, `add`
+stops and names the three options.
+
+The catch is where the server finds the token later. sbx starts the server
+from its daemon, so the server sees the **daemon's** environment from when
+the daemon started, not the shell where you ran `add`, and `sbx mcp add`
+has no option to set a variable for a local server. `add` can only check
+your shell, so it ends with a note saying the daemon must have been started
+with the variable set. Neither sbx's help nor Docker's docs say how to give
+the daemon a variable (or whether `sbx daemon restart` takes your shell's),
+and sbx-tools hasn't tested it. A daemon that has the token also passes it
+to every other local MCP server it starts.
+
+If the tools don't show up in a sandbox, the daemon didn't have the
+variable: register again with `--replace` and `--token-ref` or
+`--token-file`.
 
 ## Choose the flags
 
@@ -298,7 +314,7 @@ $ op run --env-file .env.op -- npm test
 | Symptom | Fix |
 | --- | --- |
 | "the token is not a 1Password service account" | Point `--token-ref` or `--token-file` at the service account token. |
-| "no service account token" | Pass `--token-ref` or `--token-file`. With sbx, `OP_SERVICE_ACCOUNT_TOKEN` comes from the sbx daemon's environment, not your shell's. |
+| "no service account token" | Pass `--token-ref` or `--token-file`, or set `OP_SERVICE_ACCOUNT_TOKEN`. With sbx, the server reads that variable from the sbx daemon's environment, not your shell's. |
 | "--token-file PATH can be read by others" | `chmod 600 PATH`. |
 | "--write-vault X: the service account can't write items in X" | Create a service account with `--vault X:read_items,write_items`. |
 | "writes to vault X are off" | Register again with `--write-vault X` and `--replace`. |
