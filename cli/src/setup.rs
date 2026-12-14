@@ -10,7 +10,9 @@
 //!    for every coding agent it detects. Needs `npx`; skipped without it.
 
 use crate::run::sbx_bin;
+use crate::stage::home;
 use anyhow::{Context, Result, bail};
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -52,25 +54,36 @@ fn say(msg: &str) {
     println!("  {msg}");
 }
 
-fn home() -> Result<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .context("HOME is not set")
+/// Where setup adds the shell-init line.
+#[derive(Debug, PartialEq)]
+enum Rc {
+    File(PathBuf),
+    /// A shell shell-init doesn't support.
+    Unsupported,
+    /// zsh with a relative ZDOTDIR (its value), which setup leaves alone.
+    RelativeZdotdir(PathBuf),
 }
 
-/// The rc file for SHELL, or None for a shell shell-init doesn't support.
-fn rc_file(shell: &str, home: &Path) -> Option<PathBuf> {
-    match Path::new(shell).file_name()?.to_str()? {
-        "zsh" => Some(
-            std::env::var_os("ZDOTDIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.to_path_buf())
-                .join(".zshrc"),
-        ),
+/// The rc file for SHELL. `zdotdir` is $ZDOTDIR, passed in so tests don't
+/// have to change the process environment.
+fn rc_file(shell: &str, home: &Path, zdotdir: Option<&OsStr>) -> Rc {
+    let name = Path::new(shell).file_name().and_then(OsStr::to_str);
+    match name {
+        // zsh reads "$ZDOTDIR/.zshrc" whenever ZDOTDIR is set, so an empty
+        // one makes zsh read /.zshrc; it is treated as unset here, as the
+        // `${ZDOTDIR:-$HOME}` in the docs says, rather than writing a
+        // relative `.zshrc` into the current folder. A relative ZDOTDIR is
+        // resolved by zsh against the folder each new shell starts in, so
+        // there is no one file to write: setup refuses instead of guessing.
+        Some("zsh") => match zdotdir.filter(|d| !d.is_empty()).map(Path::new) {
+            None => Rc::File(home.join(".zshrc")),
+            Some(dir) if dir.is_absolute() => Rc::File(dir.join(".zshrc")),
+            Some(dir) => Rc::RelativeZdotdir(dir.to_path_buf()),
+        },
         // macOS terminals open login shells, which read ~/.bash_profile.
-        "bash" if cfg!(target_os = "macos") => Some(home.join(".bash_profile")),
-        "bash" => Some(home.join(".bashrc")),
-        _ => None,
+        Some("bash") if cfg!(target_os = "macos") => Rc::File(home.join(".bash_profile")),
+        Some("bash") => Rc::File(home.join(".bashrc")),
+        _ => Rc::Unsupported,
     }
 }
 
@@ -81,12 +94,22 @@ fn shell_rc(o: &Options) -> Result<()> {
         .clone()
         .or_else(|| std::env::var("SHELL").ok())
         .unwrap_or_default();
-    let Some(rc) = rc_file(&shell, &home) else {
-        say(&format!(
-            "shell: {} isn't supported by shell-init (bash and zsh are); sbx-tools run omp works without it",
-            if shell.is_empty() { "unknown" } else { &shell }
-        ));
-        return Ok(());
+    let rc = match rc_file(&shell, &home, std::env::var_os("ZDOTDIR").as_deref()) {
+        Rc::File(rc) => rc,
+        Rc::Unsupported => {
+            say(&format!(
+                "shell: {} isn't supported by shell-init (bash and zsh are); sbx-tools run omp works without it",
+                if shell.is_empty() { "unknown" } else { &shell }
+            ));
+            return Ok(());
+        }
+        Rc::RelativeZdotdir(dir) => {
+            say(&format!(
+                "shell: left alone: ZDOTDIR is a relative path ({}), so zsh's rc file depends on the folder each shell starts in. Set ZDOTDIR to an absolute path and run sbx-tools setup again, or add eval \"$(sbx-tools shell-init)\" to your .zshrc",
+                dir.display()
+            ));
+            return Ok(());
+        }
     };
     let current = std::fs::read_to_string(&rc).unwrap_or_default();
     if current.contains(MARKER) {
@@ -232,8 +255,38 @@ mod tests {
     #[test]
     fn picks_rc_file_by_shell() {
         let h = Path::new("/h");
-        assert_eq!(rc_file("/bin/fish", h), None);
-        assert_eq!(rc_file("", h), None);
-        assert!(rc_file("/usr/bin/bash", h).is_some());
+        assert_eq!(rc_file("/bin/fish", h, None), Rc::Unsupported);
+        assert_eq!(rc_file("", h, None), Rc::Unsupported);
+        assert!(matches!(rc_file("/usr/bin/bash", h, None), Rc::File(_)));
+    }
+
+    #[test]
+    fn zsh_rc_file_is_in_home_when_zdotdir_is_unset() {
+        let rc = rc_file("/bin/zsh", Path::new("/h"), None);
+        assert_eq!(rc, Rc::File(PathBuf::from("/h/.zshrc")));
+    }
+
+    #[test]
+    fn zsh_rc_file_is_in_home_when_zdotdir_is_empty() {
+        let rc = rc_file("/bin/zsh", Path::new("/h"), Some(OsStr::new("")));
+        assert_eq!(rc, Rc::File(PathBuf::from("/h/.zshrc")));
+    }
+
+    #[test]
+    fn zsh_rc_file_is_in_an_absolute_zdotdir() {
+        let rc = rc_file("/bin/zsh", Path::new("/h"), Some(OsStr::new("/z")));
+        assert_eq!(rc, Rc::File(PathBuf::from("/z/.zshrc")));
+    }
+
+    #[test]
+    fn zsh_with_a_relative_zdotdir_is_refused() {
+        let rc = rc_file("/bin/zsh", Path::new("/h"), Some(OsStr::new("z")));
+        assert_eq!(rc, Rc::RelativeZdotdir(PathBuf::from("z")));
+    }
+
+    #[test]
+    fn bash_ignores_zdotdir() {
+        let rc = rc_file("/bin/bash", Path::new("/h"), Some(OsStr::new("/z")));
+        assert!(matches!(rc, Rc::File(p) if p.starts_with("/h")));
     }
 }
