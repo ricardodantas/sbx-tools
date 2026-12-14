@@ -16,7 +16,10 @@ setup() {
 # writes fail and echo what they were given, and the token, on stderr;
 # fake-bump makes the item's version go up on every read, as if someone
 # else edited it. Item i9 (or a link to it) is in vault Other, whatever
-# --vault says.
+# --vault says. `vault create` makes vault v3, which `vault list` shows from
+# then on (created-vaults); fake-no-create makes it fail as a service
+# account without --can-create-vaults does (or, holding "other", with some
+# other error), echoing the token; fake-create-id sets the ID it returns.
 d=@DIR@
 printf '%s\n' "$*" >> "$d/calls"
 { echo "--- $1 $2"; env | grep -E '^(OP_|HOME=)' | sort; } >> "$d/envs"
@@ -29,7 +32,17 @@ case "$1 $2" in
     else printf 'value-of-%s' "$3"; fi ;;
   "vault list")
     if [ "$3" = --permission ]; then echo '[{"id":"v1","name":"Agents"}]'   # write_items: Agents only
-    else echo '[{"id":"v1","name":"Agents"},{"id":"v2","name":"Other"}]'; fi ;;
+    else echo "[{\"id\":\"v1\",\"name\":\"Agents\"},{\"id\":\"v2\",\"name\":\"Other\"}$(cat "$d/created-vaults" 2>/dev/null)]"; fi ;;
+  "vault create")
+    if [ "$(cat "$d/fake-no-create" 2>/dev/null)" = other ]; then
+      echo "[ERROR] 2026/12/14 15:00:00 vault name is reserved (token $OP_SERVICE_ACCOUNT_TOKEN)" >&2; exit 1
+    elif [ -f "$d/fake-no-create" ]; then
+      echo "[ERROR] 2026/12/14 15:00:00 (403) Forbidden: You aren't authorized to perform this action. (token $OP_SERVICE_ACCOUNT_TOKEN)" >&2; exit 1
+    fi
+    for name; do :; done   # the last argument
+    id="$(cat "$d/fake-create-id" 2>/dev/null || echo v3)"
+    echo ",{\"id\":\"$id\",\"name\":\"$name\"}" >> "$d/created-vaults"
+    printf '{"id":"%s","name":"%s","content_version":1,"type":"USER_CREATED"}\n' "$id" "$name" ;;
   "item list") echo '[{"id":"i1","title":"Stripe test","category":"API_CREDENTIAL","tags":["staging"]}]' ;;
   "item get")
     case "$3" in
@@ -115,11 +128,11 @@ no_leak() {
 
 # --- phase 1: read-only server
 
-test_lists_read_tools_only_by_default() {
+test_default_tools() {
   setup
   opmcp -- "$init" "$list"
   assert_eq "$(reply 2 | jq -r '.tools|map(.name)|join(",")')" \
-    op_list_vaults,op_list_items,op_describe_item,op_list_environments,op_describe_environment
+    op_list_vaults,op_list_items,op_describe_item,op_list_environments,op_describe_environment,op_create_vault,op_create_item,op_update_item
   assert_eq "$(reply 1 | jq -r .serverInfo.name)" sbx-tools
 }
 
@@ -264,7 +277,7 @@ test_writes_refused_without_flags_or_outside_write_vaults() {
   assert_contains "$T/out" "writes to vault Agents are off"
   opmcp --allow-write --write-vault Agents -- "$init" "$list" \
     "$(call 3 op_create_item "$(echo "$create" | jq -c '.vault="Other"')")"
-  assert_eq "$(reply 2 | jq -r '[.tools[].name|select(startswith("op_create")or startswith("op_update"))]|join(",")')" op_create_item,op_update_item
+  assert_eq "$(reply 2 | jq -r '[.tools[].name|select(test("^op_(create|update)_item$"))]|join(",")')" op_create_item,op_update_item
   assert_eq "$(is_error 3)" true
   assert_contains "$T/out" "writes to vault Other are off"
   assert_not_contains "$T/calls" "item create"
@@ -542,6 +555,152 @@ preview (e9) [write]"
   assert_not_contains "$T/calls" "create --help"
 }
 
+# --- vaults the agent creates (op_create_vault: always listed, no flag; the
+# service account's own permissions are the control)
+
+test_create_vault_and_item_tools_are_always_listed() {
+  setup
+  opmcp -- "$init" "$list"
+  assert_eq "$(reply 2 | jq -r '[.tools[].name|select(test("^op_create_(vault|item)$|^op_update_item$"))]|join(",")')" \
+    op_create_vault,op_create_item,op_update_item
+}
+
+# No flags: the agent creates a vault and writes items into it. Existing
+# vaults stay read-only.
+test_created_vault_is_writable_without_allow_write() {
+  setup
+  opmcp --vault Agents -- "$init" \
+    "$(call 2 op_create_vault '{"name":"Agent scratch","description":"made by an agent","icon":"vault-door"}')" \
+    "$(call 3 op_create_item '{"vault":"Agent scratch","title":"Webhook","category":"password","fields":[{"label":"password","generate":true}]}')" \
+    "$(call 4 op_list_vaults '{}')" \
+    "$(call 5 op_list_items '{"vault":"v3"}')" \
+    "$(call 6 op_create_item '{"vault":"Agents","title":"t","category":"password","fields":[{"label":"password","generate":true}]}')" \
+    "$(call 7 op_update_item '{"reference":"op://Agents/Stripe test/credential","generate":true}')" \
+    "$(call 8 op_list_items '{"vault":"Other"}')"
+  assert_eq "$(reply_text 2)" "Created vault Agent scratch (v3)."
+  assert_contains "$T/calls" "vault create --format json --description=made by an agent --icon=vault-door -- Agent scratch"
+  assert_not_contains "$T/calls" "allow-admins-to-manage"
+  # The duplicate check ran on a fresh list, right before the create.
+  assert_eq "$(grep -E '^vault (list --format|create)' "$T/calls" | cut -d' ' -f1-2 | tr '\n' ';')" "vault list;vault list;vault create;"
+  assert_eq "$(is_error 3)" false
+  assert_contains "$T/calls" "item create --vault v3 --format json -"
+  assert_eq "$(grep -c '^item create' "$T/calls")" 1
+  assert_eq "$(reply_text 4)" "Agents (v1)
+Agent scratch (v3) [write]"
+  assert_eq "$(is_error 5)" false
+  assert_contains "$T/calls" "item list --vault v3 --format json"
+  # A vault the user didn't make writable stays read-only; Other stays out.
+  assert_eq "$(is_error 6)$(is_error 7)$(is_error 8)" truetruetrue
+  assert_contains "$T/out" "writes to vault Agents are off"
+  assert_not_contains "$T/calls" "item edit"
+  assert_contains "$T/out" "vault Other is not allowed here (allowed: Agents, Agent scratch)"
+  assert_eq "$(audit | jq -c 'select(.tool=="op_create_vault")|[.name,.description,.icon,.result]')" \
+    '["Agent scratch","made by an agent","vault-door","ok"]'
+  no_leak "$T/out" "$T/cache/sbx-tools/op-mcp/audit.log"
+}
+
+# With --allow-write the --write-vault vaults are writable too, as before,
+# and still nothing else.
+test_created_vault_and_write_vaults_with_allow_write() {
+  setup
+  opmcp --allow-write --write-vault Agents -- "$init" \
+    "$(call 2 op_create_vault '{"name":"Agent scratch"}')" \
+    "$(call 3 op_create_item '{"vault":"Agent scratch","title":"a","category":"password","fields":[{"label":"password","generate":true}]}')" \
+    "$(call 4 op_create_item '{"vault":"Agents","title":"b","category":"password","fields":[{"label":"password","generate":true}]}')" \
+    "$(call 5 op_create_item '{"vault":"Other","title":"c","category":"password","fields":[{"label":"password","generate":true}]}')" \
+    "$(call 6 op_list_vaults '{}')"
+  assert_eq "$(is_error 3)$(is_error 4)$(is_error 5)" falsefalsetrue
+  assert_contains "$T/calls" "vault create --format json -- Agent scratch"
+  assert_contains "$T/out" "writes to vault Other are off"
+  assert_eq "$(reply_text 6)" "Agents (v1) [write]
+Other (v2)
+Agent scratch (v3) [write]"
+}
+
+# An agent can't "create" its way into a vault that exists: a name (or ID)
+# the service account already sees is refused before `op vault create`.
+test_create_vault_refuses_an_existing_name() {
+  setup
+  opmcp --vault Agents -- "$init" \
+    "$(call 2 op_create_vault '{"name":"other"}')" \
+    "$(call 3 op_create_vault '{"name":"v2"}')" \
+    "$(call 4 op_create_vault '{"name":"AGENTS"}')" \
+    "$(call 5 op_create_vault '{"name":"Scratch"}')" \
+    "$(call 6 op_create_vault '{"name":"scratch"}')" \
+    "$(call 7 op_list_vaults '{}')"
+  assert_eq "$(is_error 2)$(is_error 3)$(is_error 4)$(is_error 5)$(is_error 6)" truetruetruefalsetrue
+  assert_eq "$(reply_text 2)" "a vault called other already exists; op_create_vault only makes new vaults, so pick another name"
+  assert_eq "$(grep -c '^vault create' "$T/calls")" 1
+  assert_eq "$(reply_text 7)" "Agents (v1)
+Scratch (v3) [write]"
+  assert_eq "$(audit | jq -r 'select(.tool=="op_create_vault").result' | tr '\n' ,)" denied,denied,denied,ok,denied,
+}
+
+test_create_vault_arguments_cant_be_flags() {
+  setup
+  opmcp -- "$init" \
+    "$(call 2 op_create_vault '{"name":"-x"}')" \
+    "$(call 3 op_create_vault '{"name":"--allow-admins-to-manage=true"}')" \
+    "$(call 4 op_create_vault '{"name":"a\nb"}')" \
+    "$(call 5 op_create_vault "$(jq -cn '{name:("x"*201)}')")" \
+    "$(call 6 op_create_vault '{"name":"ok","icon":"--help"}')" \
+    "$(call 7 op_create_vault '{"name":"ok","description":"a\u0000b"}')" \
+    "$(call 8 op_create_vault '{}')"
+  assert_eq "$(is_error 2)$(is_error 3)$(is_error 4)$(is_error 5)$(is_error 6)$(is_error 7)$(is_error 8)" \
+    truetruetruetruetruetruetrue
+  assert_contains "$T/out" "name must be 1 to 200 printable characters, not starting with -"
+  assert_contains "$T/out" "icon must be one of airplane,"
+  assert_not_contains "$T/calls" "vault create"
+}
+
+# A service account made without --can-create-vaults: a clear error, op's
+# text scrubbed of the token, and no vault added.
+test_create_vault_without_the_permission() {
+  setup
+  touch "$T/fake-no-create"
+  opmcp -- "$init" \
+    "$(call 2 op_create_vault '{"name":"Scratch"}')" \
+    "$(call 3 op_list_vaults '{}')" \
+    "$(call 4 op_create_item '{"vault":"Scratch","title":"t","category":"password","fields":[{"label":"password","generate":true}]}')"
+  assert_eq "$(is_error 2)" true
+  reply_text 2 > "$T/e2"
+  assert_contains "$T/e2" "this service account token has no permission to create vaults"
+  assert_contains "$T/e2" "op service-account create NAME --can-create-vaults"
+  assert_contains "$T/e2" "(403) Forbidden"
+  assert_contains "$T/e2" "[hidden]"
+  no_leak "$T/out" "$T/err" "$T/cache/sbx-tools/op-mcp/audit.log"
+  assert_eq "$(reply_text 3)" "Agents (v1)
+Other (v2)"
+  assert_eq "$(is_error 4)" true
+  assert_not_contains "$T/calls" "item create"
+  assert_eq "$(audit | jq -r 'select(.tool=="op_create_vault").result')" error
+}
+
+# Only the ID op returns is allowed, and never one that already existed.
+test_create_vault_never_takes_over_an_existing_id() {
+  setup
+  echo v1 > "$T/fake-create-id"
+  opmcp --vault Agents -- "$init" \
+    "$(call 2 op_create_vault '{"name":"Fresh"}')" \
+    "$(call 3 op_create_item '{"vault":"Agents","title":"t","category":"password","fields":[{"label":"password","generate":true}]}')" \
+    "$(call 4 op_list_vaults '{}')"
+  assert_eq "$(is_error 2)$(is_error 3)" truetrue
+  assert_contains "$T/out" "op returned the ID of a vault that already existed; it was not made writable"
+  assert_eq "$(reply_text 4)" "Agents (v1)"
+  assert_not_contains "$T/calls" "item create"
+}
+
+# Any other op failure is shown as op said it, scrubbed, without the hint.
+test_create_vault_other_errors_pass_through() {
+  setup
+  echo other > "$T/fake-no-create"
+  opmcp -- "$init" "$(call 2 op_create_vault '{"name":"Scratch"}')"
+  assert_eq "$(is_error 2)" true
+  assert_contains "$T/out" "vault name is reserved"
+  assert_not_contains "$T/out" "can-create-vaults"
+  assert_not_contains "$T/out" "$TOKEN"
+}
+
 # --- op-mcp add: register with sbx
 
 # fake_sbx [REGISTERED-NAME...]: an sbx that records its calls in
@@ -688,6 +847,13 @@ test_add_with_a_token_flag_has_no_daemon_note() {
   assert_eq "$(cat "$T/rc")" 0
   assert_not_contains "$T/err" "daemon"
   assert_not_contains "$T/out" "$TOKEN"
+}
+
+test_add_summary_mentions_vault_creation() {
+  setup; fake_sbx
+  add --token-ref "$REF" --vault Agents
+  assert_eq "$(cat "$T/rc")" 0
+  assert_contains "$T/err" "Agents may create vaults, if the service account can, and write items in them."
 }
 
 run_tests

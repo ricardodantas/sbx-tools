@@ -297,6 +297,10 @@ struct Server {
     allow_write: bool,
     allow_create_environment: bool,
     created_environments: Mutex<Vec<Named>>,
+    /// Vaults this server process created with `op_create_vault`, by the ID
+    /// `op` returned: readable and writable here, whatever the flags (the
+    /// service account's own grant on a vault it made is the limit).
+    created_vaults: Mutex<Vec<Named>>,
     /// The last `op environment list`, and when it ran.
     env_cache: Mutex<Option<(Instant, Vec<Named>)>>,
     audit: PathBuf,
@@ -717,6 +721,7 @@ fn start(opts: Options, op: Op, audit: PathBuf) -> Result<Arc<Server>> {
         allow_write: opts.allow_write,
         allow_create_environment: opts.allow_create_environment,
         created_environments: Mutex::new(Vec::new()),
+        created_vaults: Mutex::new(Vec::new()),
         env_cache: Mutex::new(env_cache),
         audit,
         audit_lock: Mutex::new(()),
@@ -782,7 +787,7 @@ fn named_list(v: &Value) -> Vec<Named> {
         .unwrap_or_default()
 }
 
-const INSTRUCTIONS: &str = "1Password, through a service account limited to the vaults and Environments the user allowed. No tool returns a secret value, and none can: you work with names and op:// references. Find secrets with op_list_vaults, op_list_items and op_describe_item, and Environments with op_list_environments and op_describe_environment. To use a secret, put its op:// reference in config (for example an .env file of NAME=\"op://...\" lines) for the user or CI to resolve outside this sandbox with op run or op inject. Only reference the vaults op_list_vaults shows. Never ask for, guess or try to recover a value. When write tools are listed, generate: true stores a random value without returning it. Nothing can be deleted.";
+const INSTRUCTIONS: &str = "1Password, through a service account limited to the vaults and Environments the user allowed. No tool returns a secret value, and none can: you work with names and op:// references. Find secrets with op_list_vaults, op_list_items and op_describe_item, and Environments with op_list_environments and op_describe_environment. To use a secret, put its op:// reference in config (for example an .env file of NAME=\"op://...\" lines) for the user or CI to resolve outside this sandbox with op run or op inject. Only reference the vaults op_list_vaults shows. Never ask for, guess or try to recover a value. op_create_vault makes a new vault, if the service account may create vaults; you may then add items to it. Other vaults are writable only when op_list_vaults marks them [write]. generate: true stores a random value without returning it. Nothing can be deleted.";
 
 fn gen_or_value() -> Value {
     json!({
@@ -843,13 +848,28 @@ impl Handler for Server {
                 }
             }),
         ];
-        if self.allow_write && !self.write_vaults.is_empty() {
+        tools.push(json!({
+            "name": "op_create_vault",
+            "description": "Create a new 1Password vault. It works only if the service account may create vaults. You may then create and update items in it. A name that is already a vault is refused. Returns the vault's name and ID.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "A name no vault has yet"},
+                    "description": {"type": "string"},
+                    "icon": {"type": "string", "enum": VAULT_ICONS.as_slice()}
+                },
+                "required": ["name"]
+            }
+        }));
+        // Always listed: a vault this server creates is writable without
+        // flags. Each call checks the vault (`writable_vault`).
+        {
             let mut field = gen_or_value();
             field["label"] = json!({"type": "string", "description": "Field label, e.g. credential, password, username, hostname"});
             field["concealed"] = json!({"type": "boolean", "description": "Hide the value in 1Password (default true)"});
             tools.push(json!({
                 "name": "op_create_item",
-                "description": "Create an item in a vault you may write to. Each field takes a value, or generate: true for a random value you never see. Returns the item's op:// references, not its values.",
+                "description": "Create an item in a vault you may write to (one you made with op_create_vault, or one op_list_vaults marks [write]). Each field takes a value, or generate: true for a random value you never see. Returns the item's op:// references, not its values.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -869,7 +889,7 @@ impl Handler for Server {
             props["reference"] = json!({"type": "string", "description": "op://vault/item/field or op://vault/item/section/field of an existing field"});
             tools.push(json!({
                 "name": "op_update_item",
-                "description": "Change one existing field of an item in a vault you may write to, to a value or a generated random value (generate: true, not returned).",
+                "description": "Change one existing field of an item in a vault you may write to (one you made with op_create_vault, or one op_list_vaults marks [write]), to a value or a generated random value (generate: true, not returned).",
                 "inputSchema": {"type": "object", "properties": props, "required": ["reference"]}
             }));
         }
@@ -914,6 +934,7 @@ impl Handler for Server {
             "op_create_item" => self.create_item(args),
             "op_update_item" => self.update_item(args),
             "op_create_environment" => self.create_environment(args),
+            "op_create_vault" => self.create_vault(args),
             "op_set_environment_variable" => self.set_environment_variable(args),
             other => Err(denied(format!("unknown tool {other}"))),
         };
@@ -978,6 +999,7 @@ impl Server {
         if self.allow_create_environment {
             out += " Agents may create Environments.";
         }
+        out += " Agents may create vaults, if the service account can, and write items in them.";
         out
     }
 
@@ -1000,6 +1022,8 @@ impl Server {
             "environment",
             "name",
             "names",
+            "description",
+            "icon",
             "generate",
         ] {
             if !args[key].is_null() {
@@ -1020,20 +1044,48 @@ impl Server {
         }
     }
 
-    fn vault(&self, want: &str) -> Result<&Named> {
-        self.vaults.iter().find(|v| v.matches(want)).ok_or_else(|| {
-            denied(format!(
-                "vault {want} is not allowed here (allowed: {})",
-                names(&self.vaults)
-            ))
-        })
+    /// `--vault` (or every vault seen at start), then the vaults this
+    /// server created.
+    fn allowed_vaults(&self) -> Vec<Named> {
+        let mut all = self.vaults.clone();
+        for c in self.created_vaults.lock().unwrap().iter() {
+            if !all.iter().any(|a| a.id == c.id) {
+                all.push(c.clone());
+            }
+        }
+        all
     }
 
-    fn writable_vault(&self, want: &str) -> Result<&Named> {
+    fn vault(&self, want: &str) -> Result<Named> {
+        let allowed = self.allowed_vaults();
+        allowed
+            .iter()
+            .find(|v| v.matches(want))
+            .cloned()
+            .ok_or_else(|| {
+                denied(format!(
+                    "vault {want} is not allowed here (allowed: {})",
+                    names(&allowed)
+                ))
+            })
+    }
+
+    /// A vault this server created, or a `--write-vault` with
+    /// `--allow-write` (D-OP4).
+    fn vault_writable(&self, id: &str) -> bool {
+        self.created_vaults
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == id)
+            || (self.allow_write && self.write_vaults.contains(id))
+    }
+
+    fn writable_vault(&self, want: &str) -> Result<Named> {
         let v = self.vault(want)?;
-        if !self.allow_write || !self.write_vaults.contains(&v.id) {
+        if !self.vault_writable(&v.id) {
             return Err(denied(format!(
-                "writes to vault {} are off (the server needs --allow-write --write-vault {})",
+                "writes to vault {} are off: you may write only in vaults you made with op_create_vault and those the user allowed (the server needs --allow-write --write-vault {})",
                 v.name, v.name
             )));
         }
@@ -1041,10 +1093,10 @@ impl Server {
     }
 
     fn list_vaults(&self) -> String {
-        self.vaults
+        self.allowed_vaults()
             .iter()
             .map(|v| {
-                let w = if self.write_vaults.contains(&v.id) {
+                let w = if self.vault_writable(&v.id) {
                     " [write]"
                 } else {
                     ""
@@ -1111,7 +1163,7 @@ impl Server {
             ],
             None,
         )?;
-        in_vault(&i, vault)?;
+        in_vault(&i, &vault)?;
         let title = i["title"].as_str().unwrap_or_default();
         let mut out = vec![format!(
             "{title} ({}) {} in {}",
@@ -1174,7 +1226,7 @@ impl Server {
         for f in &fields {
             let label = name_arg(f, "label")?;
             let value = value_arg(f)?;
-            check_references(&self.vaults, &value)?;
+            check_references(&self.allowed_vaults(), &value)?;
             let concealed = f["concealed"].as_bool().unwrap_or(true);
             values.push(value.clone());
             set_field(&mut template, label, value, concealed);
@@ -1219,14 +1271,14 @@ impl Server {
             return Err(denied(format!("{reference}: an item can't start with -")));
         }
         let value = value_arg(args)?;
-        check_references(&self.vaults, &value)?;
+        check_references(&self.allowed_vaults(), &value)?;
         let mut item = self.op.json(
             &[
                 "item", "get", &r.item, "--vault", &vault.id, "--format", "json",
             ],
             None,
         )?;
-        in_vault(&item, vault)?;
+        in_vault(&item, &vault)?;
         let id = item["id"].as_str().unwrap_or_default().to_string();
         if id.is_empty() || id.starts_with('-') {
             bail!("op returned an item without a usable ID");
@@ -1277,7 +1329,7 @@ impl Server {
                 &["item", "get", &id, "--vault", &vault.id, "--format", "json"],
                 None,
             )?;
-            in_vault(&now, vault)?;
+            in_vault(&now, &vault)?;
             values.extend(item_values(&now));
             if now["version"].as_i64() != Some(version) {
                 bail!(
@@ -1466,6 +1518,41 @@ impl Server {
         Ok(msg)
     }
 
+    /// `op vault create`, on by default: the service account's own
+    /// `--can-create-vaults` permission decides (D-OP12). Only a name no
+    /// vault has yet, so creating can't reach an existing vault; the vault
+    /// is allowed and writable here by the ID `op` returns.
+    fn create_vault(&self, args: &Value) -> Result<String> {
+        let (name, argv) = vault_create_args(args)?;
+        // A fresh list, not the one from start: another server may have
+        // made a vault since.
+        let mut seen = named_list(&self.op.json(&["vault", "list", "--format", "json"], None)?);
+        seen.extend(self.allowed_vaults());
+        if seen.iter().any(|v| v.matches(&name)) {
+            return Err(denied(format!(
+                "a vault called {name} already exists; op_create_vault only makes new vaults, so pick another name"
+            )));
+        }
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let created = self
+            .op
+            .json(&argv, None)
+            .map_err(|e| vault_create_error(e, &self.op.token))?;
+        let vault = Named {
+            id: created["id"].as_str().unwrap_or_default().to_string(),
+            name: created["name"].as_str().unwrap_or(&name).to_string(),
+        };
+        if vault.id.is_empty() || vault.id.starts_with('-') {
+            bail!("op did not return the new vault's ID");
+        }
+        if seen.iter().any(|v| v.id == vault.id) {
+            bail!("op returned the ID of a vault that already existed; it was not made writable");
+        }
+        let msg = format!("Created vault {} ({}).", vault.name, vault.id);
+        self.created_vaults.lock().unwrap().push(vault);
+        Ok(msg)
+    }
+
     fn set_environment_variable(&self, args: &Value) -> Result<String> {
         let env = self.environment(str_arg(args, "environment")?)?;
         if !self.env_writable(&env) {
@@ -1481,7 +1568,7 @@ impl Server {
             )));
         }
         let value = value_arg(args)?;
-        check_references(&self.vaults, &value)?;
+        check_references(&self.allowed_vaults(), &value)?;
         let generated = args["generate"].as_bool() == Some(true);
         let concealed = args["concealed"].as_bool().unwrap_or(true);
         let existing = self.op.json(
@@ -1556,6 +1643,104 @@ fn check_name<'a>(s: &'a str, key: &str) -> Result<&'a str> {
         )));
     }
     Ok(s)
+}
+
+/// The icons `op vault create --icon` takes (op 2.41).
+const VAULT_ICONS: [&str; 44] = [
+    "airplane",
+    "application",
+    "art-supplies",
+    "bankers-box",
+    "brown-briefcase",
+    "brown-gate",
+    "buildings",
+    "cabin",
+    "castle",
+    "circle-of-dots",
+    "coffee",
+    "color-wheel",
+    "curtained-window",
+    "document",
+    "doughnut",
+    "fence",
+    "galaxy",
+    "gears",
+    "globe",
+    "green-backpack",
+    "green-gem",
+    "handshake",
+    "heart-with-monitor",
+    "house",
+    "id-card",
+    "jet",
+    "large-ship",
+    "luggage",
+    "plant",
+    "porthole",
+    "puzzle",
+    "rainbow",
+    "record",
+    "round-door",
+    "sandals",
+    "scales",
+    "screwdriver",
+    "shop",
+    "tall-window",
+    "treasure-chest",
+    "vault-door",
+    "vehicle",
+    "wallet",
+    "wrench",
+];
+
+const CANT_CREATE_VAULTS: &str = "this service account token has no permission to create vaults: it was created without --can-create-vaults. 1Password can't change a service account, so create a new one with op service-account create NAME --can-create-vaults --vault ... and register that";
+
+/// The checked name and the `op vault create` argv. Optional values are
+/// one argv entry each (`--icon=x`), the name comes after `--`, and no
+/// permission flag (`--allow-admins-to-manage`) is ever passed.
+fn vault_create_args(args: &Value) -> Result<(String, Vec<String>)> {
+    let name = name_arg(args, "name")?.to_string();
+    let mut argv: Vec<String> = ["vault", "create", "--format", "json"]
+        .map(String::from)
+        .into();
+    if args["description"].as_str().is_some_and(|d| !d.is_empty()) {
+        argv.push(format!("--description={}", name_arg(args, "description")?));
+    }
+    if let Some(icon) = args["icon"].as_str().filter(|i| !i.is_empty()) {
+        if !VAULT_ICONS.contains(&icon) {
+            return Err(denied(format!(
+                "icon must be one of {}",
+                VAULT_ICONS.join(", ")
+            )));
+        }
+        argv.push(format!("--icon={icon}"));
+    }
+    argv.push("--".into());
+    argv.push(name.clone());
+    Ok((name, argv))
+}
+
+/// `op vault create`'s error, token scrubbed; a refusal by 1Password
+/// becomes the `--can-create-vaults` hint, anything else stays as `op`
+/// said it.
+fn vault_create_error(e: anyhow::Error, token: &str) -> anyhow::Error {
+    let text = redact(&format!("{e:#}"), &[token]);
+    let lower = text.to_ascii_lowercase();
+    let refused = [
+        "forbidden",
+        "(403)",
+        "permission",
+        "not authorized",
+        "aren't authorized",
+        "unauthorized",
+    ]
+    .iter()
+    .any(|p| lower.contains(p));
+    if refused {
+        anyhow!("{CANT_CREATE_VAULTS} ({text})")
+    } else {
+        anyhow!(text)
+    }
 }
 
 /// `value`, or a generated one for `generate: true`; exactly one of them.
@@ -1941,6 +2126,66 @@ mod tests {
             assert!(check_name(bad, "tag").is_err(), "{bad:?}");
         }
         assert!(check_name("staging", "tag").is_ok());
+    }
+
+    #[test]
+    fn vault_create_puts_the_name_after_dashes_and_no_permission_flag() {
+        let (name, argv) = vault_create_args(
+            &json!({"name": "Agent scratch", "description": "d, e", "icon": "vault-door"}),
+        )
+        .unwrap();
+        assert_eq!(name, "Agent scratch");
+        assert_eq!(
+            argv,
+            [
+                "vault",
+                "create",
+                "--format",
+                "json",
+                "--description=d, e",
+                "--icon=vault-door",
+                "--",
+                "Agent scratch"
+            ]
+        );
+        let (_, argv) =
+            vault_create_args(&json!({"name": "Scratch", "description": "", "icon": ""})).unwrap();
+        assert_eq!(
+            argv,
+            ["vault", "create", "--format", "json", "--", "Scratch"]
+        );
+    }
+
+    #[test]
+    fn vault_create_rejects_flags_and_unknown_icons() {
+        for bad in [
+            json!({"name": "-x"}),
+            json!({"name": "--allow-admins-to-manage=true"}),
+            json!({"name": "a\nb"}),
+            json!({"name": "X".repeat(MAX_NAME + 1)}),
+            json!({"name": "Ok vault", "icon": "--help"}),
+            json!({"name": "Ok vault", "description": "-d"}),
+            json!({}),
+        ] {
+            let e = vault_create_args(&bad).unwrap_err();
+            assert!(e.downcast_ref::<Denied>().is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn vault_create_permission_errors_get_the_hint() {
+        let token = "ops_secret_token";
+        for refused in [
+            "op: (403) Forbidden: You aren't authorized to perform this action.",
+            "op: Permission (101): no access",
+        ] {
+            let e = vault_create_error(anyhow!("{refused} {token}"), token).to_string();
+            assert!(e.starts_with(CANT_CREATE_VAULTS), "{e}");
+            assert!(!e.contains(token) && e.contains("[hidden]"), "{e}");
+        }
+        let e =
+            vault_create_error(anyhow!("op: vault name is reserved {token}"), token).to_string();
+        assert_eq!(e, "op: vault name is reserved [hidden]");
     }
 
     #[test]

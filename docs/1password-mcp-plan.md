@@ -2,7 +2,8 @@
 
 Status: **built** (CLI 1.6.0); since CLI 1.7.0 **no tool returns a secret
 value** (D-OP11, phase 6), and since 1.8.0 `sbx-tools op-mcp add`
-registers it (phase 7). Written and carried out on 2026-12-14. The user guide is
+registers it (phase 7); phase 9 adds `op_create_vault` for service
+accounts that may create vaults (D-OP12). Written and carried out on 2026-12-14. The user guide is
 [1password-mcp.md](1password-mcp.md); this page is the design and what each
 phase found.
 
@@ -16,7 +17,9 @@ only**, while the service account token never enters the sandbox:
 - **never see a secret value.** No tool returns one (D-OP11);
 - when you allow it, create Environments and set their variables;
 - when you allow it, create and update items in vaults you pick, including
-  items whose password 1Password generates and the agent never sees.
+  items whose password 1Password generates and the agent never sees;
+- when the service account may create vaults (`--can-create-vaults`),
+  create a new vault and store items in it (D-OP12, phase 9).
 
 ## Non-goals
 
@@ -66,13 +69,14 @@ sbx already gives us the pieces (checked with sbx v0.56):
 | D-OP1 | Where the token lives | On the host, in the server's memory only. Read once at start from, in order: `--token-ref op://...` (resolved with your own `op` on the host, with `OP_SERVICE_ACCOUNT_TOKEN` removed from its environment so it uses your account; sbx starts one server per sandbox, so this can ask you to unlock 1Password once per sandbox), `--token-file PATH` (must be mode 0600), or `OP_SERVICE_ACCOUNT_TOKEN` in the server's environment (probe 0.1: that is the sbx daemon's environment from when it started, not the shell that ran `sbx mcp add`, so it's the fallback, not the recommended way). Since CLI 1.8.2, at the user's request, `add` accepts it too (phase 7.4): with neither flag it checks the variable in its own environment and registers no token flag. Never written to disk by sbx-tools, never logged, never sent to the sandbox. |
 | D-OP2 | Which account `op` uses | Only the service account. Every `op` child gets a cleaned environment: `OP_SERVICE_ACCOUNT_TOKEN` set, every `OP_SESSION_*`, `OP_ACCOUNT`, `OP_CONNECT_*` removed, `OP_BIOMETRIC_UNLOCK_ENABLED=false`, and a private `OP_CONFIG_DIR` under the cache (mode 0700), so the desktop app integration and your sessions can't be used. At start, `op whoami --format json` must report a service account, or the server exits. |
 | D-OP3 | Scope | The service account's own vault grants are the hard limit. `--vault NAME` (repeatable) narrows it further for one registration; with no `--vault`, every vault the service account sees is allowed. Vaults match by name or ID. Register several servers with different `--vault`s (`1password-web`, `1password-infra`) and attach each to the sandboxes that need it. |
-| D-OP4 | Writes | Off by default. `--allow-write` turns on `op_create_item` and `op_update_item`, only in vaults given with `--write-vault NAME` (repeatable), which must also be allowed by `--vault`. The service account needs `write_items` there too. No delete tool. |
+| D-OP4 | Writes | Off by default. `--allow-write` turns on `op_create_item` and `op_update_item`, only in vaults given with `--write-vault NAME` (repeatable), which must also be allowed by `--vault`. The service account needs `write_items` there too. No delete tool. The one exception, a vault the agent creates, is D-OP12. |
 | D-OP5 | `op` in the sandbox (token inside) | No. It would put the token, and every value `op` resolves, where the agent can read them, which D-OP11 rules out. (The earlier idea, a mixin kit with `op` and the token staged into `/run/host-auth`, is dropped.) |
 | D-OP6 | Environments | Through the 1Password CLI beta (probe 0.4: 2.45.0-beta.02 has `op environment list/get/create/edit` and `op environment secret list/get/create/edit/delete`; `op environment read` is deprecated). `--op-bin PATH` points at a beta `op` if the one on `PATH` lacks `op environment`; the Environment tools then say "needs the 1Password CLI beta". Reading is on by default; `--environment NAME` (repeatable, name or ID, resolved to IDs at start since phase 8) narrows which ones. Writes need `--allow-write` plus `--write-environment NAME` (repeatable) for setting variables, or `--allow-create-environment` to create new ones, which the server may then also write to. Variable values go to `op` as piped JSON (`... secret create NAME - `), never on the command line. |
 | D-OP7 | Secrets the agent never needs to see | `generate: true` on a field or variable makes the server generate a 32-character random value (letters and digits, from the OS random source) and return only where it went (an `op://` reference, or the Environment and variable name), so the agent can wire it into config (`op run`, `.env` with references) without reading it. Generated on the server rather than with `op --generate-password`, which only fills the password field of Login and Password items. |
 | D-OP8 | Audit | Every tool call appends one JSON line to `~/.cache/sbx-tools/op-mcp/audit.log` (mode 0600): time, server name, tool, vault, item, field or reference, result (ok / denied / error). Never a secret value. |
 | D-OP10 | Which sandboxes reach the server (found in 4.2) | sbx decides, and the server can't check: sbx passes a stdio server no sandbox identity (no variable, no `_meta`, `clientInfo` is `docker-sbx`). A sandbox created with `--static-mcp` gets exactly that set (plus `sbx mcp load`); one created without it, the default, gets sbx's dynamic `mcp-find`/`mcp-add` tools and its agent can add **any** registered server, this one included (tested: a default `shell` sandbox found and added a probe server and called its tool; a `--static-mcp none` sandbox had neither tool). sbx has no setting to hide a server. So the guide says to treat the service account's grants as readable by every sandbox without a fixed set, and to give other sandboxes `--static-mcp`. A per-sandbox check would need sbx to pass the caller's identity to stdio servers, as `--sandbox-identity-headers` does for `--url` servers. |
 | D-OP11 | Secret values (asked for after 1.6.0: "we never want to reveal the values of the secrets") | **Never returned to the agent**, with no opt-in. `op_read_secret` and `op_read_environment` are gone; `op_describe_environment` lists variable names only (`secret list` without `--reveal`, which still shows unconcealed values, so only names leave). `op`'s error text is the one remaining channel: each write tool scrubs the values it handled (given, generated, and for `op_update_item` every string in the item, nested ones such as password history, the TOTP code and SSH formats included) and every error is scrubbed of the whole token, then cut once to 500 characters, with a start of the token (8 or more characters) left at the cut hidden too (phase 8). A secret is used by putting its `op://` reference in config for `op run` / `op inject` outside the sandbox. sbx's own route, `sbx secret set-custom --ref` (a placeholder in the sandbox, the value put into request headers by sbx's proxy), would let sandboxed code use a secret without seeing it, but it didn't swap anything in the phase 6 test on sbx v0.56.0, so neither the server nor the guide sends agents there yet. |
+| D-OP12 | Vaults the agent creates (asked for after 1.10.0) | **On by default, with no flag**: `op_create_vault` is always listed, and the service account's own `--can-create-vaults` permission decides whether it works. This changes D-OP4's "writes off by default" only for creating a vault and writing items into it, because 1Password already gates that per token: a service account created without `--can-create-vaults` can't create a vault, and one created with it gets access to each vault it makes, so its own grant is the limit, as D-OP3 says. A vault this server process creates joins its read allowlist and its write list by the ID `op vault create` returned, with or without `--allow-write`; existing vaults keep D-OP4 (read-only unless `--allow-write --write-vault`). So the item tools are always listed and check the vault on each call. The name must not match a vault the service account sees (by name or ID, on a fresh `op vault list`), and an ID `op` returns that was already a vault is refused, so creating can never reach an existing vault. The name follows the other name rules (200 characters, no leading `-`, no control characters) and goes after `--`; `description` and `icon` (op's keyword list) are optional; `--allow-admins-to-manage` is never passed. Returns the name and ID only (D-OP11). A refusal by 1Password (403, "Forbidden", "permission", "not authorized") becomes "this service account token has no permission to create vaults", with `op`'s scrubbed text after it; other errors pass through scrubbed. The allowance lasts as long as that server process, like a created Environment (D-OP6). No delete tool. |
 | D-OP9 | Command and tool names | Command `sbx-tools op-mcp`; register it as `1password`. Tools are prefixed `op_` so they don't clash with other servers behind the same gateway. |
 
 ## Tools
@@ -89,8 +93,9 @@ scrubbed of the values the call handled and of the token. 1.6.0 also had
 | `op_describe_item` | `vault`, `item` | the item's fields: label, type, section and `op://` reference (no values) | read |
 | `op_list_environments` | none | allowed Environments: name, ID | read, CLI beta |
 | `op_describe_environment` | `environment` (name or ID) | its variable names (no values) | read, CLI beta |
-| `op_create_item` | `vault`, `title`, `category` (`api_credential`, `password`, `login`, `secure_note`), `fields` (label, `value` or `generate`, `concealed` or `text`), optional `tags` | the item's ID and an `op://` reference per field (values not echoed) | `--allow-write`, write vault |
-| `op_update_item` | `reference` (`op://vault/item/field`), `value` or `generate` | the reference | `--allow-write`, write vault |
+| `op_create_item` | `vault`, `title`, `category` (`api_credential`, `password`, `login`, `secure_note`), `fields` (label, `value` or `generate`, `concealed` or `text`), optional `tags` | the item's ID and an `op://` reference per field (values not echoed) | a vault this server created, or `--allow-write` and a write vault |
+| `op_update_item` | `reference` (`op://vault/item/field`), `value` or `generate` | the reference | a vault this server created, or `--allow-write` and a write vault |
+| `op_create_vault` | `name`, optional `description`, `icon` | its name and ID | the service account's `--can-create-vaults` (D-OP12); no flag |
 | `op_create_environment` | `name` | its name and ID | `--allow-write --allow-create-environment`, CLI beta |
 | `op_set_environment_variable` | `environment`, `name` (`[A-Z_][A-Z0-9_]*`), `value` or `generate`, optional `concealed` (default true) | the Environment and variable name (value not echoed) | `--allow-write`, write Environment, CLI beta |
 
@@ -403,7 +408,53 @@ check against the code, plus hardening notes. All still applied to 1.9.0.
   *Result:* 9 new or changed cases in `tests/sbx-tools-op-mcp.test.sh`
   (37 in all) and 6 new unit tests; each new case fails on 1.9.0.
 
+### Phase 9: vaults the agent creates (D-OP12)
+
+Asked for after 1.10.0: some service accounts are created with
+`op service-account create NAME --can-create-vaults`, and agents should be
+able to use that. The first brief put it behind `--allow-create-vault`
+plus `--allow-write`, like `--allow-create-environment`; the user then
+chose no flag at all, with the token's permission as the only control.
+
+- [x] **9.1** `op_create_vault`. *Result:* always listed. Probe of the
+  stable `op` (2.41.1, `--help` and an empty config with no account, so
+  nothing reached 1Password): `op vault create <name>` takes
+  `--description`, `--icon` (a fixed keyword list) and
+  `--allow-admins-to-manage`; it accepts `--` before the name and reads a
+  `-x` after it as the name, and joined `--description=-d` as a value. The
+  server runs `vault list` (fresh) to refuse an existing name or ID, then
+  `vault create --format json [--description=D] [--icon=I] -- NAME`. Both
+  count against the 30-a-minute budget. There is no vault cache to clear:
+  `--vault` resolves once at start and created vaults are kept in their
+  own list. The audit line carries `name`, `description` and `icon`.
+- [x] **9.2** Writes into a created vault. *Result:* `op_create_item` and
+  `op_update_item` are always listed; the vault check allows a vault this
+  process created, and a `--write-vault` only with `--allow-write`. A
+  stored value may refer to a created vault (N5 check uses the full
+  allowlist). `--allow-write` alone still needs `--write-vault`,
+  `--write-environment` or `--allow-create-environment`, since created
+  vaults need no flag.
+- [x] **9.3** Tests. *Result:* 9 new cases in
+  `tests/sbx-tools-op-mcp.test.sh` (46 in all) with a fake `op` that
+  creates vault `v3`, lists it from then on, can return an existing ID,
+  and can refuse as a service account without `--can-create-vaults` does
+  (a 403 that echoes the token): always listed; create then add an item
+  with no flags; existing vaults stay read-only and `Other` stays out;
+  `--write-vault` still works beside it; existing names and IDs refused
+  before `vault create`; flag-like names, bad icons and control
+  characters refused; the permission error with the hint and the token
+  hidden; another error passed through; `add`'s summary. 3 unit tests for
+  the argv, the validation and the error mapping. Not run against real
+  1Password: the exact text of a real refusal is a guess, so the hint
+  matches several phrasings and anything else is shown as `op` said it.
+
 ## Risks
+
+- **Vaults agents create.** With a `--can-create-vaults` service account,
+  any sandbox that reaches the server can create vaults and fill them, up
+  to the account's limits and the request budget. They are not deleted by
+  the server; review them in 1Password. To rule it out, use a service
+  account without `--can-create-vaults` (D-OP12).
 
 - **References are resolved with the resolver's access.** The vault list
   limits what agents look up and store. A reference the agent writes into

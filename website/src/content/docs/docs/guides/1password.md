@@ -44,6 +44,8 @@ the sandbox with `op run` or `op inject`.
    ```
 
    Or `--vault Agents:read_items,write_items` to let agents store new keys.
+   Add `--can-create-vaults` to let agents make their own vaults
+   ([Choose the flags](#choose-the-flags)).
    For Environments, use the
    [service account wizard](https://start.1password.com/developer-tools/infrastructure-secrets/serviceaccount/)
    on 1Password.com instead. 1Password shows the token **once**: save it in
@@ -214,6 +216,25 @@ $ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/cred
 Any field can be a random value 1Password generates and the agent never
 sees (`generate: true`). Nothing can be deleted.
 
+**Let agents make vaults.** No flag:
+`op_create_vault` is always listed, and the service account decides. Create
+it with `--can-create-vaults`, and agents can make a new vault and create and
+update items in it, with no `--allow-write` or `--write-vault`. Use it when
+an agent should keep a project's or a branch's secrets in a vault of its
+own.
+
+```console
+$ op service-account create "sbx agents" --can-create-vaults --vault Agents:read_items --expires-in 90d
+$ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" --vault Agents
+```
+
+Only a vault the agent created becomes writable, and only for the server
+process that created it (one per sandbox); Agents stays read-only. A name
+that is already a vault is refused, so an agent can't reach an existing
+vault this way. Without `--can-create-vaults`, the tool answers that the
+token has no permission to create vaults. Nothing deletes a vault: remove
+the ones you don't need in 1Password.
+
 **Environments with the CLI beta.** Point `--op-bin` at the 1Password CLI
 beta (the stable CLI has no `op environment`), and narrow with
 `--environment`. Use it when the project reads its config from 1Password
@@ -275,6 +296,9 @@ Ask in plain words; the agent picks the tools.
   secret in the Agents vault, and write the `op://` references."
 - "Create a webhook signing secret for staging in the Agents vault, let
   1Password generate it, and wire the app's config to its reference."
+- "Make a 1Password vault called `preview-123` for this branch, store a
+  generated session secret in it, and put its reference in `.env.op`."
+  (needs a service account with `--can-create-vaults`)
 
 The agent writes references, not values:
 
@@ -326,6 +350,9 @@ and can read anything written there.
 - **A request budget.** Each server (one per sandbox) runs `op` at most 30
   times a minute, so one sandbox can't spend the service account's shared
   request quota.
+- **Vaults the agent creates** need the service account's own
+  `--can-create-vaults`; only the new vault becomes writable, and an
+  existing vault's name is refused.
 - **An audit log** at `~/.cache/sbx-tools/op-mcp/audit.log` (mode 0600)
   gets one line per call, never a value.
 
@@ -345,6 +372,8 @@ and can read anything written there.
 | "--token-file PATH can be read by others" | `chmod 600 PATH`. |
 | "--write-vault X: the service account can't write items in X" | Create a service account with `--vault X:read_items,write_items`. |
 | "writes to vault X are off" | Register again with `--write-vault X` and `--replace`. |
+| "this service account token has no permission to create vaults" | The service account was created without `--can-create-vaults` and can't be changed. Create one with `op service-account create NAME --can-create-vaults --vault ...` and register it with `--replace`. |
+| "a vault called X already exists" | `op_create_vault` only makes new vaults: pick another name, or add the vault with `--vault` and `--write-vault`. |
 | "sbx already has an MCP server called 1password" | Add `--replace`, or `--name` to register another one. |
 | "need the 1Password CLI beta" | Install the beta and pass `--op-bin` with its path. |
 | "--environment X: the service account can't see an Environment" | Check the name, or give the service account that Environment. |
