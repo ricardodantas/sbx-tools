@@ -1,7 +1,8 @@
 # AGENTS.md
 
-Docker Sandboxes (`sbx`) kits for AI agents: a `mise` mixin and two workload
-templates, `omp` and `agy`, published to GHCR. **Public repo.**
+sbx-tools: Docker Sandboxes (`sbx`) kits for AI agents (a `mise` mixin and
+two workload templates, `omp` and `agy`, published to GHCR) and the
+`sbx-tools` CLI. **Public repo** `ricardodantas/sbx-tools`.
 
 ## Status and source of truth
 

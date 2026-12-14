@@ -12,11 +12,11 @@ sha() {
   echo "$s"
 }
 
-url='https://github.com/ricardodantas/sbx/releases/download/cli-v#{version}/sbx-tools-#{version}'
+url='https://github.com/ricardodantas/sbx-tools/releases/download/cli-v#{version}/sbx-tools-#{version}'
 cat <<RB
 class SbxTools < Formula
   desc "Run the omp and agy Docker Sandboxes templates with your host agent config"
-  homepage "https://github.com/ricardodantas/sbx"
+  homepage "https://github.com/ricardodantas/sbx-tools"
   version "$version"
   license "Apache-2.0"
 

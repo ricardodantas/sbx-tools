@@ -12,7 +12,7 @@ description: >-
   Google's Antigravity CLI (agy). Started through sbx-tools, it brings in
   your host agy config (settings, MCP servers, skills, agents) and keeps
   your Google sign-in across sandboxes.
-sourceUrl: https://github.com/ricardodantas/sbx
+sourceUrl: https://github.com/ricardodantas/sbx-tools
 licenses: [Apache-2.0]
 version: "${{ kit.args.version }}"
 provides: ["agy@1.5.30"]

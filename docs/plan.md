@@ -1,4 +1,4 @@
-# Plan: sbx kits for sandboxing AI agents
+# Plan: sbx-tools, sbx kits for sandboxing AI agents
 
 Status: **in progress**. Written 2026-12-14 against `sbx` v0.56.0
 and the v3 kit spec (`# syntax=docker/sandbox-kit:3`).
@@ -136,7 +136,7 @@ expensive after.
 | D9 | `sbx run omp` / `sbx run agy` (asked for during phase 2) | `sbx` can't do this itself: `kit.shortcuts.*` only exists for its built-in agent names (`sbx settings set kit.shortcuts.omp …` fails with "setting not defined"), and a bare `omp` is read as a sandbox name. So `sbx-tools shell-init` prints a shell function `sbx` that sends `sbx run omp|agy …` to `sbx-tools run` and everything else to the real `sbx`, unchanged. Opt-in, one line in the shell rc. |
 | D10 | Host CLI language (asked for during phase 2) | Rust, as one `sbx-tools` binary: `run` (stage config, create, attach), `stage`, `shell-init`, and `init`, which writes an `sbxenv.yaml` interactively (pick agent and kits) or from flags. A POSIX sh `sbx-tools` script was the prototype and the behaviour spec; its tests were ported, and it was deleted in 5.3 once the Rust CLI passed them. The generated `sbxenv.yaml` uses `lifecycle.initialize` (a host command) to run `sbx-tools stage`, so `sbx env run` also gets the config sync. |
 | D11 | Agents in one sandbox driving agents in another (asked for during phase 4, via Rex) | Phase 6. Use sbx's MCP gateway: every sandbox gets `MCP_GATEWAY_URL` (no setup; checked in a probe sandbox), and a server registered with `sbx mcp add --command` runs on the **host**. A small host-side MCP server with narrow tools (start a sandboxed agent, send it a prompt, read its result) can open a Rex pane on the host so you can watch. Rejected: baking Rex into the templates or giving a sandbox the Rex socket (Rex runs any command on the host, so the sandbox is gone), and a Rex server per sandbox (sandboxes can't reach each other without publishing host ports, and any one could then type into another). |
-| D12 | CLI name (asked for after the first CLI release) | `sbx-tools`, renamed from `sbx-kits`: the binary, the crate, the Homebrew formula, the MCP server name and the cache folder (`~/.cache/sbx-tools`). Images keep their names (`ghcr.io/ricardodantas/sbx/<image>`). |
+| D12 | CLI name (asked for after the first CLI release) | `sbx-tools`, renamed from `sbx-kits`: the binary, the crate, the Homebrew formula, the MCP server name and the cache folder (`~/.cache/sbx-tools`). The repo followed (`ricardodantas/sbx-tools`; GitHub redirects the old URL). Images keep their names (`ghcr.io/ricardodantas/sbx/<image>`), so existing `kit.allowedSources` entries and pulls keep working. |
 
 ## Phases
 

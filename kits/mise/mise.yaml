@@ -11,7 +11,7 @@ description: >-
   Writes a .mise.toml into projects that have none, installs what the
   project asks for, and installs other tools on first use into a cache
   shared across sandboxes.
-sourceUrl: https://github.com/ricardodantas/sbx
+sourceUrl: https://github.com/ricardodantas/sbx-tools
 licenses: [Apache-2.0]
 version: "${{ kit.args.version }}"
 provides: ["mise"]

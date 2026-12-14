@@ -11,4 +11,4 @@ sbx-tools init               # write sbxenv.yaml for this project
 sbx-tools mcp --help         # cross-sandbox delegation server
 ```
 
-Install, setup and the kits themselves: <https://github.com/ricardodantas/sbx>.
+Install, setup and the kits themselves: <https://github.com/ricardodantas/sbx-tools>.

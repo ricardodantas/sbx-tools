@@ -1,8 +1,13 @@
-# sbx kits
+<p align="center">
+  <img src="docs/assets/logo.jpg" alt="sbx-tools: secure AI sandbox" width="320">
+</p>
+
+# sbx-tools
 
 Small, ready-to-run [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/)
 (`sbx`) kits for running AI coding agents in an isolated microVM, with the
-agent config you already set up on your machine.
+agent config you already set up on your machine, and the `sbx-tools` CLI that
+starts them.
 
 | Name | Type | What it does |
 | --- | --- | --- |
@@ -36,7 +41,7 @@ Install the `sbx-tools` CLI any of these ways:
 $ brew install ricardodantas/tap/sbx-tools
 
 # mise, from the GitHub release
-$ mise use -g 'github:ricardodantas/sbx[version_prefix=cli-v]'
+$ mise use -g 'github:ricardodantas/sbx-tools[version_prefix=cli-v]'
 
 # Cargo: a prebuilt binary with cargo-binstall, or build from source
 $ cargo binstall sbx-tools
@@ -47,7 +52,7 @@ With mise, `version_prefix` makes it read only the CLI's releases (`cli-v*`),
 not the image releases in the same repo; it checks the checksum and the build
 attestation. `mise use -g cargo:sbx-tools` also works (it uses
 `cargo-binstall` when installed). Binaries are also on the
-[releases page](https://github.com/ricardodantas/sbx/releases), with a
+[releases page](https://github.com/ricardodantas/sbx-tools/releases), with a
 `SHA256SUMS.txt`.
 
 `sbx` installs remote kits from Docker Hub only by default, so allow these

@@ -14,7 +14,7 @@ description: >-
   Oh My Pi (omp) with the Antigravity CLI. Started through sbx-tools, it
   brings in your host omp and agy config (settings, MCP servers, skills,
   agents) and keeps sign-ins across sandboxes.
-sourceUrl: https://github.com/ricardodantas/sbx
+sourceUrl: https://github.com/ricardodantas/sbx-tools
 licenses: [Apache-2.0]
 version: "${{ kit.args.version }}"
 provides: ["omp@19.6.1", "agy@1.5.30"]

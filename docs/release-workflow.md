@@ -108,7 +108,7 @@ secret is missing; add it and re-run the failed jobs.
 
 Nothing needs publishing for mise. Its github backend installs from the
 GitHub release and checks the checksum and attestation:
-`mise use -g 'github:ricardodantas/sbx[version_prefix=cli-v]'`
+`mise use -g 'github:ricardodantas/sbx-tools[version_prefix=cli-v]'`
 (`version_prefix` makes it read only `cli-v*` tags, not the image tags). With
 the crate on crates.io, `mise use -g cargo:sbx-tools` works too; with
 `cargo-binstall` installed it downloads the same release binary, through
