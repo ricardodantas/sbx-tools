@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <b>Run AI coding agents in a sandbox, with the setup you already have.</b>
+  <b>A toolkit for running AI coding agents in Docker Sandboxes, with the setup you already have.</b>
 </p>
 
 <p align="center">
@@ -12,16 +12,24 @@
   <a href="https://github.com/ricardodantas/sbx-tools/blob/main/LICENSE"><img src="https://img.shields.io/crates/l/sbx-tools.svg" alt="License: Apache-2.0"></a>
 </p>
 
+[Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (`sbx`) runs
+coding agents in isolated microVMs. sbx-tools makes a sandboxed agent work
+like the one on your machine: your MCP servers, skills and settings come
+along (your tokens stay behind), a mise kit brings a ready toolchain, extra
+templates add agents sbx doesn't ship yet, and agents in different
+sandboxes can hand tasks to each other. More agents and kits are on the way.
+
 ```console
 $ cd my-project
-$ sbx run omp
+$ sbx run claude     # Claude Code, with your MCP servers
+$ sbx run omp        # Oh My Pi, with your skills, agents and settings
+$ sbx run agy        # Google Antigravity, signed in once for every project
+$ sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1   # any sbx agent, plus a ready toolchain
+$ sbx-tools init     # keep the project's sandbox setup in sbxenv.yaml
 ```
 
-That's the whole workflow. `sbx run omp` starts [Oh My Pi](https://github.com/can1357/oh-my-pi)
-in an isolated [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) microVM
-with your project mounted and your MCP servers, skills and settings copied in.
-Your tokens stay on your machine. Run it again and you're back in the same
-sandbox.
+Each project gets its own sandbox. Run the same command tomorrow and you're
+back in it.
 
 ## Install
 

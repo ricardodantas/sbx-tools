@@ -5,7 +5,7 @@
 # sbx-tools
 
 <p align="center">
-  <b>Run AI coding agents in a sandbox, with the setup you already have.</b>
+  <b>A toolkit for running AI coding agents in Docker Sandboxes, with the setup you already have.</b>
 </p>
 
 <p align="center">
@@ -14,14 +14,31 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
 </p>
 
-sbx-tools starts an AI coding agent in an isolated
-[Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (`sbx`) microVM,
-with your project mounted and the agent config you already have on your
-machine. One command installs it; one command starts an agent:
+[Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (`sbx`) runs
+coding agents in isolated microVMs. sbx-tools fills the gaps around it, so a
+sandboxed agent works like the one on your machine:
+
+- **Your config comes along.** MCP servers, skills, agents and settings from
+  your host, with secrets left behind.
+- **Your tools are there.** A mise kit gives any agent a ready toolchain
+  that follows each project's `.mise.toml`.
+- **More agents.** Templates for agents sbx doesn't ship yet (Oh My Pi,
+  Google Antigravity), plus sbx's own Claude Code with your MCP servers.
+- **Agents work together.** An agent in one sandbox can hand a task to
+  another agent in its own sandbox and get the answer back.
+- **Projects remember their setup.** `sbx-tools init` writes an
+  `sbxenv.yaml` with the agent and kits for the project.
+
+More agents and kits are on the way. After a one-line install, it's the
+`sbx` you know:
 
 ```console
 $ cd my-project
-$ sbx run omp
+$ sbx run claude     # Claude Code, with your MCP servers
+$ sbx run omp        # Oh My Pi, with your skills, agents and settings
+$ sbx run agy        # Google Antigravity, signed in once for every project
+$ sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1   # any sbx agent, plus a ready toolchain
+$ sbx-tools init     # keep the project's sandbox setup in sbxenv.yaml
 ```
 
 ## Why sbx-tools
@@ -29,9 +46,9 @@ $ sbx run omp
 - **One command to install.** The install script downloads the binary,
   checks it and configures your shell and `sbx` for you. Homebrew, mise and
   Cargo work too.
-- **`sbx run omp` from any folder.** The first run creates a sandbox for the
-  project; every run after that re-attaches to it. `sbx run agy` and
-  `sbx run claude` work the same way.
+- **`sbx run <agent>` from any folder.** The first run creates a sandbox for
+  the project; every run after that re-attaches to it. `claude`, `omp` and
+  `agy` get your host config; every other sbx command is unchanged.
 - **Your config and MCP servers come with you.** MCP servers, skills, agents
   and settings are copied from your host into the sandbox, and the remote MCP
   hosts are allowed in its network policy.
@@ -59,7 +76,7 @@ later) on macOS with Apple silicon or Linux with KVM.
 
    ```console
    $ cd my-project
-   $ sbx run omp
+   $ sbx run claude     # or omp, agy
    ```
 
 That's it. Run the same command tomorrow and you're back in the same
@@ -72,7 +89,7 @@ sandbox. Other ways to install are [below](#install).
 | [`mise`](docs/kits/mise.md) | kit (mixin) | Adds [mise](https://mise.jdx.dev) and a small baked toolchain (node, pnpm, bun, python, uv, go, gh, ripgrep, fd, fzf, just) to any sandbox. Writes a `.mise.toml` into projects that have none, and installs what the project asks for. Extra tools install on first use into a cache shared across sandboxes. |
 | [`omp`](docs/templates/omp.md) | template (workload) | Runs [Oh My Pi](https://github.com/can1357/oh-my-pi) as the agent, with `agy` installed too. Brings in your host omp and agy config (MCP servers, skills, agents, settings), and uses the Claude subscription or Anthropic key stored in `sbx`. |
 | [`agy`](docs/templates/agy.md) | template (workload) | Runs the Google Antigravity CLI as the agent, with your host agy config brought in the same way. |
-| `sbx-tools` | CLI | Starts the templates, and sbx's built-in `claude` agent, with your host config (`sbx run omp`), and writes `sbxenv.yaml` files for projects. |
+| `sbx-tools` | CLI | Starts `claude`, `omp` and `agy` with your host config, sets up your shell and `sbx` in one step, writes `sbxenv.yaml` files, and runs the MCP server that lets agents hand tasks to each other. |
 
 Here a *template* is a **workload kit** (it decides which agent starts) and a
 *kit* is a **mixin** (an overlay you add with `--kit`). Neither is
