@@ -1,12 +1,13 @@
 # Releases and CI
 
-Three workflows, all in `.github/workflows/`:
+Four workflows, all in `.github/workflows/`:
 
 | Workflow | Runs on | Does |
 | --- | --- | --- |
 | [`ci.yml`](../.github/workflows/ci.yml) | pull requests that change `kits/`, `templates/` or `shared/` | checks, image builds, size budgets |
 | [`release.yml`](../.github/workflows/release.yml) | push to `main` that changes `kits/` or `templates/` | releases each changed image with the next minor version |
 | [`cli-release.yml`](../.github/workflows/cli-release.yml) | push to `main` that changes `cli/` | tests the CLI; releases it when `cli/Cargo.toml` has a new version |
+| [`website.yml`](../.github/workflows/website.yml) | pull requests and pushes to `main` that change `website/`, `README.md`, `install.sh`, `sbxenv.yaml` or `cli/src/mcp.rs` | builds and checks https://sbxtools.dev; deploys it to GitHub Pages from `main` |
 
 Tags, GHCR pushes, the Homebrew tap and crates.io are written only by these
 workflows.
@@ -140,3 +141,38 @@ Runs on pull requests that change a kit, a template or `shared/`:
 - Builds each image for both platforms into a throwaway local registry, which
   also makes the kit frontend check each descriptor, then runs the size
   check.
+
+## Website (`website.yml`)
+
+Builds the site in `website/` and publishes it to GitHub Pages at
+https://sbxtools.dev. Design and decisions:
+[website-plan.md](website-plan.md) (D-W12, D-W13).
+
+- **Triggers.** Pull requests and pushes to `main` whose paths include
+  `website/**`, `.github/workflows/website.yml`, `README.md`, `install.sh`,
+  `sbxenv.yaml` or `cli/src/mcp.rs`, plus `workflow_dispatch`. A change
+  only under `website/` starts no other workflow. `install.sh` and
+  `cli/src/mcp.rs` also start `cli-release.yml`, so the CLI is tested and
+  the page re-checked.
+- **`build`** runs on every trigger: `withastro/action` in `website/` with
+  `pnpm run build:ci`. That runs `astro check`, the content check, the
+  build, `check-dist` (Markdown twins, `llms.txt` links, sitemap,
+  `robots.txt`, font preload, no host paths) and the link check, then
+  uploads `website/dist/` as the Pages artifact.
+- **`deploy`** runs only on a push or `workflow_dispatch` on `main`, after
+  `build`, in the `github-pages` environment, with `actions/deploy-pages`.
+  Deploys queue; pull request builds cancel older ones.
+- **Content check.** `website/scripts/check-content.mjs` fails the build
+  when a command, tool name or the `sbxenv.yaml` sample in
+  `website/src/data/site.ts` no longer matches `README.md`, `install.sh`,
+  `sbxenv.yaml` or `cli/src/mcp.rs`. Change the page and its source in one
+  PR.
+- **Pages settings** (already in place, set by hand): source GitHub
+  Actions, custom domain `sbxtools.dev` with HTTPS enforced, certificate
+  for `sbxtools.dev` and `www.sbxtools.dev`. `www` and `http://` redirect
+  to `https://sbxtools.dev/`. The Cloudflare DNS records stay DNS-only so
+  GitHub can renew the certificate. To check a deploy, read the
+  deployment's status:
+  `gh api 'repos/ricardodantas/sbx-tools/deployments?environment=github-pages&per_page=1'`,
+  then its `statuses`. The Pages API's `status` is `null` for Actions
+  deploys.
