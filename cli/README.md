@@ -56,21 +56,15 @@ settings alone or skip the skill, pass `sh -s -- --no-modify-rc`,
 $ brew install ricardodantas/tap/sbx-tools
 $ cargo binstall sbx-tools      # prebuilt binary
 $ cargo install sbx-tools       # build from source
-$ mise use -g \
-    --postinstall 'if sbx-tools setup --help >/dev/null 2>&1; then sbx-tools setup; else echo "sbx-tools $MISE_TOOL_VERSION has no setup; upgrade it, then run sbx-tools setup"; fi' \
-    'github:ricardodantas/sbx-tools[version_prefix=cli-v]'
+$ mise use -g --postinstall 'sbx-tools setup' 'github:ricardodantas/sbx-tools[version_prefix=cli-v]'
 ```
-
-mise holds back releases younger than 24 hours, so it can install an older
-version; the `if` skips setup (with a note) when that version predates
-1.3.0, which added `setup`.
 
 **The rest in one go:** `sbx-tools setup` does the steps below, plus
 installing the sbx-tools agent skill, and is safe to re-run (mise already
 ran it through `--postinstall`). Or do them by hand:
 
 **2. Load the shell hook.** Add this to `~/.zshrc` or `~/.bashrc`, then open
-a new terminal. It routes `sbx run omp` and `sbx run agy` to sbx-tools; every
+a new terminal. It routes `sbx run omp`, `sbx run agy` and `sbx run claude` to sbx-tools; every
 other `sbx` command passes through untouched.
 
 ```sh
@@ -90,6 +84,7 @@ $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardod
 | --- | --- |
 | `sbx run omp` | Oh My Pi, with the Antigravity CLI installed too |
 | `sbx run agy` | Google's Antigravity CLI |
+| `sbx run claude` | sbx's Claude Code, plus your remote MCP servers from `~/.claude.json` |
 | `sbx run omp -- --model sonnet` | Anything after `--` goes to the agent |
 | `sbx-tools setup` | One-time setup: shell hook, `kit.allowedSources` and the agent skill (safe to re-run) |
 | `sbx-tools init` | Write an `sbxenv.yaml` for the project, by prompts or flags |

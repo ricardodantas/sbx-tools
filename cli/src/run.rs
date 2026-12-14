@@ -1,5 +1,7 @@
-//! `sbx-tools run omp|agy`: stage host config, create the sandbox once,
-//! allow its remote MCP hosts, then hand the terminal to `sbx run`.
+//! `sbx-tools run omp|agy|claude`: stage host config, create the sandbox
+//! once, allow its remote MCP hosts, then hand the terminal to `sbx run`.
+//! `claude` is sbx's built-in agent; its MCP servers are merged in with
+//! `sbx exec` before the terminal is handed over.
 
 use crate::stage::{self, agents_for};
 use anyhow::{Context, Result, bail};
@@ -15,6 +17,9 @@ pub fn sbx_bin() -> String {
 }
 
 pub fn kit_ref(template: &str) -> String {
+    if template == "claude" {
+        return std::env::var("SBX_CLAUDE_KIT").unwrap_or_else(|_| "claude".into());
+    }
     let (var, image) = match template {
         "omp" => ("SBX_OMP_KIT", "omp"),
         "agy" => ("SBX_AGY_KIT", "agy"),
@@ -193,6 +198,58 @@ pub fn allow_mcp_hosts(config: &Path, name: &str, dry_run: bool) -> Result<()> {
     Ok(())
 }
 
+/// Runs in a claude sandbox before each attach: replaces the MCP servers it
+/// merged last time with the staged ones (credentials folder first), and
+/// leaves every other entry, sbx's `mcp-gateway` included, alone.
+/// Exit 3: the sandbox has no staging mount (made by plain `sbx run claude`).
+const CLAUDE_MCP_SYNC: &str = r#"set -e
+[ -d /run/host-config ] || exit 3
+f=/run/host-auth/__FILE__
+[ -f "$f" ] || f=/run/host-config/__FILE__
+c="$HOME/.claude.json" o="$HOME/.claude/.sbx-tools-mcp.json"
+mkdir -p "$HOME/.claude"
+[ -s "$c" ] || echo '{}' > "$c"
+[ -s "$o" ] || echo '[]' > "$o"
+s=$(mktemp) t=$(mktemp)
+if [ -f "$f" ]; then cat "$f" > "$s"; else echo '{"mcpServers":{}}' > "$s"; fi
+jq --slurpfile s "$s" --slurpfile o "$o" '.mcpServers = (((.mcpServers // {}) | with_entries(select(.key as $k | ($o[0] | index($k)) == null))) + $s[0].mcpServers)' "$c" > "$t"
+cat "$t" > "$c"
+jq '.mcpServers | keys' "$s" > "$o"
+rm -f "$s" "$t"
+"#;
+
+/// Merge the staged Claude MCP servers into sandbox `name`.
+fn sync_claude_mcp(name: &str, dry_run: bool) -> Result<()> {
+    let script = CLAUDE_MCP_SYNC.replace("__FILE__", stage::CLAUDE_MCP);
+    let cmd: Vec<String> = [&sbx_bin(), "exec", name, "sh", "-c", &script]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if dry_run {
+        let quoted: Vec<String> = cmd[..5].iter().map(|a| format!("'{a}'")).collect();
+        println!(
+            "+ {} '<merge MCP servers into ~/.claude.json>'",
+            quoted.join(" ")
+        );
+        return Ok(());
+    }
+    let status = Command::new(&cmd[0])
+        .args(&cmd[1..])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .with_context(|| format!("cannot run {}", cmd[0]))?;
+    match status.code() {
+        Some(0) => {}
+        Some(3) => crate::log(&format!(
+            "{name} was not made by sbx-tools, so your MCP servers can't reach it; \
+             to fix: sbx rm {name}, then sbx run claude"
+        )),
+        _ => crate::log(&format!("could not add your MCP servers to {name}")),
+    }
+    Ok(())
+}
+
 /// Stage config, create the sandbox unless it exists, and allow its MCP
 /// hosts. Returns the sandbox name and whether it already existed.
 pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
@@ -266,6 +323,9 @@ pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
             "{name} exists, so --no-mise, sbx create flags and extra workspaces were ignored; \
              to change them: sbx rm {name}"
         ));
+    }
+    if template == "claude" && !r.no_sync {
+        sync_claude_mcp(&name, r.dry_run)?;
     }
     let sbx = sbx_bin();
 

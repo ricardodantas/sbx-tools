@@ -49,7 +49,7 @@ test_old_release_without_setup() {
 
 test_rejects_bad_checksum() {
   release
-  sed -i.bak 's/^[0-9a-f]/0/' "$T/rel/SHA256SUMS.txt"
+  sed -i.bak 's/^[0-9a-f]/x/' "$T/rel/SHA256SUMS.txt"
   if install > /dev/null 2>&1; then fail "install accepted a bad checksum"; fi
   assert_no_file "$T/home/.local/bin/sbx-tools"
 }

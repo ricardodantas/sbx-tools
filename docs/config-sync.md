@@ -123,6 +123,38 @@ history, caches, logs, conversations) stays on the host.
 
 To carry a new path, add it to `allow_list`. Keep the exclusions.
 
+## Claude Code: `sbx run claude`
+
+`claude` is sbx's built-in agent, so its entrypoint is sbx's, not
+`sbx-launch`, and nothing in the sandbox copies host config. sbx-tools
+still routes `sbx run claude`, for one thing: your user-level MCP servers.
+
+1. Stage: from `mcpServers` in `~/.claude.json`, the servers with a `url`
+   go to `.claude/mcp-servers.json` in the staging folder. Nothing else in
+   that file leaves the host (it holds account and project state). Local
+   (stdio) servers are skipped: their host commands don't exist in the
+   Linux sandbox. `headers` (bearer tokens, API keys) are dropped; with
+   `--with-credentials` the full entries go to the `auth/` folder instead.
+   An entry named `mcp-gateway` is skipped: that name is sbx's gateway.
+2. Create the sandbox as for the templates, with `claude` (the built-in
+   agent; `SBX_CLAUDE_KIT` overrides it) in place of the template image.
+3. Allow the servers' hosts for the sandbox (`allow-mcp-hosts`).
+4. Before each attach, `sbx exec <name> sh -c ...` merges the staged
+   servers into the sandbox's `~/.claude.json` with `jq` (built into sbx's
+   claude image), replacing the servers it merged last time (their names
+   are kept in `~/.claude/.sbx-tools-mcp.json`) and leaving every other
+   entry alone, sbx's `mcp-gateway` included. `sbx exec` starts a stopped
+   sandbox first.
+
+Tested with sbx v0.56: servers written this way survive sbx's launcher and
+show up in `claude mcp list`. A sandbox made earlier by plain
+`sbx run claude` has no staging mount, so sbx-tools says to `sbx rm` it
+once. A remote server that signs in with OAuth discovers its sign-in host
+at run time (for example `api.polar.sh` behind `mcp.polar.sh`), which no
+allowlist can know ahead: sbx holds the request and `claude mcp list` shows
+"Review and respond with: sbx policy approval ls". Approve it once on the
+host. Servers on a private network (a tailnet host) stay unreachable.
+
 ## Sandbox side
 
 ### `sbx-launch`

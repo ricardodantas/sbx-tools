@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The templates this CLI knows.
+/// The templates this CLI ships (images on GHCR, launched by sbx-launch).
 pub const TEMPLATES: [&str; 2] = ["omp", "agy"];
 
 /// Paths relative to $HOME, per agent. Folders are copied whole, minus
@@ -66,7 +67,8 @@ pub fn agents_for(template: &str) -> Result<&'static [&'static str]> {
     match template {
         "omp" => Ok(&["omp", "agy"]),
         "agy" => Ok(&["agy"]),
-        other => bail!("unknown template '{other}' (expected omp or agy)"),
+        "claude" => Ok(&["claude"]),
+        other => bail!("unknown template '{other}' (expected omp, agy or claude)"),
     }
 }
 
@@ -182,6 +184,9 @@ pub fn stage(template: &str, out: &Path) -> Result<()> {
             }
         }
     }
+    if agents.contains(&"claude") {
+        stage_claude_mcp(&home, &tmp, false)?;
+    }
     fs::write(
         tmp.join(".sbx-meta"),
         format!("host_home={}\n", home.display()),
@@ -210,6 +215,9 @@ pub fn stage_credentials(template: &str, out: &Path) -> Result<()> {
         fs::copy(&src, &dst)?;
         set_mode(&dst, 0o600)?;
     }
+    if template == "claude" {
+        stage_claude_mcp(&home, out, true)?;
+    }
     if template == "omp" {
         let file = out.join("omp-auth.json");
         let exported = Command::new("omp")
@@ -225,6 +233,55 @@ pub fn stage_credentials(template: &str, out: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Where Claude Code's user-level MCP servers are staged, under the staging
+/// folder (`run` reads it in the sandbox at /run/host-config or
+/// /run/host-auth).
+pub const CLAUDE_MCP: &str = ".claude/mcp-servers.json";
+
+/// Stage the remote (url) servers of `mcpServers` in ~/.claude.json, the
+/// only part of that file that leaves the host: the rest is account and
+/// project state. Local (stdio) servers run host commands, which the Linux
+/// sandbox doesn't have. `headers` often hold tokens, so they are kept only
+/// for the credentials folder (--with-credentials).
+fn stage_claude_mcp(home: &Path, out: &Path, keep_headers: bool) -> Result<()> {
+    let Ok(text) = fs::read_to_string(home.join(".claude.json")) else {
+        return Ok(());
+    };
+    let json: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            crate::log(&format!("could not read ~/.claude.json: {e}"));
+            return Ok(());
+        }
+    };
+    let mut servers = serde_json::Map::new();
+    if let Some(map) = json.get("mcpServers").and_then(|v| v.as_object()) {
+        for (name, server) in map {
+            let Some(mut server) = server.as_object().cloned() else {
+                continue;
+            };
+            // sbx's own gateway entry is the sandbox's, never the host's.
+            if name == "mcp-gateway" || !server.get("url").is_some_and(|u| u.is_string()) {
+                continue;
+            }
+            if !keep_headers {
+                server.remove("headers");
+            }
+            servers.insert(name.clone(), server.into());
+        }
+    }
+    if servers.is_empty() {
+        return Ok(());
+    }
+    let file = out.join(CLAUDE_MCP);
+    fs::create_dir_all(file.parent().unwrap())?;
+    fs::write(
+        &file,
+        serde_json::to_string_pretty(&serde_json::json!({ "mcpServers": servers }))?,
+    )?;
+    set_mode(&file, 0o600)
 }
 
 /// Remote MCP hosts named in the staged config, as `host:port`, sorted.

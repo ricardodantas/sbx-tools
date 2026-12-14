@@ -33,7 +33,7 @@ enum Cmd {
     /// `--` go to the agent.
     #[command(disable_help_flag = true)]
     Run {
-        /// omp or agy
+        /// omp, agy or claude (sbx's built-in agent, plus your MCP servers)
         template: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
         args: Vec<String>,
@@ -114,11 +114,11 @@ pub fn log(msg: &str) {
     eprintln!("sbx-tools: {msg}");
 }
 
-const SHELL_INIT: &str = r#"# sbx-tools: `sbx run omp` and `sbx run agy` start the sbx-tools templates
-# with your host config; every other sbx command is unchanged.
+const SHELL_INIT: &str = r#"# sbx-tools: `sbx run omp`, `sbx run agy` and `sbx run claude` start with
+# your host config; every other sbx command is unchanged.
 sbx() {
   case "${1-} ${2-}" in
-    "run omp"|"run agy") shift; command sbx-tools run "$@" ;;
+    "run omp"|"run agy"|"run claude") shift; command sbx-tools run "$@" ;;
     *) command sbx "$@" ;;
   esac
 }

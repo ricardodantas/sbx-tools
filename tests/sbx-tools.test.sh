@@ -10,6 +10,7 @@ fake_home() {
   mkdir -p "$H/.claude" "$H/.omp/agent/agents" "$H/.omp/agent/sessions" \
            "$H/.gemini/antigravity-cli" "$H/.gemini/config" "$T/elsewhere"
   echo '{"model":"opus"}' > "$H/.claude/settings.json"
+  echo '{"oauthAccount":{"emailAddress":"x@example.com"},"mcpServers":{"remote":{"type":"http","url":"https://mcp.example.org/mcp","headers":{"Authorization":"Bearer SECRET"}},"local":{"command":"/Users/me/bin/x"},"mcp-gateway":{"type":"http","url":"http://gw"}}}' > "$H/.claude.json"
   echo '# agent' > "$T/elsewhere/a1.md"
   ln -s "$T/elsewhere/a1.md" "$H/.omp/agent/agents/a1.md"
   echo s > "$H/.omp/agent/sessions/s.jsonl"
@@ -126,15 +127,41 @@ test_unknown_template_fails() {
   if kits run codex 2>/dev/null; then fail "accepted codex"; fi
 }
 
-test_shell_init_routes_only_omp_and_agy() {
+test_stage_claude_keeps_remote_mcp_servers_only() {
+  fake_home
+  HOME="$T/home" "$SCRIPT" stage claude "$T/out"
+  f="$T/out/.claude/mcp-servers.json"
+  assert_eq "$(jq -c '.mcpServers|keys' "$f")" '["remote"]'
+  assert_not_contains "$f" SECRET
+  assert_not_contains "$f" emailAddress
+  assert_no_file "$T/out/.claude/settings.json"
+}
+
+test_run_claude_uses_builtin_agent_and_merges_mcp() {
+  fake_home; fake_sbx
+  kits run claude
+  c="$T/calls"
+  assert_contains "$c" "create --name claude-my-project --kit ghcr.io/ricardodantas/sbx-tools/mise:1 claude . "
+  assert_contains "$c" "policy allow network mcp.example.org:443 --sandbox claude-my-project"
+  assert_contains "$c" "exec claude-my-project sh -c"
+  assert_contains "$c" "run --name claude-my-project"
+}
+
+test_run_claude_with_credentials_keeps_headers() {
+  fake_home; fake_sbx
+  kits run claude --with-credentials
+  assert_contains "$T/cache/sbx-tools/claude-my-project/auth/.claude/mcp-servers.json" SECRET
+}
+
+test_shell_init_routes_only_our_agents() {
   fake_home
   mkdir -p "$T/bin"
   printf '#!/bin/sh\necho "kits $*"\n' > "$T/bin/sbx-tools"
   printf '#!/bin/sh\necho "real $*"\n' > "$T/bin/sbx"
   chmod +x "$T/bin/sbx-tools" "$T/bin/sbx"
   out="$(PATH="$T/bin:$PATH" bash -c "$("$SCRIPT" shell-init)"'
-    sbx run omp . -- -c; sbx run claude; sbx ls')"
-  assert_eq "$out" "$(printf 'kits run omp . -- -c\nreal run claude\nreal ls')"
+    sbx run omp . -- -c; sbx run claude; sbx run codex; sbx ls')"
+  assert_eq "$out" "$(printf 'kits run omp . -- -c\nkits run claude\nreal run codex\nreal ls')"
 }
 
 run_tests

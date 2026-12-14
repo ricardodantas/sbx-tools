@@ -434,6 +434,17 @@ leave green.
   `~/.agents/skills/sbx-tools/`, the skills CLI's shared folder, which it
   links into each coding agent it detects.
 
+### Phase 9: Claude Code with your MCP servers
+
+- [x] **9.1** `sbx run claude` keeps sbx's built-in agent (no custom
+  template) and gets the user's remote MCP servers from `~/.claude.json`.
+  *Result:* `sbx-tools run claude` stages the `url` servers (headers only
+  with `--with-credentials`), creates the built-in claude sandbox with the
+  staging mount, allows the hosts, and merges the servers in with
+  `sbx exec` before attaching. In a probe sandbox a server written that
+  way survived sbx's launcher and showed in `claude mcp list` beside sbx's
+  `mcp-gateway`. Design: [config-sync.md](config-sync.md#claude-code-sbx-run-claude).
+
 ## Lessons carried over from `sandbox-dev`
 
 `sandbox-dev` was the first attempt: one big image (Homebrew + mise + every

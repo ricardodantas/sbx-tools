@@ -1,6 +1,6 @@
 ---
 name: sbx-tools
-description: Run AI coding agents (omp, agy) in Docker Sandboxes with sbx-tools. Use when the user wants to start or re-attach to an `sbx run omp` / `sbx run agy` sandbox, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, or hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`).
+description: Run AI coding agents (omp, agy, claude) in Docker Sandboxes with sbx-tools. Use when the user wants to start or re-attach to an `sbx run omp` / `sbx run agy` / `sbx run claude` sandbox, bring their MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, or hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`).
 ---
 
 # sbx-tools
@@ -29,7 +29,10 @@ already in place.
 
 From the project folder: `sbx run omp` (or `sbx-tools run omp`; `agy` the
 same way). The first run creates sandbox `<template>-<folder>`; later runs
-re-attach to it.
+re-attach to it. `sbx run claude` starts sbx's built-in Claude Code and adds
+the user's remote MCP servers from `~/.claude.json` (headers stay on the
+host without `--with-credentials`); a `claude-<folder>` sandbox made by
+plain `sbx run claude` needs `sbx rm` once.
 
 - Agent arguments go after `--`: `sbx run omp -- --model sonnet`.
 - Options before `--`: `--name NAME`, `--no-mise` (leave out the mise kit),

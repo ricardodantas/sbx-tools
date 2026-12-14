@@ -4,32 +4,81 @@
 
 # sbx-tools
 
-Run an AI coding agent in an isolated [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/)
-(`sbx`) microVM with the config you already set up on your machine. Install
-it, then start the agent from any project folder:
+<p align="center">
+  <b>Run AI coding agents in a sandbox, with the setup you already have.</b>
+</p>
+
+<p align="center">
+  <a href="https://crates.io/crates/sbx-tools"><img src="https://img.shields.io/crates/v/sbx-tools.svg" alt="crates.io"></a>
+  <a href="https://github.com/ricardodantas/sbx-tools/releases"><img src="https://img.shields.io/github/v/release/ricardodantas/sbx-tools?filter=cli-v*&label=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+</p>
+
+sbx-tools starts an AI coding agent in an isolated
+[Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (`sbx`) microVM,
+with your project mounted and the agent config you already have on your
+machine. One command installs it; one command starts an agent:
 
 ```console
-$ curl -fsSL https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/install.sh | sh
+$ cd my-project
 $ sbx run omp
 ```
 
-Your MCP servers, skills and settings come along. Host tokens and sign-ins
-stay on the host unless you pass `--with-credentials`. A Claude subscription
-works in `omp` through the credential proxy in `sbx`, so the token never
-enters the sandbox. Install steps are [below](#install).
+## Why sbx-tools
 
-This repo has ready-made `sbx` kits and the `sbx-tools` CLI that starts them:
+- **One command to install.** The install script downloads the binary,
+  checks it and configures your shell and `sbx` for you. Homebrew, mise and
+  Cargo work too.
+- **`sbx run omp` from any folder.** The first run creates a sandbox for the
+  project; every run after that re-attaches to it. `sbx run agy` and
+  `sbx run claude` work the same way.
+- **Your config and MCP servers come with you.** MCP servers, skills, agents
+  and settings are copied from your host into the sandbox, and the remote MCP
+  hosts are allowed in its network policy.
+- **Secrets stay on the host.** Tokens, sign-ins, sessions and agent
+  databases never enter the sandbox unless you pass `--with-credentials`. A
+  Claude subscription works in omp through the `sbx` credential proxy, so the
+  token stays outside.
+- **Safe to re-run.** `sbx-tools setup` and `sbx run` can be run any number
+  of times; they keep your existing settings and reuse existing sandboxes.
+
+## Quick start
+
+You need the [`sbx` CLI](https://docs.docker.com/ai/sandboxes/) (v0.56 or
+later) on macOS with Apple silicon or Linux with KVM.
+
+1. Install sbx-tools:
+
+   ```console
+   $ curl -fsSL https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/install.sh | sh
+   ```
+
+2. Open a new terminal, so your shell loads the `sbx run` hook.
+
+3. Start an agent from a project folder:
+
+   ```console
+   $ cd my-project
+   $ sbx run omp
+   ```
+
+That's it. Run the same command tomorrow and you're back in the same
+sandbox. Other ways to install are [below](#install).
+
+## What's included
 
 | Name | Type | What it does |
 | --- | --- | --- |
 | [`mise`](docs/kits/mise.md) | kit (mixin) | Adds [mise](https://mise.jdx.dev) and a small baked toolchain (node, pnpm, bun, python, uv, go, gh, ripgrep, fd, fzf, just) to any sandbox. Writes a `.mise.toml` into projects that have none, and installs what the project asks for. Extra tools install on first use into a cache shared across sandboxes. |
 | [`omp`](docs/templates/omp.md) | template (workload) | Runs [Oh My Pi](https://github.com/can1357/oh-my-pi) as the agent, with `agy` installed too. Brings in your host omp and agy config (MCP servers, skills, agents, settings), and uses the Claude subscription or Anthropic key stored in `sbx`. |
 | [`agy`](docs/templates/agy.md) | template (workload) | Runs the Google Antigravity CLI as the agent, with your host agy config brought in the same way. |
-| `sbx-tools` | CLI | Starts the templates with your host config (`sbx run omp`), and writes `sbxenv.yaml` files for projects. |
+| `sbx-tools` | CLI | Starts the templates, and sbx's built-in `claude` agent, with your host config (`sbx run omp`), and writes `sbxenv.yaml` files for projects. |
 
 Here a *template* is a **workload kit** (it decides which agent starts) and a
 *kit* is a **mixin** (an overlay you add with `--kit`). Neither is
 `sbx template`.
+
+How it stays small and safe:
 
 - **Small images.** Overlays built `FROM scratch`, single-binary agents, one
   shared base, size budgets enforced in CI. See [image size](docs/image-size.md).
@@ -42,52 +91,73 @@ Here a *template* is a **workload kit** (it decides which agent starts) and a
 
 ## Install
 
-You need the `sbx` CLI (v0.56 or later; the kits use the v3 kit format) on
-macOS with Apple silicon or Linux with KVM.
+Requirements: the `sbx` CLI v0.56 or later (the kits use the v3 kit format),
+on macOS with Apple silicon or Linux with KVM.
 
-### Automatic
+Pick one of the routes below. Every route ends with
+[`sbx-tools setup`](#what-sbx-tools-setup-does); the install script and mise
+run it for you.
+
+### Install script (recommended)
 
 ```console
 $ curl -fsSL https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/install.sh | sh
 ```
 
 [`install.sh`](install.sh) downloads the binary for your machine into
-`~/.local/bin` and checks its SHA-256 checksum. Then it runs
-[`sbx-tools setup`](#what-sbx-tools-setup-does): your shell (from `$SHELL`)
-loads the `sbx run omp` hook, with `~/.local/bin` on `PATH` if it isn't
-there, `sbx` is allowed to pull the images, and your coding agents get the
-sbx-tools skill. Options go after `sh -s --`: `--version X.Y.Z`, `--dir DIR`,
-`--no-modify-rc`, `--no-sbx-settings`, `--no-skill`.
+`~/.local/bin`, checks its SHA-256 checksum, then runs `sbx-tools setup`.
+Your shell (from `$SHELL`) loads the `sbx run` hook, with `~/.local/bin` on
+`PATH` if it isn't there, `sbx` is allowed to pull the images, and your
+coding agents get the sbx-tools skill.
 
-### Homebrew, mise or Cargo
+Options go after `sh -s --`:
 
-Install the binary, then run `sbx-tools setup` once. mise runs it for you
-through `--postinstall`:
+| Option | Effect |
+| --- | --- |
+| `--version X.Y.Z` | Install that version instead of the latest |
+| `--dir DIR` | Install the binary into `DIR` instead of `~/.local/bin` |
+| `--no-modify-rc` | Leave your shell rc file alone |
+| `--no-sbx-settings` | Leave `sbx`'s `kit.allowedSources` alone |
+| `--no-skill` | Skip the agent skill |
 
 ```console
-# Homebrew (macOS, Linux)
+$ curl -fsSL https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/install.sh | sh -s -- --no-skill
+```
+
+### Homebrew
+
+```console
 $ brew install ricardodantas/tap/sbx-tools
-$ sbx-tools setup
-
-# mise, from the GitHub release; setup runs after the install
-$ mise use -g \
-    --postinstall 'if sbx-tools setup --help >/dev/null 2>&1; then sbx-tools setup; else echo "sbx-tools $MISE_TOOL_VERSION has no setup; upgrade it, then run sbx-tools setup"; fi' \
-    'github:ricardodantas/sbx-tools[version_prefix=cli-v]'
-
-# Cargo: a prebuilt binary with cargo-binstall, or build from source
-$ cargo binstall sbx-tools     # or: cargo install sbx-tools
 $ sbx-tools setup
 ```
 
-With mise, `version_prefix` makes it read only the CLI's releases (`cli-v*`),
-not the image releases in the same repo; it checks the checksum and the build
-attestation. mise holds back releases younger than 24 hours by default
-(`minimum_release_age`), and its version mirror can lag behind a new
-release, so it may install an older version. The `if` skips setup with a
-note when that version predates 1.3.0, which added `setup`. Binaries are also on the
+Homebrew can't run `setup` for you (formulas may not edit files in your home
+folder), so it prints a reminder after the install.
+
+### mise
+
+```console
+$ mise use -g --postinstall 'sbx-tools setup' 'github:ricardodantas/sbx-tools[version_prefix=cli-v]'
+```
+
+mise installs from the GitHub release and runs `sbx-tools setup` after the
+install. `version_prefix` makes it read only the CLI's releases (`cli-v*`),
+not the image releases in the same repo; mise checks the checksum and the
+build attestation.
+
+### Cargo
+
+```console
+$ cargo binstall sbx-tools     # prebuilt binary, with cargo-binstall
+$ cargo install sbx-tools      # or build from source
+$ sbx-tools setup
+```
+
+### Prebuilt binaries
+
+Binaries are also on the
 [releases page](https://github.com/ricardodantas/sbx-tools/releases), with a
-`SHA256SUMS.txt`. Homebrew can't run `setup` for you (formulas may not edit
-files in your home folder), so it prints the reminder after the install.
+`SHA256SUMS.txt`. Put the binary on your `PATH` and run `sbx-tools setup`.
 
 ### What `sbx-tools setup` does
 
@@ -95,9 +165,9 @@ It runs the three steps below and is safe to run again. To do them by hand
 instead:
 
 1. **Load the shell hook.** Add this to your shell rc (`~/.zshrc`, or
-   `~/.bashrc`; `~/.bash_profile` on macOS). It makes `sbx run omp` and
-   `sbx run agy` go through sbx-tools; every other `sbx` command passes
-   through unchanged. `--no-modify-rc` skips this step.
+   `~/.bashrc`; `~/.bash_profile` on macOS). It makes `sbx run omp`,
+   `sbx run agy` and `sbx run claude` go through sbx-tools; every other
+   `sbx` command passes through unchanged. `--no-modify-rc` skips this step.
 
    ```sh
    eval "$(sbx-tools shell-init)"
@@ -105,14 +175,13 @@ instead:
 
 2. **Allow the images.** `sbx` installs remote kits from Docker Hub only by
    default. `setup` adds `ghcr.io/ricardodantas/sbx-tools/` to
-   `kit.allowedSources` and keeps your entries. By hand (the setting
-   replaces the whole list, so keep the defaults in it):
+   `kit.allowedSources` and keeps your entries. `--no-sbx-settings` skips
+   this step. By hand (the setting replaces the whole list, so keep the
+   defaults in it):
 
    ```console
    $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardodantas/sbx-tools/"]'
    ```
-
-   `--no-sbx-settings` skips this step.
 
 3. **Install the agent skill** ([below](#agent-skill)) with the skills CLI,
    for the coding agents it finds on your machine. It needs `npx` (Node.js);
@@ -122,7 +191,9 @@ instead:
    $ npx skills add ricardodantas/sbx-tools --skill sbx-tools -g
    ```
 
-## Use
+## Usage
+
+### Start an agent
 
 From a project folder:
 
@@ -133,24 +204,60 @@ $ sbx run omp
 # agy, the same way
 $ sbx run agy
 
-# any agent, plus the mise toolchain
-$ sbx run claude --kit ghcr.io/ricardodantas/sbx-tools/mise:1
+# sbx's built-in Claude agent, plus your remote MCP servers
+$ sbx run claude
+
+# any other agent, plus the mise toolchain
+$ sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1
 ```
 
-`sbx run omp|agy` creates the sandbox `omp-<folder>` the first time and
-re-attaches after that. Options: `--name NAME`, `--with-credentials` (also
-hand over your host sign-ins), `--no-sync`, `--no-mise`, `--dry-run`. Other
-flags go to `sbx create`, plain arguments are extra workspaces, and arguments
-after `--` go to the agent:
+`sbx run omp|agy|claude` creates the sandbox `<agent>-<folder>` (for example
+`omp-myproject`) the first time and re-attaches after that.
+
+| Option | Effect |
+| --- | --- |
+| `--name NAME` | Use this sandbox name instead of `<agent>-<folder>` |
+| `--with-credentials` | Also hand over your host sign-ins |
+| `--no-sync` | Don't copy your host config |
+| `--no-mise` | Leave out the mise kit |
+| `--dry-run` | Print the `sbx` commands instead of running them |
+
+Other flags go to `sbx create`, plain arguments are extra workspaces, and
+arguments after `--` go to the agent:
 
 ```console
 $ sbx run omp --cpus 4 ../shared-lib:ro -- --model sonnet
 ```
 
-For a Claude subscription in omp, store it in `sbx` once (`sbx setup` or
-`sbx secret set`), then approve the `anthropic` binding when the first
-interactive `sbx run omp` asks. The approval lands in
-`~/.config/sbx/credentials.yaml`; you can also write it there yourself:
+### Claude Code with your MCP servers
+
+`sbx run claude` keeps sbx's built-in Claude agent and adds your user-level
+MCP servers from `~/.claude.json`:
+
+- **Remote servers come along.** Servers with a `url` are added to Claude in
+  the sandbox, and their hosts are allowed in the sandbox's network policy.
+- **Local servers are skipped.** stdio servers run host commands, which don't
+  exist in the Linux sandbox.
+- **Tokens stay on the host.** A server's `headers` (such as an
+  `Authorization` token) are left out unless you pass `--with-credentials`.
+- **OAuth sign-in hosts need one approval.** A server that signs in with
+  OAuth finds its sign-in host at run time, so sbx asks first: approve it
+  with `sbx policy approval ls` on the host.
+
+A claude sandbox made earlier with plain `sbx run claude` can't pick this
+up. Remove it once, then start it again:
+
+```console
+$ sbx rm claude-myproject
+$ sbx run claude
+```
+
+### Use a Claude subscription in omp
+
+Store the subscription in `sbx` once (`sbx setup` or `sbx secret set`), then
+approve the `anthropic` binding when the first interactive `sbx run omp`
+asks. The approval lands in `~/.config/sbx/credentials.yaml`; you can also
+write it there yourself:
 
 ```yaml
 bindings:
@@ -175,8 +282,8 @@ $ sbx env run
 
 For `omp` and `agy`, the file copies your host config into `.sbx/host-config`
 before each start (the folder ignores itself in git) and allows the remote
-MCP servers in it. For a built-in agent (`claude`, `codex`, ...) it only adds
-the kits.
+MCP servers in it. For built-in agents (`claude`, `codex`, ...) it
+only adds the kits.
 
 ### Hand tasks between sandboxes
 
@@ -190,19 +297,26 @@ $ sbx run omp --static-mcp sbx-tools      # or load it into a running sandbox:
 $ sbx mcp load sbx-tools --sandbox omp-myproject
 ```
 
-The agent gets four tools: `delegate` (agent, task, an optional model, and a
-workspace inside an `--allow-root` folder or an empty scratch folder),
-`delegation_result`,
-`list_delegations` and `remove_delegation`. Each agent and workspace pair
-gets its own sandbox (`dlg-<agent>-<folder>`), which has no MCP servers, so
-it can't delegate further. The tools never run a host command and only
-touch sandboxes the server started. Add `--rex` to watch each run in a Rex
-pane. The delegated agent needs its own sign-in: approve the `anthropic`
-binding once with `sbx run omp`, or sign in to agy once with `sbx run agy`.
-When one model's quota runs out, pass another in `model` (for agy, a name
-from `agy models`).
+The agent gets four tools:
 
-### Agent skill
+| Tool | What it does |
+| --- | --- |
+| `delegate` | Start a task: agent, task, an optional `model`, and a workspace inside an `--allow-root` folder or an empty scratch folder |
+| `delegation_result` | Wait for the agent's final answer; while it is still working, return its latest output |
+| `list_delegations` | List the sandboxes this server started, with their agent and workspace |
+| `remove_delegation` | Remove a sandbox this server started |
+
+Each agent and workspace pair gets its own sandbox (`dlg-<agent>-<folder>`),
+which has no MCP servers, so it can't delegate further. The tools never run
+a host command and only touch sandboxes the server started. Add `--rex` to
+watch each run in a Rex pane.
+
+The delegated agent needs its own sign-in: approve the `anthropic` binding
+once with `sbx run omp`, or sign in to agy once with `sbx run agy`. When one
+model's quota runs out, pass another in `model` (for agy, a name from
+`agy models`).
+
+## Agent skill
 
 [`skills/sbx-tools/SKILL.md`](skills/sbx-tools/SKILL.md) teaches a coding
 agent to use sbx-tools: setup, starting and re-attaching to sandboxes,
