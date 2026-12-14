@@ -821,7 +821,7 @@ the landing page is.
 | D-W24 | Agent output for the docs | **Our own endpoints, like D-W15 and D-W16, not `starlight-llms-txt`.** That plugin injects `/llms.txt` and `/llms-full.txt` itself, which would clash with the existing endpoints that also cover the landing page, and it writes no per-page Markdown. Instead: (1) one endpoint, `src/pages/[...slug].md.ts`, writes every docs page's Markdown twin at its path plus `.md` (`/docs/` is `/docs.md`, `/docs/install/` is `/docs/install.md`), from the entry's own source: the title as H1, the description as a quote, then the body with site links made absolute and Starlight's `:::note`/`tip`/`caution`/`danger` asides turned into `> **Title:**` quotes. (2) `llms.txt` gains a `## Docs` list with every docs twin and its description, in sidebar order, and keeps the agent skill and the raw README under Optional; `llms-full.txt` appends every docs page after the home page. (3) Each docs page's head has the `rel="alternate" type="text/markdown"` link. `check-dist` already fails a page without a twin or the link. |
 | D-W25 | Checking the docs against the code | A separate script, `scripts/check-docs.mjs`, run by `pnpm check` after `check-content.mjs`. It reads every docs page and fails when: an `sbx-tools <command> [subcommand]` names a command that isn't in `cli/src/main.rs`'s `Cmd` or `OpMcpAction`; a `--flag` on an `sbx-tools` line isn't a clap flag in `cli/src/main.rs` or a flag `cli/src/run.rs` parses; an MCP tool name in inline code isn't in `cli/src/mcp.rs` or `cli/src/op_mcp.rs`; the CLI reference page misses a flag or lists one that doesn't exist; the MCP tools page misses a tool; an install command isn't in the README; a page lacks a title or description, or is `.mdx`. It also holds the colour rules of D-W21. `website.yml` gains `cli/src/main.rs`, `cli/src/run.rs` and `cli/src/op_mcp.rs` in its `paths`, so a CLI change re-checks the docs. |
 | D-W26 | Budgets for docs pages | Lighthouse mobile on `/docs/` and the longest page: Performance ≥ 95, Accessibility, Best Practices and SEO 100, CLS ≤ 0.02. JavaScript: Starlight's own scripts (search dialog, table of contents, mobile menu, theme) up to **25 KB gzip** on first load; Pagefind's UI and index load only when search opens and don't count. CSS ≤ 30 KB gzip. One font file, the same as the landing page. axe: 0 violations in both themes. Hallmark sloplint's static gates on `website/src` and its render tier on every docs page. |
-| D-W27 | Markdown twin from the page | Every docs page has **Copy as Markdown** and **Copy link for agents** under the title (`PageTitle` override), quiet secondary buttons in the design system. Markdown is **fetched from the twin on click**, not embedded: the longest twin is 14 KB, which would grow every page's HTML for a click few make; the twin is same-origin, already built and cached. A `ClipboardItem` built from the fetch keeps Safari's user-gesture rule; `writeText` is the fallback. The link is the absolute twin URL, the same as the `<link rel="alternate" type="text/markdown">`. Without JavaScript both are links to the twin; `<copy-page>` swaps in buttons of the same size (no layout shift). A polite live region says "Markdown copied." or "Link copied." for 2 s; a failure stays, in `--error`, with a link to the file. `check-dist.mjs` fails on a docs page without both controls or whose link isn't its own built twin. Not on `/`. |
+| D-W27 | Markdown twin from the page | Every docs page has **Copy as Markdown** and **Copy URL for Agents** under the title (`PageTitle` override), small quiet secondary buttons in the design system (13 px text, 32 px high), each with a 14 px square icon after the label (copy, link) that turns into a check for 2 s after a copy. Markdown is **fetched from the twin on click**, not embedded: the longest twin is 14 KB, which would grow every page's HTML for a click few make; the twin is same-origin, already built and cached. A `ClipboardItem` built from the fetch keeps Safari's user-gesture rule; `writeText` is the fallback. The link is the absolute twin URL, the same as the `<link rel="alternate" type="text/markdown">`. Without JavaScript both are links to the twin; `<copy-page>` swaps in buttons of the same size (no layout shift). A polite live region says "Markdown copied." or "URL copied." for 2 s; a failure stays, in `--error`, with a link to the file. `check-dist.mjs` fails on a docs page without both controls or whose link isn't its own built twin. Not on `/`. |
 
 ### Phase 6: docs site
 
@@ -948,6 +948,25 @@ the landing page is.
     content layer cache (Astro's CLI reference), not the image cache, so
     the action's cache stays useful; this beats `cache: false` on the
     action step. A full `build:ci` takes about 4 s here.
+  - Later change (after launch): the two buttons are smaller, carry an
+    icon after the label, and the second reads "Copy URL for Agents" (the
+    user's wording and casing; its status is "URL copied."). 13 px text
+    (`--sl-text-xs`), 32 px high (WCAG 2.5.8 asks for 24), 0.625rem
+    padding. Icons are inline SVG, 14 px, `currentColor`, `aria-hidden`,
+    square caps and mitre joins at 1.5 px on screen (`vector-effect:
+    non-scaling-stroke`): a copy icon and a link icon, each turning into a
+    `--success` check for 2 s after its copy. At 1440 px they sit side by
+    side (179 and 205 px wide); at 390 px they stack, since together they
+    need 392 px of the 358 px column, and only a narrower font width would
+    fit them. `check-dist.mjs` now expects the label followed by the icon
+    in both the button and the no-JS link. Checked: `build:ci` passes;
+    axe-core 4.14.1 on `/docs/` and `/docs/guides/1password/`, dark and
+    light, 1440 and 390 px, 8 runs, 0 violations; Playwright clicks copy
+    exactly the twin and its URL, show the check, and clear after 2 s;
+    without JavaScript the links have the same boxes as the buttons;
+    Lighthouse mobile on `/docs/` 100 in all four, CLS 0; sloplint
+    `--render --scope app` 0 FAIL, the same waived REFLEX 26b. The script
+    is 0.7 KB gzip.
 - [x] **6.5** Point the landing page at the docs: masthead "Docs" to
   `/docs/`, the footer's Docs column to docs pages, `agentDocs` to the
   skill and the raw README; README's Docs list links the site.

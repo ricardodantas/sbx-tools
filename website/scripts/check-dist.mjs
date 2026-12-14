@@ -10,7 +10,7 @@
 // sitemap, when the font preload doesn't match the @font-face URL, when a
 // host path leaks into the output, or when a docs code block's copy button
 // would copy the `$ ` prompt (D-W23), or when a docs page lacks "Copy as
-// Markdown" or "Copy link for agents" for its own twin (D-W27).
+// Markdown" or "Copy URL for Agents" for its own twin (D-W27).
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { join, relative, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -114,7 +114,7 @@ for (const page of htmlPages) {
 }
 
 // 8. every docs page offers its twin to agents (D-W27): both controls,
-// "Copy as Markdown" fetching the twin and "Copy link for agents" naming the
+// "Copy as Markdown" fetching the twin and "Copy URL for Agents" naming the
 // same absolute URL as the <link rel="alternate">, both files in dist/
 const docsPages = htmlPages.filter((p) => p === "docs/index.html" || p.startsWith("docs/"));
 if (!docsPages.length) fail("no docs pages in dist/");
@@ -123,18 +123,18 @@ for (const page of docsPages) {
   const twin = page.replace(/\/index\.html$/, ".md");
   const el = /<copy-page\b[^>]*>/.exec(html)?.[0];
   if (!el) {
-    fail(`${page}: no <copy-page> (Copy as Markdown, Copy link for agents)`);
+    fail(`${page}: no <copy-page> (Copy as Markdown, Copy URL for Agents)`);
     continue;
   }
   const attr = (name) => new RegExp(`${name}="([^"]*)"`).exec(el)?.[1];
   if (attr("data-markdown") !== `/${twin}`) fail(`${page}: Copy as Markdown fetches ${attr("data-markdown")}, not /${twin}`);
   const link = attr("data-link");
-  if (link !== `${SITE}/${twin}`) fail(`${page}: Copy link for agents copies ${link}, not ${SITE}/${twin}`);
+  if (link !== `${SITE}/${twin}`) fail(`${page}: Copy URL for Agents copies ${link}, not ${SITE}/${twin}`);
   else if (!files.includes(distPathOf(new URL(link).pathname))) fail(`${page}: ${link} is not in dist/`);
-  for (const [kind, label] of [["markdown", "Copy as Markdown"], ["link", "Copy link for agents"]]) {
-    if (!new RegExp(`<button[^>]*data-copy="${kind}"[^>]*>${label}</button>`).test(html)) fail(`${page}: no "${label}" button`);
+  for (const [kind, label] of [["markdown", "Copy as Markdown"], ["link", "Copy URL for Agents"]]) {
+    if (!new RegExp(`<button[^>]*data-copy="${kind}"[^>]*>\\s*${label}\\s*<svg[^>]*aria-hidden="true"`).test(html)) fail(`${page}: no "${label}" button with its icon after the label`);
     const href = kind === "markdown" ? `/${twin}` : `${SITE}/${twin}`;
-    if (!new RegExp(`<a[^>]*href="${href.replace(/[.]/g, "\\.")}"[^>]*data-fallback="${kind}"[^>]*>${label}</a>`).test(html)) {
+    if (!new RegExp(`<a[^>]*href="${href.replace(/[.]/g, "\\.")}"[^>]*data-fallback="${kind}"[^>]*>\\s*${label}\\s*<svg`).test(html)) {
       fail(`${page}: no "${label}" link to ${href} for readers without JavaScript`);
     }
   }

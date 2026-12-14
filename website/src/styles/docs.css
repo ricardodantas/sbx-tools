@@ -179,26 +179,28 @@ h3,
   color: var(--ink-2);
 }
 
-/* The page's Markdown twin for agents (D-W27): two quiet secondary
-   buttons under the description, links before the script runs. */
+/* The page's Markdown twin for agents (D-W27): two small quiet secondary
+   buttons under the description, label then icon, links before the
+   script runs. */
 .sbx-page-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem 0.75rem;
-  margin-top: 1.25rem;
+  gap: 0.5rem;
+  margin-top: 1rem;
 }
 .sbx-page-title .sbx-page-action {
   display: inline-flex;
   align-items: center;
-  min-height: 2.5rem;
-  padding: 0 0.875rem;
+  gap: 0.5rem;
+  min-height: 2rem;
+  padding: 0 0.625rem;
   border: 1px solid var(--rule-2);
   border-radius: 0;
   background: transparent;
   color: var(--ink-2);
   font: inherit;
-  font-size: var(--sl-text-sm);
+  font-size: var(--sl-text-xs);
   font-stretch: 87.5%;
   line-height: 1;
   text-decoration: none;
@@ -215,10 +217,31 @@ h3,
 .sbx-page-title .sbx-page-action[hidden] {
   display: none;
 }
+.sbx-icon {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5px;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+}
+/* 1.5 px on screen at 14 px, like Martian Mono's strokes (not inherited). */
+.sbx-icon path {
+  vector-effect: non-scaling-stroke;
+}
+/* After a copy, the icon turns into a check for 2 s. */
+.sbx-icon-done,
+.sbx-page-action[data-copied] .sbx-icon-idle {
+  display: none;
+}
+.sbx-page-action[data-copied] .sbx-icon-done {
+  display: block;
+  color: var(--success);
+}
 .sbx-page-title .sbx-page-status {
   margin: 0;
   max-width: none;
-  font-size: var(--sl-text-sm);
+  font-size: var(--sl-text-xs);
   font-stretch: 87.5%;
   color: var(--success);
 }
