@@ -60,9 +60,9 @@ holds the same numbers.
 
 | Image | Measured (amd64 / arm64) | Budget | Where the size goes |
 | --- | --- | --- | --- |
-| `sbx/mise` (overlay only) | 267 / 260 MB | 350 MB | mise and the baked runtimes |
-| `sbx/agy` (base + overlay) | 154 / 145 MB | 250 MB | base plus the `agy` binary |
-| `sbx/omp` (base + overlay) | 290 / 278 MB | 320 MB | base plus `omp` and `agy` (Claude Code was dropped: about 150 MB) |
+| `sbx-tools/mise` (overlay only) | 267 / 260 MB | 350 MB | mise and the baked runtimes |
+| `sbx-tools/agy` (base + overlay) | 154 / 145 MB | 250 MB | base plus the `agy` binary |
+| `sbx-tools/omp` (base + overlay) | 290 / 278 MB | 320 MB | base plus `omp` and `agy` (Claude Code was dropped: about 150 MB) |
 
 The shared base counts toward both templates in the table, but on a machine
 that has both it is stored once.

@@ -123,6 +123,21 @@ if [ -f "$agent_env" ]; then
   done < "$agent_env"
 fi
 
+# sbx tells a third-party template SBX_CRED_ANTHROPIC_MODE=none even when the
+# user has approved the anthropic binding, so ask the proxy: a request with
+# the subscription placeholder that comes back 200 means sbx swaps in the
+# real token. Without a binding omp starts with no key (/login still works).
+# SBX_ANTHROPIC_PROBE=off skips the check.
+if [ "${SBX_CRED_ANTHROPIC_MODE:-none}" = none ] && [ "${SBX_ANTHROPIC_PROBE:-on}" != off ] \
+  && [ -z "${ANTHROPIC_OAUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}" ] \
+  && command -v omp >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+  code="$(curl -s -o /dev/null -m 5 -w '%{http_code}' \
+    -H 'Authorization: Bearer sk-ant-oat01-proxy-managed' \
+    -H 'anthropic-version: 2023-06-01' -H 'anthropic-beta: oauth-2025-04-20' \
+    https://api.anthropic.com/v1/models 2>/dev/null)" || code=""
+  [ "$code" = 200 ] && export ANTHROPIC_OAUTH_TOKEN=sk-ant-oat01-proxy-managed
+fi
+
 if command -v "$config_sync" >/dev/null 2>&1; then
   "$config_sync" || log "config sync failed; starting with the sandbox's own config"
 fi

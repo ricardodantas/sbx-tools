@@ -231,7 +231,7 @@ mod tests {
         assert!(y.contains("agent: \"omp\""));
         assert!(y.contains("name: \"web\""));
         assert!(y.contains(
-            "  - \"ghcr.io/ricardodantas/sbx/omp:1\"\n  - \"ghcr.io/ricardodantas/sbx/mise:1\""
+            "  - \"ghcr.io/ricardodantas/sbx-tools/omp:1\"\n  - \"ghcr.io/ricardodantas/sbx-tools/mise:1\""
         ));
         assert!(y.contains("command: sbx-tools stage omp .sbx/host-config"));
         assert!(y.contains("target: /run/host-config"));
@@ -243,6 +243,6 @@ mod tests {
         assert!(y.contains("agent: \"claude\""));
         assert!(!y.contains("name:"));
         assert!(!y.contains("lifecycle"));
-        assert!(y.contains("ghcr.io/ricardodantas/sbx/mise:1"));
+        assert!(y.contains("ghcr.io/ricardodantas/sbx-tools/mise:1"));
     }
 }

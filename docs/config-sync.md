@@ -77,7 +77,7 @@ $ sbx-tools run omp|agy [--name NAME] [--with-credentials] [--no-sync] [--no-mis
    Both folders are emptied and refilled in place, so a running sandbox
    keeps its mounts.
 3. If `sbx inspect <name>` finds no sandbox, create one:
-   `sbx create --name <name> [SBX_CREATE_FLAGS] --kit ghcr.io/ricardodantas/sbx/mise:1 ghcr.io/ricardodantas/sbx/<template>:1 <PATH>... <config>:/run/host-config:ro <auth>:/run/host-auth:ro`.
+   `sbx create --name <name> [SBX_CREATE_FLAGS] --kit ghcr.io/ricardodantas/sbx-tools/mise:1 ghcr.io/ricardodantas/sbx-tools/<template>:1 <PATH>... <config>:/run/host-config:ro <auth>:/run/host-auth:ro`.
    `--no-mise` drops the mise kit. The first `PATH` (default `.`) is the
    workspace.
 4. Allow the remote MCP hosts found in the staged config, for this sandbox
@@ -176,7 +176,7 @@ Default: no host secret enters the sandbox.
 
 | Agent | How it authenticates in the sandbox |
 | --- | --- |
-| omp, Anthropic | The `omp` template declares an optional `credential@1` for service `anthropic` (API key or Claude subscription OAuth). Its install hook reads `SBX_CRED_ANTHROPIC_MODE` and writes `/etc/sbx/agent.env` with the sbx placeholder: `ANTHROPIC_OAUTH_TOKEN=sk-ant-oat01-proxy-managed` for OAuth, `ANTHROPIC_API_KEY=proxy-managed` for a key, nothing when unbound. The proxy swaps in the real token. Store it once on the host (`sbx setup` or `sbx secret set`) and approve the binding the first time an interactive `sbx run omp` asks. |
+| omp, Anthropic | The `omp` template declares an optional `credential@1` for service `anthropic` (API key or Claude subscription OAuth). Its install hook reads `SBX_CRED_ANTHROPIC_MODE` and writes `/etc/sbx/agent.env` with the sbx placeholder: `ANTHROPIC_OAUTH_TOKEN=sk-ant-oat01-proxy-managed` for OAuth, `ANTHROPIC_API_KEY=proxy-managed` for a key. sbx reports `none` to third-party templates even with an approved binding, so for `none` `sbx-launch` sends one request with the subscription placeholder and exports it when the proxy answers 200. The proxy swaps in the real token. Store it once on the host (`sbx setup` or `sbx secret set`) and approve the binding the first time an interactive `sbx run omp` asks. |
 | omp, other providers | Sign in once inside omp (`/login`). Kept in the auth store. Without a binding, `/login anthropic` works too. |
 | agy | Google sign-in once inside the sandbox. Kept in the auth store. |
 

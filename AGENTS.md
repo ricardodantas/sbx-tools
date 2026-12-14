@@ -8,7 +8,7 @@ two workload templates, `omp` and `agy`, published to GHCR) and the
 
 Built: the `mise` kit, the `omp` and `agy` templates, the `sbx-tools` CLI
 (`cli/`), CI and automatic releases. [docs/plan.md](docs/plan.md) holds the
-decisions (D1 to D11) and each phase's result; the code wins over any doc.
+decisions (D1 to D12) and each phase's result; the code wins over any doc.
 Before changing something, read the design doc for the part you touch:
 
 - a kit or template: [docs/kits/mise.md](docs/kits/mise.md),

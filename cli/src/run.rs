@@ -21,7 +21,7 @@ pub fn kit_ref(template: &str) -> String {
         _ => ("SBX_MISE_KIT", "mise"),
     };
     std::env::var(var)
-        .unwrap_or_else(|_| format!("ghcr.io/ricardodantas/sbx/{image}:{KITS_VERSION}"))
+        .unwrap_or_else(|_| format!("ghcr.io/ricardodantas/sbx-tools/{image}:{KITS_VERSION}"))
 }
 
 pub fn mise_kit_ref() -> String {

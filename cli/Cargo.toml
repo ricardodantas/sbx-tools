@@ -1,6 +1,6 @@
 [package]
 name = "sbx-tools"
-version = "1.0.0"
+version = "1.1.0"
 description = "Run the omp and agy Docker Sandboxes templates with your host agent config"
 license = "Apache-2.0"
 repository = "https://github.com/ricardodantas/sbx-tools"

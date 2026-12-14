@@ -8,9 +8,9 @@ This repo will publish three [Docker Sandboxes](https://docs.docker.com/ai/sandb
 
 | Name | sbx kind | What it gives you | Published as |
 | --- | --- | --- | --- |
-| `mise` | mixin (a "kit") | mise plus a baked toolchain. On start it puts a `.mise.toml` in the project and installs what the project asks for. | `ghcr.io/ricardodantas/sbx/mise` |
-| `omp` | workload (a "template") | Oh My Pi as the agent, with `agy` beside it. Your host omp and agy config is synced in; a Claude subscription comes from `sbx`'s credential proxy. | `ghcr.io/ricardodantas/sbx/omp` |
-| `agy` | workload (a "template") | The Antigravity CLI as the agent, with the same config sync. | `ghcr.io/ricardodantas/sbx/agy` |
+| `mise` | mixin (a "kit") | mise plus a baked toolchain. On start it puts a `.mise.toml` in the project and installs what the project asks for. | `ghcr.io/ricardodantas/sbx-tools/mise` |
+| `omp` | workload (a "template") | Oh My Pi as the agent, with `agy` beside it. Your host omp and agy config is synced in; a Claude subscription comes from `sbx`'s credential proxy. | `ghcr.io/ricardodantas/sbx-tools/omp` |
+| `agy` | workload (a "template") | The Antigravity CLI as the agent, with the same config sync. | `ghcr.io/ricardodantas/sbx-tools/agy` |
 
 It also ships `sbx-tools`, a host CLI that stages your config and starts the
 templates, and generates `sbxenv.yaml` files (D9, D10).
@@ -22,7 +22,7 @@ $ eval "$(sbx-tools shell-init)"   # once, in your shell rc
 $ sbx run omp                     # syncs your config, then runs the omp template here
 $ sbx run agy
 $ sbx-tools init                   # pick agent and kits, write sbxenv.yaml; then: sbx env run
-$ sbx run claude --kit ghcr.io/ricardodantas/sbx/mise:1
+$ sbx run claude --kit ghcr.io/ricardodantas/sbx-tools/mise:1
 ```
 
 ## Words used in these docs
@@ -51,7 +51,7 @@ agent). This repo uses neither.
    not cross into the sandbox unless you ask. The sandbox never writes back to
    your host config.
 4. **Composable.** `mise` works with these templates and with Docker's
-   built-in agents (`sbx run claude --kit .../sbx/mise:1`).
+   built-in agents (`sbx run claude --kit .../sbx-tools/mise:1`).
 5. **Released automatically.** A push to `main` that changes a kit or
    template publishes it to GHCR with the next minor version and a GitHub
    release; the CLI ships from its `Cargo.toml` version. See
@@ -125,7 +125,7 @@ expensive after.
 
 | # | Question | Recommendation |
 | --- | --- | --- |
-| D1 | Repo and image names | Repo `ricardodantas/sbx`; images `ghcr.io/ricardodantas/sbx/{mise,omp,agy}`. Changed from `sbx-{mise,omp,agy}`: sbx names a kit by the last part of its image name, so these give the handles `omp`, `agy` and `mise` (`agent: omp` in `sbxenv.yaml`, `--kit-arg mise.writeProjectConfig=false`). |
+| D1 | Repo and image names | Repo `ricardodantas/sbx`; images `ghcr.io/ricardodantas/sbx-tools/{mise,omp,agy}`. Changed from `sbx-{mise,omp,agy}`: sbx names a kit by the last part of its image name, so these give the handles `omp`, `agy` and `mise` (`agent: omp` in `sbxenv.yaml`, `--kit-arg mise.writeProjectConfig=false`). |
 | D2 | What "installs the .mise.toml on a project folder" means | Both: if the project has no mise config, write `project.mise.toml` as `.mise.toml`; then `mise trust` and `mise install` whatever the project config asks for. A kit arg turns the write off. |
 | D3 | Which tools are baked into `mise` | A small baked set. Everything else in today's list installs on first use into a cache shared across sandboxes. See [kits/mise.md](kits/mise.md#baked-vs-on-demand). |
 | D4 | Does the `agy` template also carry `claude`? | No. Keep it lean. Add `claude` later as a mixin if it turns out to be needed. |
@@ -136,7 +136,7 @@ expensive after.
 | D9 | `sbx run omp` / `sbx run agy` (asked for during phase 2) | `sbx` can't do this itself: `kit.shortcuts.*` only exists for its built-in agent names (`sbx settings set kit.shortcuts.omp …` fails with "setting not defined"), and a bare `omp` is read as a sandbox name. So `sbx-tools shell-init` prints a shell function `sbx` that sends `sbx run omp|agy …` to `sbx-tools run` and everything else to the real `sbx`, unchanged. Opt-in, one line in the shell rc. |
 | D10 | Host CLI language (asked for during phase 2) | Rust, as one `sbx-tools` binary: `run` (stage config, create, attach), `stage`, `shell-init`, and `init`, which writes an `sbxenv.yaml` interactively (pick agent and kits) or from flags. A POSIX sh `sbx-tools` script was the prototype and the behaviour spec; its tests were ported, and it was deleted in 5.3 once the Rust CLI passed them. The generated `sbxenv.yaml` uses `lifecycle.initialize` (a host command) to run `sbx-tools stage`, so `sbx env run` also gets the config sync. |
 | D11 | Agents in one sandbox driving agents in another (asked for during phase 4, via Rex) | Phase 6. Use sbx's MCP gateway: every sandbox gets `MCP_GATEWAY_URL` (no setup; checked in a probe sandbox), and a server registered with `sbx mcp add --command` runs on the **host**. A small host-side MCP server with narrow tools (start a sandboxed agent, send it a prompt, read its result) can open a Rex pane on the host so you can watch. Rejected: baking Rex into the templates or giving a sandbox the Rex socket (Rex runs any command on the host, so the sandbox is gone), and a Rex server per sandbox (sandboxes can't reach each other without publishing host ports, and any one could then type into another). |
-| D12 | CLI name (asked for after the first CLI release) | `sbx-tools`, renamed from `sbx-kits`: the binary, the crate, the Homebrew formula, the MCP server name and the cache folder (`~/.cache/sbx-tools`). The repo followed (`ricardodantas/sbx-tools`; GitHub redirects the old URL). Images keep their names (`ghcr.io/ricardodantas/sbx/<image>`), so existing `kit.allowedSources` entries and pulls keep working. |
+| D12 | CLI name (asked for after the first CLI release) | `sbx-tools`, renamed from `sbx-kits`: the binary, the crate, the Homebrew formula, the MCP server name and the cache folder (`~/.cache/sbx-tools`). The repo followed (`ricardodantas/sbx-tools`; GitHub redirects the old URL). The images moved too, to `ghcr.io/ricardodantas/sbx-tools/<image>` from 1.3.0 (GHCR can't rename a package, so 1.0.0 to 1.2.0 stay under `ghcr.io/ricardodantas/sbx/<image>`). `kit.allowedSources` needs the new prefix. CLI 1.0.0, released mid-rename, still points at the old image names; 1.1.0 uses the new ones. |
 
 ## Phases
 
@@ -311,7 +311,7 @@ leave green.
   then checks its size. The release pushes by digest only, checks the size,
   and tags only after that passes. Confirmed: the kit version build arg is
   the descriptor's arg name (`version`); `KIT_VERSION` is ignored.
-- [ ] **4.4** The repo is on GitHub, CI passes there, and `1.0.0` of each image
+- [x] **4.4** The repo is on GitHub, CI passes there, and `1.0.0` of each image
   is published with its GitHub release.
   *Changed during phase 6:* releases are automatic. `release.yml` releases
   each image whose `kits/` or `templates/` folder changed in a push to
@@ -319,6 +319,11 @@ leave green.
   by hand does the same for chosen images. CI runs only on pull requests
   that change a kit or template. The CLI moved to its own
   `cli-release.yml` (see 5.3).
+  *Result:* CI passed on GitHub; `mise-v1.0.0`, `omp-v1.0.0` and
+  `agy-v1.0.0` are released, the GHCR packages are public, and sbx pulled
+  `agy:1.0.0` and `mise:1` from GHCR (agy 1.5.30 ran; node v26.15.0 from the
+  mise kit). Pushes since then released 1.1.0 and 1.2.0 automatically. From
+  1.3.0 the images live at `ghcr.io/ricardodantas/sbx-tools/<image>` (D12).
 
 ### Phase 5: `sbx-tools` CLI in Rust (D10)
 
@@ -386,11 +391,24 @@ leave green.
   tests.
 - [ ] **6.3** In sandboxes: omp, through the gateway, delegates a task to agy
   in a second sandbox and gets its answer back.
+  *Progress:* omp to omp works end to end: from inside `omp-dlg`, a
+  `delegate` call through the gateway started `dlg-omp-demo`, and
+  `delegation_result` returned omp's answer ("391" for 17 x 23) on the
+  Claude subscription. That needed a fix: sbx 0.56 reports
+  `SBX_CRED_ANTHROPIC_MODE=none` to third-party templates even with the
+  binding approved, so `sbx-launch` now asks the proxy (see
+  [templates/omp.md](templates/omp.md#anthropic-access)). A delegated agy run
+  reaches agy and stops at "authentication required": agy has no sbx-native
+  credential (sbx's `google` service is a Gemini API key, which agy 1.5.30
+  ignores), so it needs one interactive Google sign-in with `sbx run agy`.
 
 ### Phase 7: docs
 
-- [ ] **7.1** `README.md`, `AGENTS.md` and the design docs match what was
+- [x] **7.1** `README.md`, `AGENTS.md` and the design docs match what was
   built; the status line no longer says "planning".
+  *Result:* a docs pass reconciled the README, AGENTS.md, config-sync, the
+  template and kit docs, image-size and this plan with the code, including
+  the `sbx-tools` rename (D12), delegation and the release workflows.
 
 ## Lessons carried over from `sandbox-dev`
 

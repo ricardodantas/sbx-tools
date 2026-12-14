@@ -14,8 +14,9 @@ setup() {
 
 # launch [ARGS...]: run sbx-launch with the test dirs.
 launch() {
-  HOME="$T/home" PATH="$T/bin:$PATH" SBX_AUTH_DIR="$T/store" SBX_HOST_AUTH="$T/hostauth" \
-    SBX_AUTH_FILES="$T/auth-files" SBX_CONFIG_SYNC=fake-sync SBX_AGENT_ENV="$T/agent.env" SBX_AUTH_INTERVAL=1 \
+  env -u ANTHROPIC_API_KEY -u ANTHROPIC_OAUTH_TOKEN -u SBX_CRED_ANTHROPIC_MODE \
+    HOME="$T/home" PATH="$T/bin:$PATH" SBX_AUTH_DIR="$T/store" SBX_HOST_AUTH="$T/hostauth" \
+    SBX_AUTH_FILES="$T/auth-files" SBX_CONFIG_SYNC=fake-sync SBX_AGENT_ENV="$T/agent.env" SBX_AUTH_INTERVAL=1 SBX_ANTHROPIC_PROBE="${PROBE:-off}" \
     "$SCRIPT" "$@"
 }
 
@@ -104,6 +105,32 @@ test_exports_agent_env_without_overriding() {
   printf '%s\n' '# placeholder' 'ANTHROPIC_OAUTH_TOKEN=sk-ant-oat01-proxy-managed' 'KEEP=from-file' > "$T/agent.env"
   KEEP=from-caller launch sh -c 'echo "$ANTHROPIC_OAUTH_TOKEN $KEEP" > "$0/seen"' "$T"
   assert_eq "$(cat "$T/seen")" "sk-ant-oat01-proxy-managed from-caller"
+}
+
+# fake_curl CODE: a curl that answers every request with CODE.
+fake_curl() {
+  printf '#!/bin/sh\necho curl >> "%s/events"\nprintf %s\n' "$T" "$1" > "$T/bin/curl"
+  chmod +x "$T/bin/curl"
+  printf '#!/bin/sh\n' > "$T/bin/omp"; chmod +x "$T/bin/omp"
+}
+
+test_uses_sbx_subscription_when_proxy_has_binding() {
+  setup; fake_curl 200
+  PROBE=on launch sh -c 'echo "$ANTHROPIC_OAUTH_TOKEN" > "$0/seen"' "$T"
+  assert_eq "$(cat "$T/seen")" "sk-ant-oat01-proxy-managed"
+}
+
+test_no_anthropic_key_without_binding() {
+  setup; fake_curl 401
+  PROBE=on launch sh -c 'echo "x${ANTHROPIC_OAUTH_TOKEN:-}" > "$0/seen"' "$T"
+  assert_eq "$(cat "$T/seen")" "x"
+}
+
+test_no_probe_when_mode_is_known() {
+  setup; fake_curl 200
+  printf 'ANTHROPIC_API_KEY=proxy-managed\nSBX_CRED_ANTHROPIC_MODE=apikey\n' > "$T/agent.env"
+  PROBE=on launch true
+  assert_not_contains "$T/events" curl
 }
 
 test_registers_mcp_gateway_keeping_host_entries() {

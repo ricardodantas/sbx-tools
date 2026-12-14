@@ -91,7 +91,7 @@ jobs:
       DIR: ${{ matrix.dir }}
       PREV: ${{ matrix.prev }}
       TAG: ${{ matrix.image }}-v${{ matrix.version }}
-      REF: ghcr.io/${{ github.repository_owner }}/sbx/${{ matrix.image }}
+      REF: ghcr.io/${{ github.repository_owner }}/sbx-tools/${{ matrix.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

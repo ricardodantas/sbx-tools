@@ -9,7 +9,7 @@ one agent instead of two, built from the same shared pieces.
 $ eval "$(sbx-tools shell-init)"             # once, in your shell rc
 $ sbx run agy                               # stage config, create or re-attach, run
 $ sbx run agy --no-mise
-$ sbx run ghcr.io/ricardodantas/sbx/agy:1   # plain sbx: works, but no host config
+$ sbx run ghcr.io/ricardodantas/sbx-tools/agy:1   # plain sbx: works, but no host config
 ```
 
 `sbx run agy` is `sbx-tools run agy`; its options are in

@@ -14,7 +14,7 @@ stores (see [Anthropic access](#anthropic-access)).
 $ eval "$(sbx-tools shell-init)"             # once, in your shell rc
 $ sbx run omp                               # stage config, create or re-attach, run
 $ sbx run omp --no-mise -- --model sonnet   # no mise kit; args after -- go to omp
-$ sbx run ghcr.io/ricardodantas/sbx/omp:1   # plain sbx: works, but no host config
+$ sbx run ghcr.io/ricardodantas/sbx-tools/omp:1   # plain sbx: works, but no host config
 ```
 
 `sbx run omp` is `sbx-tools run omp`; its options are in
@@ -90,17 +90,25 @@ The `credential@1` block lets sbx's proxy hold your Claude subscription
 Anthropic. The sandbox only sees a placeholder.
 
 The install hook reads `SBX_CRED_ANTHROPIC_MODE` and writes
-`/etc/sbx/agent.env`, which `sbx-launch` exports before omp starts:
+`/etc/sbx/agent.env`, which `sbx-launch` exports before omp starts. sbx 0.56
+reports `none` to a third-party template even when the binding is approved,
+so for `none` `sbx-launch` asks the proxy: one request to
+`api.anthropic.com/v1/models` with the subscription placeholder. A 200 means
+sbx swaps in the real token, and `sbx-launch` exports
+`ANTHROPIC_OAUTH_TOKEN=sk-ant-oat01-proxy-managed`; anything else leaves omp
+without a key. `SBX_ANTHROPIC_PROBE=off` skips the request.
 
 | Binding on the host | `/etc/sbx/agent.env` |
 | --- | --- |
 | OAuth (subscription) | `ANTHROPIC_OAUTH_TOKEN=sk-ant-oat01-proxy-managed` |
 | API key | `ANTHROPIC_API_KEY=proxy-managed` |
-| none | no key; sign in with `/login anthropic` inside omp |
+| none, proxy answers 200 | `sbx-launch` exports `ANTHROPIC_OAUTH_TOKEN=sk-ant-oat01-proxy-managed` |
+| none, no binding | no key; sign in with `/login anthropic` inside omp |
 
 Store the credential once with `sbx setup` or `sbx secret set`. sbx asks
 you to approve the `anthropic` binding the first time you run
-`sbx run omp` interactively; until then it prints "no binding authorizes
+`sbx run omp` interactively (or write the binding into
+`~/.config/sbx/credentials.yaml`, as the README shows); until then it prints "no binding authorizes
 anthropic".
 
 Sign-ins made inside omp (`/login`) are kept in the auth store through

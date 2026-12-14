@@ -31,7 +31,7 @@ For `omp` released as `1.2.0`:
 
 | Thing | Value |
 | --- | --- |
-| Image tags | `ghcr.io/ricardodantas/sbx/omp:1.2.0`, `:1.2`, `:1`, `:latest` |
+| Image tags | `ghcr.io/ricardodantas/sbx-tools/omp:1.2.0`, `:1.2`, `:1`, `:latest` |
 | Git tag | `omp-v1.2.0` |
 | GitHub release | "omp 1.2.0" |
 | Attestation | build provenance, pushed to the registry |
@@ -70,8 +70,8 @@ compressed layers per platform and fails when over budget.
 3. On a clean machine, allow the registry and run it:
 
    ```console
-   $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardodantas/sbx/"]'
-   $ sbx run ghcr.io/ricardodantas/sbx/<image>:<version>
+   $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardodantas/sbx-tools/"]'
+   $ sbx run ghcr.io/ricardodantas/sbx-tools/<image>:<version>
    ```
 
    `kit.allowedSources` replaces the whole list, so keep `docker.io/` in it.

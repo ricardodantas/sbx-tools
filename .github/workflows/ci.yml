@@ -51,7 +51,7 @@ jobs:
         ports: ["5000:5000"]
     env:
       IMAGE: ${{ matrix.image }}
-      REF: localhost:5000/sbx/${{ matrix.image }}:ci
+      REF: localhost:5000/sbx-tools/${{ matrix.image }}:ci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: dir

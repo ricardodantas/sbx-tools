@@ -59,7 +59,7 @@ attestation. `mise use -g cargo:sbx-tools` also works (it uses
 images once. The setting replaces the whole list, so keep the defaults:
 
 ```console
-$ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardodantas/sbx/"]'
+$ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardodantas/sbx-tools/"]'
 ```
 
 To make `sbx run omp` and `sbx run agy` work, add this to your shell rc
@@ -82,7 +82,7 @@ $ sbx run omp
 $ sbx run agy
 
 # any agent, plus the mise toolchain
-$ sbx run claude --kit ghcr.io/ricardodantas/sbx/mise:1
+$ sbx run claude --kit ghcr.io/ricardodantas/sbx-tools/mise:1
 ```
 
 `sbx run omp|agy` creates the sandbox `omp-<folder>` the first time and
@@ -97,7 +97,17 @@ $ sbx run omp --cpus 4 ../shared-lib:ro -- --model sonnet
 
 For a Claude subscription in omp, store it in `sbx` once (`sbx setup` or
 `sbx secret set`), then approve the `anthropic` binding when the first
-interactive `sbx run omp` asks. Or sign in inside omp with `/login anthropic`.
+interactive `sbx run omp` asks. The approval lands in
+`~/.config/sbx/credentials.yaml`; you can also write it there yourself:
+
+```yaml
+bindings:
+  anthropic:
+    oauth:
+      domains: [api.anthropic.com, platform.claude.com]
+```
+
+Or sign in inside omp with `/login anthropic`.
 
 ### Project environments (`sbxenv.yaml`)
 
@@ -171,7 +181,7 @@ Releases are automatic; see [releases and CI](docs/release-workflow.md).
 
 - **Images.** A push to `main` that changes a kit or template releases that
   image with the next minor version (`1.0.0`, `1.1.0`, ...) to
-  `ghcr.io/ricardodantas/sbx/<image>:<version>`, git tag `<image>-v<version>`.
+  `ghcr.io/ricardodantas/sbx-tools/<image>:<version>`, git tag `<image>-v<version>`.
 - **CLI.** A push to `main` that changes `cli/` tests it, and releases the
   version in `cli/Cargo.toml` when it has no `cli-v<version>` tag yet: GitHub
   release with binaries, Homebrew tap and crates.io.

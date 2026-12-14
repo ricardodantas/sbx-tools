@@ -75,7 +75,7 @@ test_run_creates_then_attaches() {
   fake_home; fake_sbx
   kits run omp -e FOO=1 -- --model x
   c="$T/calls"
-  assert_contains "$c" "create --name omp-my-project -e FOO=1 --kit ghcr.io/ricardodantas/sbx/mise:1 ghcr.io/ricardodantas/sbx/omp:1 . $T/cache/sbx-tools/omp-my-project/config:/run/host-config:ro $T/cache/sbx-tools/omp-my-project/auth:/run/host-auth:ro"
+  assert_contains "$c" "create --name omp-my-project -e FOO=1 --kit ghcr.io/ricardodantas/sbx-tools/mise:1 ghcr.io/ricardodantas/sbx-tools/omp:1 . $T/cache/sbx-tools/omp-my-project/config:/run/host-config:ro $T/cache/sbx-tools/omp-my-project/auth:/run/host-auth:ro"
   assert_contains "$c" "run --name omp-my-project -- --model x"
   assert_file "$T/cache/sbx-tools/omp-my-project/config/.omp/agent/config.yml"
 }

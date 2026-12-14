@@ -12,8 +12,8 @@ test_template_agent_gets_config_sync() {
   f="$T/proj/sbxenv.yaml"
   assert_contains "$f" 'schemaVersion: "1"'
   assert_contains "$f" 'agent: "omp"'
-  assert_contains "$f" '- "ghcr.io/ricardodantas/sbx/omp:1"'
-  assert_contains "$f" '- "ghcr.io/ricardodantas/sbx/mise:1"'
+  assert_contains "$f" '- "ghcr.io/ricardodantas/sbx-tools/omp:1"'
+  assert_contains "$f" '- "ghcr.io/ricardodantas/sbx-tools/mise:1"'
   assert_contains "$f" 'command: sbx-tools stage omp .sbx/host-config'
   assert_contains "$f" 'target: /run/host-config'
   assert_contains "$T/proj/.sbx/.gitignore" '*'
@@ -34,7 +34,7 @@ test_no_kits() {
   mkdir -p "$T/proj"
   init --agent agy --no-kits --yes 2>/dev/null
   assert_not_contains "$T/proj/sbxenv.yaml" 'sbx/mise'
-  assert_contains "$T/proj/sbxenv.yaml" 'sbx/agy:1'
+  assert_contains "$T/proj/sbxenv.yaml" 'sbx-tools/agy:1'
 }
 
 test_keeps_existing_file_without_force() {
