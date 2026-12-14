@@ -353,13 +353,15 @@ The agent gets four tools:
 | --- | --- |
 | `delegate` | Start a task: agent, task, an optional `model`, and a workspace inside an `--allow-root` folder or an empty scratch folder |
 | `delegation_result` | Wait for the agent's final answer; while it is still working, return its latest output |
-| `list_delegations` | List the sandboxes this server started, with their agent and workspace |
-| `remove_delegation` | Remove a sandbox this server started |
+| `list_delegations` | List the delegated sandboxes for folders this server allows, with their agent and workspace |
+| `remove_delegation` | Remove a delegated sandbox for a folder this server allows |
 
 Each agent and workspace pair gets its own sandbox (`dlg-<agent>-<folder>`),
-which has no MCP servers, so it can't delegate further. The tools never run
-a host command and only touch sandboxes the server started. Add `--rex` to
-watch each run in a Rex pane.
+which has no MCP servers, so it can't delegate further. A sandbox is only
+reused for the folder it was made for. The tools never run a host command
+and only touch sandboxes for folders the server allows. One server runs at
+most 4 tasks at once and keeps at most 12 sandboxes. Add `--rex` to watch
+each run in a Rex pane.
 
 The delegated agent needs its own sign-in, set up once on the host:
 

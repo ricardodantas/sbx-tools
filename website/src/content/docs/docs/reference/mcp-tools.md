@@ -19,8 +19,8 @@ sbx's built-in agents (see
 | --- | --- |
 | `delegate` | Start a task with another coding agent in its own sandbox: `agent` (one of the values below; `shell` and anything else are refused), `task`, an optional `workspace` inside an `--allow-root` folder (or an empty scratch folder), `model` and `timeout_minutes` (default 20). Returns at once with the run's name |
 | `delegation_result` | Wait up to `wait_seconds` (default 25) for the agent's final answer; while it still works, return its latest output |
-| `list_delegations` | List the sandboxes this server started, with their agent and workspace |
-| `remove_delegation` | Remove a sandbox this server started |
+| `list_delegations` | List the delegated sandboxes for folders this server allows, with their agent and workspace |
+| `remove_delegation` | Remove a delegated sandbox for a folder this server allows |
 
 A delegation runs in the background because sbx's gateway drops a tool call
 after about 50 seconds. The agent calls `delegate`, then
@@ -35,7 +35,7 @@ fails, then tell me what it changed."
 | --- | --- | --- |
 | `agent` | Required | Whichever agent should do the work: `omp`, `agy`, `claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`, `kiro` or `opencode` |
 | `task` | Required | Always: it's all the other agent sees, so it must be complete |
-| `workspace` | An empty scratch folder per agent | The task needs a project. An absolute host folder inside an `--allow-root` folder |
+| `workspace` | An empty scratch folder per agent | The task needs a project. An absolute host folder inside an `--allow-root` folder, without `:` |
 | `model` | The agent's default | One model's quota ran out, or the task needs a stronger or cheaper one. A name that agent's `--model` takes: for agy, one from `agy models`; for opencode and docker-agent, `provider/model` |
 | `timeout_minutes` | `20` (1 to 120) | The task is long, such as a full test run or a refactor |
 
@@ -63,6 +63,15 @@ It answers at once: `Started dlg-omp-my-app. Call delegation_result with
 name "dlg-omp-my-app" to get the answer`. The sandbox is named
 `dlg-<agent>-<folder>` and is reused by the next task for the same agent and
 folder; one task runs in it at a time.
+
+It refuses, with an error the agent can pass on:
+
+| Error | Why | What to do |
+| --- | --- | --- |
+| `... is not a folder inside the allowed folders` | The folder is missing, not a folder, outside every `--allow-root` folder, relative or holds a `:`. The text is the same in every case | Pass an absolute folder inside an allowed one |
+| `sandbox dlg-... already exists for another folder` | Two folders map to one sandbox name (such as `My App` and `my_app`) | The user runs `sbx rm dlg-...` on the host |
+| `4 delegated tasks are already running` | One server runs at most 4 tasks at once | Wait for one with `delegation_result` |
+| `this server already has 12 delegated sandboxes` | One server keeps at most 12 sandboxes | Remove one with `remove_delegation` |
 
 ### delegation_result
 
@@ -117,7 +126,9 @@ Ask: "Which delegated sandboxes are there?" It takes no arguments:
 
 It returns one line per sandbox, such as
 `dlg-omp-my-app  agent=omp  workspace=/srv/dev/my-app`, or `No delegations
-yet.`
+yet.` Every `sbx-tools mcp` registration shares one list on the host; each
+shows only the sandboxes whose folder it allows (inside its `--allow-root`
+folders, or a scratch folder).
 
 ### remove_delegation
 
@@ -129,8 +140,8 @@ sandbox.
 { "name": "dlg-omp-my-app" }
 ```
 
-It returns `Removed dlg-omp-my-app.` It refuses a sandbox it didn't start,
-and one that is still working.
+It returns `Removed dlg-omp-my-app.` It refuses a sandbox for a folder this
+server doesn't allow, and one that is still working.
 
 ## 1Password (op-mcp)
 

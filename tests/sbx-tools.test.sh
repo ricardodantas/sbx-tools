@@ -23,12 +23,13 @@ fake_home() {
   mkdir -p "$T/ws/My Project"
 }
 
-# A fake sbx that logs each call; `inspect` succeeds when $T/exists is there.
+# A fake sbx that logs each call; `inspect` succeeds when $T/exists is
+# there and prints it (sbx's JSON, with the sandbox's workspace).
 fake_sbx() {
   cat > "$T/sbx" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" >> "$T/calls"
-[ "\$1" = inspect ] && { [ -f "$T/exists" ]; exit \$?; }
+[ "\$1" = inspect ] && { [ -f "$T/exists" ] || exit 1; cat "$T/exists"; exit 0; }
 exit 0
 SH
   chmod +x "$T/sbx"
@@ -88,11 +89,33 @@ test_run_allows_remote_mcp_hosts_for_the_sandbox() {
   assert_not_contains "$T/calls" localhost
 }
 
+# exists WORKSPACE: sbx has the sandbox, made for WORKSPACE.
+exists() { jq -cn --arg w "$1" '{workspace:$w}' > "$T/exists"; }
+
 test_run_existing_sandbox_skips_create() {
-  fake_home; fake_sbx; touch "$T/exists"
+  fake_home; fake_sbx; exists "$T/ws/My Project"
   kits run agy --name mine
   assert_not_contains "$T/calls" create
   assert_contains "$T/calls" "run --name mine"
+}
+
+# Two projects with the same folder name: the second must not get the first
+# one's sandbox, and its sign-ins must not be staged into that sandbox's mount.
+test_run_refuses_a_sandbox_made_for_another_folder() {
+  fake_home; fake_sbx; mkdir -p "$T/oss/My Project"; exists "$T/oss/My Project"
+  if kits run agy --with-credentials 2> "$T/err"; then fail "reused another folder's sandbox"; fi
+  assert_contains "$T/err" "sandbox agy-my-project already exists for another folder ($T/oss/My Project)"
+  assert_contains "$T/err" "sbx rm agy-my-project"
+  assert_no_file "$T/cache/sbx-tools/agy-my-project/auth/.gemini/antigravity-cli/antigravity-oauth-token"
+  assert_not_contains "$T/calls" "run --name"
+  assert_not_contains "$T/calls" create
+}
+
+test_run_refuses_a_sandbox_whose_folder_sbx_does_not_report() {
+  fake_home; fake_sbx; echo '{}' > "$T/exists"
+  if kits run omp 2> "$T/err"; then fail "reused a sandbox of unknown folder"; fi
+  assert_contains "$T/err" "doesn't say which folder it is for"
+  assert_not_contains "$T/calls" "run --name"
 }
 
 test_run_paths_flags_and_options() {

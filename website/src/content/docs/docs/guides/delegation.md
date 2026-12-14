@@ -182,8 +182,9 @@ host under `~/.cache/sbx-tools/delegations/scratch/`.
 
 > List the delegations, then remove dlg-omp-myproject.
 
-`list_delegations` and `remove_delegation` only see sandboxes this server
-started. All four tools are in the
+`list_delegations` and `remove_delegation` only see sandboxes for folders
+this server allows. Each server keeps at most 12 delegated sandboxes, so
+remove the ones you're done with. All four tools are in the
 [MCP tools reference](/docs/reference/mcp-tools/#delegation-mcp).
 
 ## Follow a run on the host
@@ -195,19 +196,32 @@ sandbox:
 $ tail -f ~/.cache/sbx-tools/delegations/dlg-omp-myproject.log
 ```
 
-The answer returned to the caller is cut at 100,000 characters; the log
-keeps everything.
+The answer returned to the caller keeps the last 100,000 characters of the
+output, where agents put their final answer; the log keeps everything.
+
+With `--rex`, the pane shows the output with terminal control sequences
+removed, so a delegated agent can't change your terminal (titles,
+clipboard, screen). It stops following the log when the run ends.
 
 ## How it stays contained
 
 - Each agent and workspace pair gets its own sandbox (`dlg-<agent>-<folder>`)
   and keeps it between tasks, so later tasks can build on earlier work. One
-  task runs per sandbox at a time.
+  task runs per sandbox at a time. A sandbox is only reused for the folder
+  it was made for: when two folders map to one name (such as `My App` and
+  `my_app`), the second is refused until you `sbx rm` the sandbox.
+- The `workspace` must be an absolute folder inside an `--allow-root`
+  folder, without `:`. It is checked by name before anything on the host
+  is looked up, then resolved (so a symlink can't lead out of a root) and
+  checked again right before the sandbox is made. Every refused folder
+  gets the same answer, so a caller can't probe which host paths exist.
+- One server runs at most 4 tasks at once and keeps at most 12 sandboxes.
+  Runs still going when the server stops are stopped with it.
 - Delegated omp, agy and claude sandboxes get your host config and the
   mise kit, like `sbx run`; the other agents' sandboxes get neither. None
   gets your host sign-ins; sign-ins come from sbx (above).
-- The tools never run a host command and only touch sandboxes this server
-  started.
+- The tools never run a host command and only touch sandboxes for folders
+  this server allows.
 - A delegated agent sees only its workspace and the task text, nothing else
   from the conversation.
 
