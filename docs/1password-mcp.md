@@ -54,7 +54,7 @@ and the token, out of the message before the agent gets it. sbx-tools 1.6.0 had
 
 ## Before you start
 
-- sbx-tools 1.8.0 or later, installed and set up
+- sbx-tools 1.8.0 or later, installed and set up (1.11.0 or later for `op_create_vault`)
   ([README](../README.md#install)).
 - The [1Password CLI](https://developer.1password.com/docs/cli/get-started/)
   (`op`) 2.18 or later on the host, signed in to your own account (used to
