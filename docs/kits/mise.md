@@ -137,7 +137,7 @@ agent-context note tells the agent to run `mise install` and wait.
   `writeProjectConfig` (`"true"` or `"false"`, default `"true"`, passed to
   the startup hook as `SBX_MISE_WRITE_PROJECT_CONFIG`). Set it with
   `--kit-arg mise.writeProjectConfig=false`.
-- `network-policy@1`, all on port 443:
+- `network-policy@1`, on port 443 unless a port is named:
   - mise and GitHub downloads: `mise.jdx.dev`, `mise-versions.jdx.dev`,
     `github.com`, `api.github.com`, `codeload.github.com`,
     `raw.githubusercontent.com`, `objects.githubusercontent.com`,
@@ -155,6 +155,19 @@ agent-context note tells the agent to run `mise install` and wait.
     `*.1passwordservices.com`, `*.1passwordusercontent.com`,
     `*.1passwordusercontent.eu`, `*.1passwordusercontent.ca` (`*` matches
     one label).
+  - cloud services agents work with:
+    - Supabase: `api.supabase.com`, `*.supabase.co`, and Postgres on 5432
+      and 6543 at `**.supabase.co` and `*.pooler.supabase.com`;
+    - Neon: `console.neon.tech`, `**.neon.tech`, and Postgres on 5432;
+    - Hetzner: `api.hetzner.cloud`, `api.hetzner.com`, `dns.hetzner.com`;
+    - bunny.net: `api.bunny.net`, `*.bunny.net`, `storage.bunnycdn.com`,
+      `**.storage.bunnycdn.com`, `video.bunnycdn.com`;
+    - Cloudflare: `api.cloudflare.com`, `dash.cloudflare.com` (wrangler's
+      login), `**.r2.cloudflarestorage.com`, `*.workers.dev`;
+    - Namecheap: `api.namecheap.com`, `api.sandbox.namecheap.com`.
+
+    `**` matches any number of labels. Postgres rules name their ports; the
+    rest are on 443.
 - `host-mount@1` at `/home/agent/.local/share/mise`, mode `0755`.
 - `lifecycle@1`: the `install` and `startup` hooks above.
 - `agent-context@2` (optional): `MISE.md` in `/home/agent/.config/sbx`,

@@ -70,6 +70,37 @@ capabilities:
           - "*.1passwordusercontent.com:443"
           - "*.1passwordusercontent.eu:443"
           - "*.1passwordusercontent.ca:443"
+          # Cloud and infrastructure services agents work with (their APIs,
+          # and the Postgres hosts of Supabase and Neon on 5432/6543)
+          # Supabase: management API, project APIs, direct and pooled Postgres
+          - api.supabase.com:443
+          - "*.supabase.co:443"
+          - "**.supabase.co:5432"
+          - "**.supabase.co:6543"
+          - "*.pooler.supabase.com:5432"
+          - "*.pooler.supabase.com:6543"
+          # Neon: API and console, then ep-*.REGION.aws.neon.tech endpoints
+          - console.neon.tech:443
+          - "**.neon.tech:443"
+          - "**.neon.tech:5432"
+          # Hetzner: Cloud API (hcloud), the newer api.hetzner.com, DNS
+          - api.hetzner.cloud:443
+          - api.hetzner.com:443
+          - dns.hetzner.com:443
+          # bunny.net: API, Storage (storage.bunnycdn.com and REGION.storage...)
+          - api.bunny.net:443
+          - "*.bunny.net:443"
+          - storage.bunnycdn.com:443
+          - "**.storage.bunnycdn.com:443"
+          - video.bunnycdn.com:443
+          # Cloudflare: API, wrangler's OAuth login, R2, workers.dev previews
+          - api.cloudflare.com:443
+          - dash.cloudflare.com:443
+          - "**.r2.cloudflarestorage.com:443"
+          - "*.workers.dev:443"
+          # Namecheap: API and its sandbox
+          - api.namecheap.com:443
+          - api.sandbox.namecheap.com:443
 
   # On-demand tools and per-user installs. sbx backs this with a host folder
   # shared by sandboxes using this kit, kept after `sbx rm`.

@@ -126,8 +126,11 @@ $ mise install
 
 The kit allows the hosts mise and the usual registries need (GitHub,
 nodejs.org, npm, PyPI, go.dev, crates.io, rubygems.org, HashiCorp releases,
-the 1Password CLI's downloads and the hosts `op` talks to, and a few more). A tool that downloads from another host needs a rule,
-run on the host:
+the 1Password CLI's downloads and the hosts `op` talks to, and a few more).
+It also allows the APIs of Supabase, Neon, Hetzner, bunny.net, Cloudflare
+and Namecheap, and the Postgres hosts of Supabase and Neon (ports 5432 and
+6543). A tool that downloads from another host needs a rule, run on the
+host:
 
 ```console
 $ sbx policy allow network "example.com:443" --sandbox omp-myproject
