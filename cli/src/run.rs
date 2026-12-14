@@ -105,6 +105,10 @@ pub struct RunArgs {
     /// Send `sbx create` output to stderr (the MCP server's stdout is the
     /// protocol channel).
     pub output_to_stderr: bool,
+    /// Set by the delegation server: the canonical workspace it checked
+    /// against its allowed roots. `prepare` refuses to go on when the first
+    /// path no longer resolves to it, also right before `sbx create`.
+    pub checked_workspace: Option<PathBuf>,
 }
 
 fn parse(args: &[String]) -> Result<RunArgs> {
@@ -161,6 +165,10 @@ fn run_cmd_to(dry_run: bool, args: &[String], quiet: bool, to_stderr: bool) -> R
     }
     let mut cmd = Command::new(&args[0]);
     cmd.args(&args[1..]);
+    if quiet || to_stderr {
+        // Nothing to answer, and the MCP server's stdin is the protocol.
+        cmd.stdin(Stdio::null());
+    }
     if quiet {
         cmd.stdout(Stdio::null()).stderr(Stdio::null());
     } else if to_stderr {
@@ -254,11 +262,75 @@ fn sync_claude_mcp(name: &str, dry_run: bool) -> Result<()> {
 pub fn sandbox_exists(name: &str) -> bool {
     Command::new(sbx_bin())
         .args(["inspect", name])
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+/// An existing sandbox that can't be reused for a workspace: its primary
+/// workspace is another folder, or sbx doesn't say which one it is.
+#[derive(Debug)]
+pub struct OtherWorkspace {
+    pub name: String,
+    /// The primary workspace `sbx inspect` reports, if any.
+    pub found: Option<String>,
+}
+
+impl std::fmt::Display for OtherWorkspace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = &self.name;
+        match &self.found {
+            Some(ws) => write!(f, "sandbox {name} already exists for another folder ({ws})")?,
+            None => write!(
+                f,
+                "sandbox {name} already exists, and sbx doesn't say which folder it is for"
+            )?,
+        }
+        write!(
+            f,
+            "; pass --name to use another sandbox, or remove it with: sbx rm {name}"
+        )
+    }
+}
+
+impl std::error::Error for OtherWorkspace {}
+
+/// Whether sandbox `name` exists and may be reused for workspace `ws` (a
+/// canonical path): `Ok(false)` when there is none, `Ok(true)` when its
+/// primary workspace is `ws`, and an error when it is any other folder.
+/// Reusing a sandbox made for another project would hand that project's
+/// agent this one's staged config, sign-ins and terminal.
+pub fn reusable_sandbox(name: &str, ws: &Path) -> Result<bool, OtherWorkspace> {
+    let out = Command::new(sbx_bin())
+        .args(["inspect", name, "--json"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    // No sandbox (or no sbx): `sbx create` says what is wrong.
+    let Some(out) = out.ok().filter(|o| o.status.success()) else {
+        return Ok(false);
+    };
+    let found = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+        .ok()
+        .and_then(|v| v["workspace"].as_str().map(str::to_string))
+        .filter(|w| !w.is_empty());
+    match found {
+        Some(w) if same_folder(&w, ws) => Ok(true),
+        found => Err(OtherWorkspace {
+            name: name.to_string(),
+            found,
+        }),
+    }
+}
+
+/// sbx records the workspace as it was given, made absolute but not
+/// resolved, so compare where it leads now.
+fn same_folder(recorded: &str, ws: &Path) -> bool {
+    let p = Path::new(recorded);
+    p == ws || p.canonicalize().is_ok_and(|c| c == ws)
 }
 
 /// Stage config, create the sandbox unless it exists, and allow its MCP
@@ -280,6 +352,12 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
     if name.is_empty() {
         bail!("empty sandbox name");
     }
+    if r.checked_workspace.as_ref().is_some_and(|c| *c != ws_abs) {
+        bail!("{ws} changed after it was checked");
+    }
+    // Before staging anything: never stage config or sign-ins for, or
+    // attach to, a sandbox made for another folder.
+    let exists = reusable_sandbox(&name, &ws_abs)?;
 
     let cache = cache_dir()?;
     let dir = cache.join(&name);
@@ -300,8 +378,13 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
     }
 
     let sbx = sbx_bin();
-    let exists = sandbox_exists(&name);
     if !exists || r.dry_run {
+        // Staging takes a while: the workspace must still be the folder
+        // that was checked when sbx resolves it.
+        let want = r.checked_workspace.as_ref().unwrap_or(&ws_abs);
+        if Path::new(ws).canonicalize().ok().as_ref() != Some(want) {
+            bail!("{ws} changed while preparing the sandbox; run again");
+        }
         let mut cmd = vec![sbx.clone(), "create".into(), "--name".into(), name.clone()];
         cmd.extend(r.create_flags.iter().cloned());
         if !r.no_mise {
@@ -356,6 +439,39 @@ mod tests {
         assert_eq!(sanitize_name("omp-My Project"), "omp-my-project");
         assert_eq!(sanitize_name("--A__b--"), "a-b");
         assert_eq!(sanitize_name(&"x".repeat(80)).len(), 63);
+    }
+
+    #[test]
+    fn same_folder_follows_how_sbx_spelled_the_workspace() {
+        let tmp = std::env::temp_dir().join(format!("sbxk-same-{}", std::process::id()));
+        let (a, b) = (tmp.join("a"), tmp.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let a_real = a.canonicalize().unwrap();
+        let link = tmp.join("link");
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        assert!(same_folder(a_real.to_str().unwrap(), &a_real));
+        assert!(same_folder(link.to_str().unwrap(), &a_real));
+        assert!(!same_folder(b.to_str().unwrap(), &a_real));
+        assert!(!same_folder("/no/such/folder", &a_real));
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn other_workspace_error_says_what_to_do() {
+        let e = OtherWorkspace {
+            name: "omp-app".into(),
+            found: Some("/home/user/oss/app".into()),
+        }
+        .to_string();
+        assert!(
+            e.contains("already exists for another folder (/home/user/oss/app)"),
+            "{e}"
+        );
+        assert!(
+            e.contains("pass --name") && e.contains("sbx rm omp-app"),
+            "{e}"
+        );
     }
 
     #[test]
