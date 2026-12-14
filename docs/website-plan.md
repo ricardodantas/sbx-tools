@@ -932,6 +932,22 @@ the landing page is.
     and `/docs/guides/1password/`: 100 in all four, CLS 0, TBT 0; Hallmark
     sloplint `--render --scope app` on both: 0 FAIL, one REFLEX (26b, no
     `:disabled` styling) waived, since these buttons are never disabled.
+  - Later change (after launch): PR #12 failed in CI only, with
+    `check-dist: docs/guides/running-agents/index.html: code blocks share
+    a name: console code: sbx run omp`. `withastro/action` restored
+    `website/node_modules/.astro` from `main`, and Astro's content layer
+    reused the stored render of the unchanged `running-agents.md`, made
+    with the old `blockName`. Astro documents that it reuses rendered
+    Markdown "until `src/content.config.ts`, your Astro config, or your
+    version of Astro changes", so an edit to a plugin module the config
+    imports doesn't count. Reproduced locally: a build with `main`'s
+    `code-copy.ts`, then a plain `astro build` of this branch on the same
+    `node_modules/.astro`, kept both blocks named `sbx run omp` and failed
+    `check-dist`; `astro build --force` named them apart and passed.
+    `build:ci` now runs `astro build --force`, which clears only the
+    content layer cache (Astro's CLI reference), not the image cache, so
+    the action's cache stays useful; this beats `cache: false` on the
+    action step. A full `build:ci` takes about 4 s here.
 - [x] **6.5** Point the landing page at the docs: masthead "Docs" to
   `/docs/`, the footer's Docs column to docs pages, `agentDocs` to the
   skill and the raw README; README's Docs list links the site.

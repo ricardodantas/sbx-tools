@@ -13,7 +13,7 @@
     "astro": "astro",
     "check": "astro check && node scripts/check-content.mjs && node scripts/check-docs.mjs",
     "links": "node scripts/links.mjs",
-    "build:ci": "pnpm run check && astro build && pnpm run check:dist && pnpm run links",
+    "build:ci": "pnpm run check && astro build --force && pnpm run check:dist && pnpm run links",
     "check:dist": "node scripts/check-dist.mjs"
   },
   "dependencies": {
