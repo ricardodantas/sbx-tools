@@ -406,6 +406,14 @@ Acceptance:
     of `100vw`, so a phone at DPR 1.75 takes the 720 px file, not the 1312.
     The 404 page's h1 is "Nothing at this path.", with "Go to the home
     page" and "Open the repo on GitHub".
+  - Later change (after launch): the footer's Project column swaps the
+    mockup's "Plan" link (`docs/plan.md`) for "For agents", which points
+    at the home page's Markdown twin (`pages.home.markdownPath`,
+    `/index.md`; absolute in the twin itself). Columns stay 5, 4 and 4
+    links, 13 in all. `llms.txt` is not linked from the footer: it already
+    lists the twin, and `robots.txt` points agents at it. `pnpm run
+    build:ci` passes; `index.html`, `404.html` and `index.md` show the new
+    link and no "Plan".
 - [x] **2.3** Write `InstallTabs.astro` and the `<copy-command>` script
   (D-W6 to D-W8).
   - Result: the fieldset holds the four radios and labels, then the four
