@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # test: every check this repo has. CI runs it with --no-sbx.
 #
-#   scripts/test            lint, unit tests, shared-copy check, sbx kit validate
+#   scripts/test            lint, CLI, unit tests, shared-copy check, sbx kit validate
 #   scripts/test --no-sbx   skip `sbx kit validate` (needs sbx login and a VM)
 #
-# Needs: bash, jq, rsync, shellcheck; actionlint when .github/workflows exists.
+# Needs: bash, jq, rsync, shellcheck, cargo; actionlint when
+# .github/workflows exists.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
@@ -23,8 +24,8 @@ shell_files() {
   local f
   while IFS= read -r f; do
     head -n 1 "$f" | grep -qE '^#!.*\b(ba)?sh\b' && echo "$f"
-  done < <(git ls-files --cached --others --exclude-standard -- bin scripts shared kits templates tests 2>/dev/null \
-           || find bin scripts shared kits templates tests -type f)
+  done < <(git ls-files --cached --others --exclude-standard -- scripts shared kits templates tests 2>/dev/null \
+           || find scripts shared kits templates tests -type f)
 }
 
 lint_shell() {
@@ -43,6 +44,14 @@ lint_workflows() {
   [ -d .github/workflows ] || return 0
   command -v actionlint >/dev/null 2>&1 || { echo "actionlint not installed"; return 1; }
   actionlint
+}
+
+# The sbx-kits CLI: format, lint, its own tests, then a build that the
+# shell test suites below run against.
+cli() {
+  (cd cli && cargo fmt --check && cargo clippy -q --all-targets -- -D warnings \
+     && cargo test -q && cargo build -q) || return 1
+  export SBX_KITS="$PWD/cli/target/debug/sbx-kits"
 }
 
 unit_tests() {
@@ -66,6 +75,7 @@ kit_validate() {
 step "shellcheck" lint_shell
 step "actionlint" lint_workflows
 step "shared copies up to date" scripts/sync-shared --check
+step "sbx-kits CLI" cli
 step "unit tests" unit_tests
 step "sbx kit validate" kit_validate
 

@@ -1,0 +1,141 @@
+//! sbx-kits: run the omp and agy Docker Sandboxes templates with your host
+//! agent config, and write `sbxenv.yaml` files. See the repo README.
+
+mod init;
+mod run;
+mod stage;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "sbx-kits",
+    version,
+    about = "Run the omp and agy sbx templates with your host agent config"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Start (or re-attach to) a sandbox of TEMPLATE with your host config.
+    ///
+    /// Options: --with-credentials (also hand your host sign-ins over),
+    /// --no-sync (copy no host config), --no-mise (leave the mise kit out),
+    /// --name NAME, --dry-run. Every other flag goes to `sbx create`; plain
+    /// arguments are workspace paths (PATH[:TARGET][:ro]); arguments after
+    /// `--` go to the agent.
+    #[command(disable_help_flag = true)]
+    Run {
+        /// omp or agy
+        template: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
+        args: Vec<String>,
+    },
+    /// Copy the allowlisted host config for TEMPLATE into DIR.
+    Stage { template: String, dir: PathBuf },
+    /// Allow the remote MCP hosts found in DIR for SANDBOX.
+    AllowMcpHosts {
+        dir: PathBuf,
+        sandbox: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Write an sbxenv.yaml for a project (interactive without --yes).
+    Init {
+        /// Agent: omp, agy, or a built-in sbx agent such as claude
+        #[arg(long)]
+        agent: Option<String>,
+        /// Kit to add: `mise`, or any kit reference (repeatable)
+        #[arg(long = "kit")]
+        kits: Vec<String>,
+        /// Add no kits (the default is mise)
+        #[arg(long, conflicts_with = "kits")]
+        no_kits: bool,
+        /// Sandbox name (default: <agent>-<folder>)
+        #[arg(long)]
+        name: Option<String>,
+        /// Don't ask; use flags and defaults
+        #[arg(long, short)]
+        yes: bool,
+        /// Replace an existing file
+        #[arg(long)]
+        force: bool,
+        /// File name to write
+        #[arg(long, short, default_value = "sbxenv.yaml")]
+        output: String,
+        /// Project folder
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Print a shell function that makes `sbx run omp|agy` call sbx-kits.
+    ShellInit,
+}
+
+pub fn log(msg: &str) {
+    eprintln!("sbx-kits: {msg}");
+}
+
+const SHELL_INIT: &str = r#"# sbx-kits: `sbx run omp` and `sbx run agy` start the sbx-kits templates
+# with your host config; every other sbx command is unchanged.
+sbx() {
+  case "${1-} ${2-}" in
+    "run omp"|"run agy") shift; command sbx-kits run "$@" ;;
+    *) command sbx "$@" ;;
+  esac
+}
+"#;
+
+fn main() {
+    if let Err(e) = real_main() {
+        log(&format!("{e:#}"));
+        std::process::exit(2);
+    }
+}
+
+fn real_main() -> Result<()> {
+    // `run` passes its arguments through untouched, `--` included, so it is
+    // parsed by hand rather than by clap.
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("run")
+        && let Some(template) = argv.get(2).filter(|t| !t.starts_with('-'))
+    {
+        return run::cmd_run(template, &argv[3..]);
+    }
+    match Cli::parse().command {
+        Cmd::Run { template, args } => run::cmd_run(&template, &args),
+        Cmd::Stage { template, dir } => stage::stage(&template, &dir),
+        Cmd::AllowMcpHosts {
+            dir,
+            sandbox,
+            dry_run,
+        } => run::allow_mcp_hosts(&dir, &sandbox, dry_run),
+        Cmd::Init {
+            agent,
+            kits,
+            no_kits,
+            name,
+            yes,
+            force,
+            output,
+            dir,
+        } => init::cmd_init(init::InitArgs {
+            agent,
+            kits,
+            no_kits,
+            name,
+            yes,
+            force,
+            dir,
+            output,
+        }),
+        Cmd::ShellInit => {
+            print!("{SHELL_INIT}");
+            Ok(())
+        }
+    }
+}

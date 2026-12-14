@@ -60,7 +60,7 @@ test_saves_new_sign_in_on_exit() {
   setup
   launch sh -c 'mkdir -p "$(dirname "$HOME/'"$TOK"'")"; echo fresh > "$HOME/'"$TOK"'"'
   assert_eq "$(cat "$T/store/$TOK")" fresh
-  assert_eq "$(stat -f %Lp "$T/store/$TOK" 2>/dev/null || stat -c %a "$T/store/$TOK")" 600
+  assert_eq "$(stat -c %a "$T/store/$TOK" 2>/dev/null || stat -f %Lp "$T/store/$TOK")" 600
 }
 
 test_saves_periodically_while_agent_runs() {

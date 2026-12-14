@@ -1,0 +1,19 @@
+[package]
+name = "sbx-kits"
+version = "1.0.0"
+description = "Run the omp and agy Docker Sandboxes templates with your host agent config"
+license = "Apache-2.0"
+repository = "https://github.com/ricardodantas/sbx"
+publish = false
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+dialoguer = { version = "0.12.1", default-features = false }
+serde_json = "1.0.157"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1

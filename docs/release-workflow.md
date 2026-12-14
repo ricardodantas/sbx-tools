@@ -13,7 +13,7 @@ $ gh workflow run release.yml -f image=omp -f version=1.2.0
 
 | Input | Type | Notes |
 | --- | --- | --- |
-| `image` | choice: `mise`, `omp`, `agy` | Which kit to build. |
+| `image` | choice: `mise`, `omp`, `agy`, `cli` | Which image to build, or `cli` for the sbx-kits CLI. |
 | `version` | string | SemVer without a leading `v`: `1.2.0`, or `1.3.0-rc.1` for a pre-release. |
 | `latest` | boolean, default `true` | Also move the `latest` tag. Ignored for pre-releases. |
 
@@ -70,6 +70,23 @@ are pinned to commit SHAs. Build args use the descriptor's arg names
 `docker buildx imagetools inspect --raw`, adds up the compressed layer sizes
 for each platform, prints a Markdown table and exits non-zero when over
 budget.
+
+## The CLI (`image=cli`)
+
+Bump `version` in `cli/Cargo.toml` first; the workflow checks that it matches.
+It builds `sbx-kits` for macOS (arm64, x86_64) and Linux (musl, arm64 and
+x86_64), attests the archives, and creates the release `cli-v<version>` with
+the archives and `SHA256SUMS.txt`. Then it writes `Formula/sbx-kits.rb` in
+[`ricardodantas/homebrew-tap`](https://github.com/ricardodantas/homebrew-tap)
+from `scripts/brew-formula`. That last job needs the repo secret
+`HOMEBREW_TAP_TOKEN`, a fine-grained token with contents read and write on the
+tap. Without it the job warns and the formula is left for you: download the
+`formula` artifact, or run `scripts/brew-formula VERSION SHA256SUMS.txt`, and
+commit it to the tap.
+
+mise needs nothing published: `github:ricardodantas/sbx[version_prefix=cli-v]`
+installs from the GitHub release, verifying the checksum and the attestation.
+A short name (`mise use sbx-kits`) would need an entry in mise's registry.
 
 ## After the first publish of each image
 

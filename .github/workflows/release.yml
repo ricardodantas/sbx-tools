@@ -1,18 +1,18 @@
-name: Release image
+name: Release
 
 on:
   workflow_dispatch:
     inputs:
       image:
-        description: Image to build and publish
+        description: What to release (an image, or the sbx-kits CLI)
         type: choice
-        options: [mise, omp, agy]
+        options: [mise, omp, agy, cli]
       version:
         description: Version, SemVer without a leading v (e.g. 1.2.0)
         type: string
         required: true
       latest:
-        description: Also move the latest tag
+        description: Also move the latest tag (images only)
         type: boolean
         default: true
 
@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.image != 'cli'
     runs-on: ubuntu-latest
     permissions:
       contents: write        # git tag + GitHub release
@@ -156,3 +156,157 @@ jobs:
           flags=(--title "$IMAGE $VERSION" --notes-file notes.md --target "$GITHUB_SHA" --latest=false)
           [[ "$PRERELEASE" == true ]] && flags+=(--prerelease)
           gh release create "$TAG" "${flags[@]}"
+
+  # --- sbx-kits CLI (image=cli) -----------------------------------------------
+
+  cli-check:
+    if: github.ref == 'refs/heads/main' && inputs.image == 'cli'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      prerelease: ${{ steps.vars.outputs.prerelease }}
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: vars
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::version must be SemVer without a leading v, got '$VERSION'"; exit 1
+          fi
+          crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' cli/Cargo.toml | head -n1)
+          if [ "$crate" != "$VERSION" ]; then
+            echo "::error::cli/Cargo.toml says $crate; bump it to $VERSION first"; exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/cli-v$VERSION" >/dev/null; then
+            echo "::error::cli-v$VERSION already exists"; exit 1
+          fi
+          prerelease=false; [[ "$VERSION" == *-* ]] && prerelease=true
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  cli-build:
+    needs: cli-check
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - {target: aarch64-apple-darwin, os: macos-latest}
+          - {target: x86_64-apple-darwin, os: macos-latest}
+          - {target: x86_64-unknown-linux-musl, os: ubuntu-latest}
+          - {target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm}
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: Build
+        working-directory: cli
+        run: cargo build --release --locked --target "$TARGET"
+      - name: Package
+        run: |
+          set -euo pipefail
+          name="sbx-kits-$VERSION-$TARGET"
+          mkdir -p "dist/$name"
+          cp "cli/target/$TARGET/release/sbx-kits" LICENSE README.md "dist/$name/"
+          tar -C "dist/$name" -czf "dist/$name.tar.gz" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist/*.tar.gz
+
+  cli-release:
+    needs: [cli-check, cli-build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # git tag + GitHub release
+      attestations: write
+      id-token: write
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum ./*.tar.gz | sed 's| \./| |' > SHA256SUMS.txt
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.cli-check.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          prev=$(git tag -l "cli-v*" --sort=-v:refname | head -n1)
+          {
+            echo "## Install"
+            echo
+            echo '```console'
+            echo "brew install ricardodantas/tap/sbx-kits"
+            echo "mise use -g 'github:ricardodantas/sbx[version_prefix=cli-v]@$VERSION'"
+            echo '```'
+            echo
+            echo "## Changes"
+            echo
+            git log --format='- %s (%h)' "${prev:+$prev..}HEAD" -- cli/ || true
+          } > notes.md
+          flags=(--title "sbx-kits $VERSION" --notes-file notes.md --target "$GITHUB_SHA" --latest=false)
+          [[ "$PRERELEASE" == true ]] && flags+=(--prerelease)
+          gh release create "cli-v$VERSION" "${flags[@]}" dist/*.tar.gz dist/SHA256SUMS.txt
+      - name: Formula
+        run: scripts/brew-formula "$VERSION" dist/SHA256SUMS.txt > sbx-kits.rb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: formula
+          path: sbx-kits.rb
+
+  # Needs the HOMEBREW_TAP_TOKEN secret: a fine-grained token with
+  # contents: write on ricardodantas/homebrew-tap. Skipped without it.
+  cli-homebrew:
+    needs: [cli-check, cli-release]
+    if: needs.cli-check.outputs.prerelease == 'false'
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      HAS_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - if: env.HAS_TOKEN != 'true'
+        run: echo "::warning::HOMEBREW_TAP_TOKEN is not set; update Formula/sbx-kits.rb in the tap by hand"
+      - if: env.HAS_TOKEN == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ricardodantas/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - if: env.HAS_TOKEN == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: formula
+          path: tap/Formula
+      - if: env.HAS_TOKEN == 'true'
+        working-directory: tap
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/sbx-kits.rb
+          git diff --staged --quiet || git commit -m "sbx-kits: update to $VERSION"
+          git push

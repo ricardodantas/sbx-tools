@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# brew-formula VERSION SHA256SUMS: print the Homebrew formula for sbx-kits.
+# release.yml writes it to Formula/sbx-kits.rb in ricardodantas/homebrew-tap.
+set -euo pipefail
+[ $# -eq 2 ] || { echo "usage: brew-formula VERSION SHA256SUMS" >&2; exit 2; }
+version="$1" sums="$2"
+
+sha() {
+  local s
+  s="$(awk -v t="sbx-kits-$version-$1.tar.gz" '$2 == t || $2 == "*"t { print $1 }' "$sums")"
+  [ -n "$s" ] || { echo "no checksum for $1 in $sums" >&2; exit 1; }
+  echo "$s"
+}
+
+url='https://github.com/ricardodantas/sbx/releases/download/cli-v#{version}/sbx-kits-#{version}'
+cat <<RB
+class SbxKits < Formula
+  desc "Run the omp and agy Docker Sandboxes templates with your host agent config"
+  homepage "https://github.com/ricardodantas/sbx"
+  version "$version"
+  license "Apache-2.0"
+
+  on_macos do
+    on_arm do
+      url "$url-aarch64-apple-darwin.tar.gz"
+      sha256 "$(sha aarch64-apple-darwin)"
+    end
+    on_intel do
+      url "$url-x86_64-apple-darwin.tar.gz"
+      sha256 "$(sha x86_64-apple-darwin)"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "$url-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "$(sha aarch64-unknown-linux-musl)"
+    end
+    on_intel do
+      url "$url-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "$(sha x86_64-unknown-linux-musl)"
+    end
+  end
+
+  def install
+    bin.install "sbx-kits"
+  end
+
+  def caveats
+    <<~EOS
+      To make \`sbx run omp\` and \`sbx run agy\` work, add to your shell rc:
+        eval "\$(sbx-kits shell-init)"
+    EOS
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/sbx-kits --version")
+  end
+end
+RB

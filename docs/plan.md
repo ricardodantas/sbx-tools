@@ -306,17 +306,36 @@ leave green.
 
 ### Phase 5: `sbx-kits` CLI in Rust (D10)
 
-- [ ] **5.1** `cli/` crate with `run`, `stage` and `shell-init`. The wrapper
+- [x] **5.1** `cli/` crate with `run`, `stage` and `shell-init`. The wrapper
   test suite runs against the Rust binary and passes unchanged.
-- [ ] **5.2** `init` writes an `sbxenv.yaml`: interactive (pick the agent,
+  *Result:* 13 of 13 tests pass against both the sh prototype and the Rust
+  binary (`SBX_KITS` picks the binary). Dependencies: clap, dialoguer,
+  serde_json, anyhow. No rsync or jq needed any more.
+- [x] **5.2** `init` writes an `sbxenv.yaml`: interactive (pick the agent,
   then kits; defaults filled in) or from flags (`--agent`, `--kit`,
   `--name`, `--yes`). Tests cover both, and `sbx env plan` accepts the file.
-- [ ] **5.3** The sh prototype is deleted; CI builds and tests the CLI;
+  *Result:* env files expand only `${{ env.projectDir }}` and
+  `${{ env.fileDir }}`, with no home reference, so the file stages config
+  into `.sbx/host-config` in the project (its `.sbx/.gitignore` is `*`) and
+  stays free of host paths. `initialize` runs `sbx-kits stage`; `postCreate`
+  runs `sbx-kits allow-mcp-hosts`. Five shell tests plus Rust unit tests;
+  the interactive prompts were driven through a pseudo-terminal (`script`).
+- [x] **5.3** The sh prototype is deleted; CI builds and tests the CLI;
   `release.yml` can release it (binaries for macOS and Linux on a GitHub
   release).
-- [ ] **5.4** In a sandbox: `sbx run omp` through the Rust CLI, and
+  *Result:* `release.yml` with `image=cli` checks that `cli/Cargo.toml`
+  matches the version, builds four targets (macOS arm64 and x86_64, Linux
+  musl arm64 and x86_64), attests them, and creates release `cli-v<version>`
+  with `SHA256SUMS.txt`. It then writes `Formula/sbx-kits.rb` to
+  `ricardodantas/homebrew-tap` (asked for during phase 5) when the
+  `HOMEBREW_TAP_TOKEN` secret is set. mise needs nothing published: its
+  `github:` backend installs from the release, with
+  `version_prefix=cli-v` because this repo also tags images.
+- [x] **5.4** In a sandbox: `sbx run omp` through the Rust CLI, and
   `sbx-kits init --agent omp --kit mise --yes` followed by `sbx env run`,
   both start omp with synced config.
+  *Result:* both worked. `sbx env run -f -d` staged the config, built both
+  kits, created the sandbox, and added 21 MCP host rules in `postCreate`.
 
 ### Phase 6: delegation over the MCP gateway (D11)
 

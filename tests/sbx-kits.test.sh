@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for bin/sbx-kits (host wrapper).
 source "$(dirname "$0")/lib.sh"
-SCRIPT="$ROOT/bin/sbx-kits"
+# SBX_KITS picks the binary under test (scripts/test sets it).
+SCRIPT="${SBX_KITS:-$ROOT/cli/target/debug/sbx-kits}"
 
 # A fake host home with config for all three agents, secrets included.
 fake_home() {
@@ -67,7 +68,7 @@ test_stage_removes_stale_files_and_is_private() {
   rm "$T/home/.omp/agent/config.yml"
   HOME="$T/home" "$SCRIPT" stage omp "$T/out"
   assert_no_file "$T/out/.omp/agent/config.yml"
-  assert_eq "$(stat -f %Lp "$T/out" 2>/dev/null || stat -c %a "$T/out")" 700
+  assert_eq "$(stat -c %a "$T/out" 2>/dev/null || stat -f %Lp "$T/out")" 700
 }
 
 test_run_creates_then_attaches() {
