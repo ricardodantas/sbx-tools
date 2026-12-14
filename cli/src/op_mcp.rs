@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// One `op` call; sbx's gateway drops a tool call after about 50 seconds.
 const OP_TIMEOUT: Duration = Duration::from_secs(30);
-/// Resolving `--token-ref` may wait for Touch ID.
+/// Resolving `--token-ref` may wait for the user to unlock 1Password.
 const TOKEN_REF_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_REFERENCES: usize = 20;
 const MAX_FIELDS: usize = 50;

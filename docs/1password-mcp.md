@@ -3,14 +3,15 @@
 Let an agent in a sandbox read secrets from 1Password, store new ones and
 manage 1Password Environments, without ever giving it a 1Password token.
 
-`sbx-tools op-mcp` is a small MCP server that runs **on your Mac**, signed
+`sbx-tools op-mcp` is a small MCP server that runs **on your host**, the
+machine where `sbx` runs (macOS or Linux), signed
 in to 1Password as a **service account** you create for agents. sbx's MCP
 gateway passes its tools to the sandboxes. The agent asks for a secret by
 reference; the server checks it's allowed, asks 1Password, and returns the
 value. The service account token stays on the host.
 
 ```text
- your Mac                                     sandbox
+ host (macOS / Linux)                         sandbox
  sbx-tools op-mcp  ◄──── sbx MCP gateway ────►  claude / omp / agy / ...
    └─ op (service account only)                   tools: op_read_secret, ...
         └─ 1Password: only the vaults and Environments you granted
@@ -42,7 +43,7 @@ vault.
 - sbx-tools 1.6.0 or later, installed and set up
   ([README](../README.md#install)).
 - The [1Password CLI](https://developer.1password.com/docs/cli/get-started/)
-  (`op`) 2.18 or later on your Mac, signed in to your own account (used to
+  (`op`) 2.18 or later on the host, signed in to your own account (used to
   read the service account token).
 - For Environments, the **1Password CLI beta** (2.45.0-beta.02 was tested;
   the stable CLI has no `op environment`). Get it from the
@@ -97,16 +98,16 @@ vaults, create a new one and revoke the old one.
 
 ## 3. Register the server with sbx
 
-Once, on your Mac. Read-only, one vault:
+Once, on the host. Read-only, one vault:
 
 ```console
 $ sbx mcp add 1password --command sbx-tools \
     --args "op-mcp,--token-ref,op://Private/sbx agents service account/credential,--vault,Agents"
 ```
 
-When sbx starts the server, it reads the token with your own `op` (you may
-be asked for Touch ID), keeps it in memory, and from then on talks to
-1Password only as the service account. sbx starts one server process per
+When sbx starts the server, it reads the token with your own `op` (1Password
+may ask you to unlock it, as it does for any `op read`), keeps it in memory,
+and from then on talks to 1Password only as the service account. sbx starts one server process per
 sandbox, the first time that sandbox uses it, so the token is read once per
 sandbox.
 
@@ -321,7 +322,7 @@ A sandbox without a fixed set could still add either (see
 ## How your secrets are protected
 
 - **The token never enters a sandbox.** It lives in the server's memory on
-  your Mac. It isn't put on a command line, written to disk by sbx-tools,
+  the host. It isn't put on a command line, written to disk by sbx-tools,
   or logged. Tested: no service account token in a sandbox's environment,
   its processes' environments, or its files.
 - **Only the service account.** Every `op` the server runs gets a cleaned
@@ -367,7 +368,7 @@ can. Grant only what the job needs, and prefer references (`op run`,
 | "need the 1Password CLI beta" | Install the beta and pass `--op-bin` with its path. |
 | "policy denied ...: backend registration changed or was revoked" | You registered the server again. `sbx mcp unload` and `sbx mcp load` it in that sandbox. |
 | The tools don't show up in the agent | Load it (`sbx mcp load 1password --sandbox NAME`), or create the sandbox with `--static-mcp 1password`. |
-| Touch ID for every new sandbox | sbx starts one server per sandbox and `--token-ref` reads the token in each. Use `--token-file` with a 0600 file if that's too often. |
+| An unlock prompt for every new sandbox | sbx starts one server per sandbox and `--token-ref` reads the token in each. Use `--token-file` with a 0600 file if that's too often. |
 
 ## Why not `op` inside the sandbox?
 

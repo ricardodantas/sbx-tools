@@ -27,8 +27,8 @@ sandboxed agent works like the one on your machine:
 - **Agents work together.** An agent in one sandbox can hand a task to
   another agent in its own sandbox and get the answer back.
 - **1Password without the token.** Agents read secrets and Environments,
-  and store new ones, through a service account whose token stays on your
-  Mac.
+  and store new ones, through a service account whose token stays on the
+  host.
 - **Projects remember their setup.** `sbx-tools init` writes an
   `sbxenv.yaml` with the agent and kits for the project.
 
@@ -338,7 +338,7 @@ model's quota runs out, pass another in `model` (for agy, a name from
 
 ### 1Password for agents
 
-`sbx-tools op-mcp` is an MCP server that runs on your Mac, signed in to
+`sbx-tools op-mcp` is an MCP server that runs on the host (macOS or Linux), signed in to
 1Password as a **service account** you create for agents. Agents in
 sandboxes read secrets by `op://` reference and read 1Password
 Environments; with `--allow-write` they create and update items and
