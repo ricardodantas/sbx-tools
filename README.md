@@ -429,9 +429,10 @@ one model's quota runs out, pass another in `model` (for agy, a name from
 sandboxes find secrets and 1Password Environments by name and get `op://`
 references, which they write into the project's config for `op run` or
 `op inject` to resolve outside the sandbox. **No tool returns a secret
-value**, and errors are scrubbed of them. With `--allow-write` agents
-create and update items and Environments, including random values they
-never see. The token never enters a sandbox, `op` never uses your own
+value**, and errors are scrubbed of them. Agents can create and update
+items, vaults and Environments wherever the service account can write,
+including random values they never see; for a read-only server, give the
+service account read-only access in 1Password. The token never enters a sandbox, `op` never uses your own
 sessions, nothing can be deleted, and every call goes to an audit log
 without values.
 

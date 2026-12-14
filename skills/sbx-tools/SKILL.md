@@ -153,12 +153,13 @@ prints that command). The token comes from a 1Password item
 sandbox) or a 0600 file (`--token-file PATH`, no prompts), or, with neither
 flag, `OP_SERVICE_ACCOUNT_TOKEN`: `add` checks it from the user's shell and
 registers no token flag, but the server reads it from the sbx daemon's
-environment, so it works only if the daemon was started with it set. Add `--write-vault <vault>` for item writes,
-`--op-bin <1Password CLI beta>` for Environments, `--allow-create-environment`
-or `--write-environment <name>` for Environment writes, and `--replace`
-to change an existing registration. Vault creation needs no flag: it works
-when the service account was created with
-`op service-account create NAME --can-create-vaults --vault ...`. Then start the
+environment, so it works only if the daemon was started with it set. Add
+`--op-bin <1Password CLI beta>` for Environments, and `--replace` to change
+an existing registration. Writes need no flag: agents can create and
+update items, vaults and Environments wherever the service account can
+write (within `--vault` and `--environment`), and nothing can be deleted.
+For a read-only server, the user gives the service account read-only access
+in 1Password (a new service account; 1Password can't change one). Then start the
 sandbox with `--static-mcp 1password` or `sbx mcp load 1password --sandbox
 <name>`. Warn the user that a sandbox created **without** `--static-mcp`
 can add any registered server itself (sbx's `mcp-add`), this one included.
@@ -177,15 +178,16 @@ service account token. Never ask the user for a value, and never try to
 recover one. `op_create_vault` {name, description?, icon?} (always
 listed) makes a new vault and returns its name and ID; it refuses a name
 that is already a vault, and you may then create and update items in it.
-Other vaults are writable only when `op_list_vaults` marks them [write].
-Writes: `op_create_item` {vault, title, category, fields: [{label, value
-| generate: true}]}, `op_update_item` {reference, value | generate}, and
-when listed `op_create_environment` {name},
+`op_list_vaults` marks [write] the vaults the service account can write
+items in. Writes (always listed): `op_create_item` {vault, title,
+category, fields: [{label, value | generate: true}]}, `op_update_item`
+{reference, value | generate}, `op_create_environment` {name},
 `op_set_environment_variable` {environment, name, value | generate}.
 `generate: true` stores a random value and never returns it. Nothing can
-be deleted. "writes ... are off" or "not allowed here" means the
-registration doesn't allow it: tell the user which flag would, rather than
-working around it. "that item is not in vault X" means the item ID or link
+be deleted. "the service account can't write to vault X" (or Environment
+X) means 1Password refused: tell the user the service account needs write
+access there, rather than working around it. "not allowed here" means the
+registration's `--vault` or `--environment` leaves it out. "that item is not in vault X" means the item ID or link
 points into another vault. "this service account token has no permission
 to create vaults": tell the user the service account needs
 `--can-create-vaults` (a new one; 1Password can't change it). "a vault

@@ -119,7 +119,10 @@ enum Cmd {
         rex: bool,
     },
     /// 1Password for sandboxed agents through a service account; agents
-    /// never see a secret value or the token. Register it with sbx:
+    /// never see a secret value or the token. They can create and update
+    /// items wherever the service account can write; nothing can be
+    /// deleted. For a read-only server, give the service account read-only
+    /// access in 1Password. Register it with sbx:
     /// sbx-tools op-mcp add --token-ref "op://Private/sbx agents/credential" --vault Agents
     /// (`sbx-tools op-mcp` with no subcommand is the server sbx starts.)
     #[command(name = "op-mcp", args_conflicts_with_subcommands = true)]
@@ -134,8 +137,10 @@ enum Cmd {
 #[derive(Subcommand)]
 enum OpMcpAction {
     /// Register the 1Password server with sbx (`sbx mcp add`) after checking
-    /// that the token and vaults work. Any --write-* flag turns writes on.
-    /// The token comes from --token-ref, --token-file or, with neither,
+    /// that the token and vaults work. Agents can create and update items
+    /// wherever the service account can write (within --vault); nothing can
+    /// be deleted. For a read-only server, give the service account
+    /// read-only access in 1Password. The token comes from --token-ref, --token-file or, with neither,
     /// OP_SERVICE_ACCOUNT_TOKEN (which the server then reads from sbx's
     /// daemon environment, so the daemon must have been started with it).
     Add(Box<OpAddArgs>),
@@ -150,35 +155,73 @@ struct OpServeArgs {
     /// File holding the service account token (mode 0600)
     #[arg(long, value_name = "PATH")]
     token_file: Option<PathBuf>,
-    /// Vault agents may use, by name or ID (repeatable; default: every
-    /// vault the service account sees)
+    /// Vault agents may use, by name or ID, reads and writes (repeatable;
+    /// default: every vault the service account sees). Agents can create
+    /// and update items wherever the service account can write; nothing
+    /// can be deleted
     #[arg(long = "vault", value_name = "NAME")]
     vaults: Vec<String>,
-    /// Environment agents may use, by name or ID (repeatable; default:
-    /// every Environment the service account sees)
+    /// Environment agents may use, by name or ID, reads and writes
+    /// (repeatable; default: every Environment the service account sees)
     #[arg(long = "environment", value_name = "NAME")]
     environments: Vec<String>,
-    /// Allow writes where --write-vault, --write-environment or
-    /// --allow-create-environment say. Vaults agents create with
-    /// op_create_vault (if the service account may) are writable without
-    /// it. Nothing can be deleted.
-    #[arg(long)]
-    allow_write: bool,
-    /// Vault agents may create and update items in (repeatable)
-    #[arg(long = "write-vault", value_name = "NAME")]
-    write_vaults: Vec<String>,
-    /// Environment agents may set variables in (repeatable)
-    #[arg(long = "write-environment", value_name = "NAME")]
-    write_environments: Vec<String>,
-    /// Let agents create Environments (and set their variables)
-    #[arg(long)]
-    allow_create_environment: bool,
     /// The `op` to run, e.g. the 1Password CLI beta for Environments
     #[arg(long, value_name = "PATH")]
     op_bin: Option<PathBuf>,
     /// Label for this server in the audit log
     #[arg(long)]
     name: Option<String>,
+    #[command(flatten)]
+    ignored: IgnoredWriteFlags,
+}
+
+/// The write flags before 1.13.0, hidden and ignored: writes now follow
+/// the service account's permissions. Registrations made earlier still
+/// pass them, so they must parse.
+#[derive(clap::Args)]
+struct IgnoredWriteFlags {
+    #[arg(long, hide = true)]
+    allow_write: bool,
+    #[arg(long = "write-vault", value_name = "NAME", hide = true)]
+    write_vaults: Vec<String>,
+    #[arg(long = "write-environment", value_name = "NAME", hide = true)]
+    write_environments: Vec<String>,
+    #[arg(long, hide = true)]
+    allow_create_environment: bool,
+}
+
+impl IgnoredWriteFlags {
+    /// Warn once on stderr about the ones given.
+    fn warn(&self) {
+        let given = [
+            self.allow_write,
+            !self.write_vaults.is_empty(),
+            !self.write_environments.is_empty(),
+            self.allow_create_environment,
+        ];
+        let names: Vec<&str> = op_mcp::IGNORED_WRITE_FLAGS
+            .iter()
+            .zip(given)
+            .filter_map(|(n, g)| g.then_some(*n))
+            .collect();
+        if let Some(note) = op_mcp::ignored_flags_note(&names) {
+            log(&note);
+        }
+    }
+}
+
+/// Add each of `extra` not in `list` yet, when `list` narrows at all: an
+/// old --write-vault (--write-environment) next to --vault (--environment)
+/// stays allowed, as it was.
+fn keep_allowed(list: &mut Vec<String>, extra: &[String]) {
+    if list.is_empty() {
+        return;
+    }
+    for x in extra {
+        if !list.contains(x) {
+            list.push(x.clone());
+        }
+    }
 }
 
 #[derive(clap::Args)]
@@ -191,23 +234,14 @@ struct OpAddArgs {
     /// File holding the service account token (mode 0600) instead
     #[arg(long, value_name = "PATH")]
     token_file: Option<PathBuf>,
-    /// Vault agents may look in (repeatable; default: every vault the
-    /// service account sees)
+    /// Vault agents may use, reads and writes (repeatable; default: every
+    /// vault the service account sees)
     #[arg(long = "vault", value_name = "NAME")]
     vaults: Vec<String>,
-    /// Vault agents may also create and update items in (repeatable).
-    /// Vaults agents create are writable without it
-    #[arg(long = "write-vault", value_name = "NAME")]
-    write_vaults: Vec<String>,
-    /// Environment agents may look in (repeatable; default: all)
+    /// Environment agents may use, reads and writes (repeatable; default:
+    /// all)
     #[arg(long = "environment", value_name = "NAME")]
     environments: Vec<String>,
-    /// Environment agents may also set variables in (repeatable)
-    #[arg(long = "write-environment", value_name = "NAME")]
-    write_environments: Vec<String>,
-    /// Let agents create Environments
-    #[arg(long)]
-    allow_create_environment: bool,
     /// The `op` to run, e.g. the 1Password CLI beta (needed for Environments)
     #[arg(long, value_name = "PATH")]
     op_bin: Option<PathBuf>,
@@ -223,6 +257,8 @@ struct OpAddArgs {
     /// Print the sbx commands instead of running them
     #[arg(long)]
     dry_run: bool,
+    #[command(flatten)]
+    ignored: IgnoredWriteFlags,
 }
 
 pub fn log(msg: &str) {
@@ -294,40 +330,40 @@ fn real_main() -> Result<()> {
         Cmd::OpMcp {
             action: Some(OpMcpAction::Add(a)),
             ..
-        } => op_mcp::add(op_mcp::AddOptions {
-            server: op_mcp::Options {
-                token_ref: a.token_ref,
-                token_file: a.token_file,
-                vaults: a.vaults,
-                environments: a.environments,
-                allow_write: !a.write_vaults.is_empty()
-                    || !a.write_environments.is_empty()
-                    || a.allow_create_environment,
-                write_vaults: a.write_vaults,
-                write_environments: a.write_environments,
-                allow_create_environment: a.allow_create_environment,
-                op_bin: a.op_bin,
-                name: Some(a.name),
-            },
-            replace: a.replace,
-            check: !a.no_check,
-            dry_run: a.dry_run,
-        }),
+        } => {
+            let a = *a;
+            a.ignored.warn();
+            let (mut vaults, mut environments) = (a.vaults, a.environments);
+            keep_allowed(&mut vaults, &a.ignored.write_vaults);
+            keep_allowed(&mut environments, &a.ignored.write_environments);
+            op_mcp::add(op_mcp::AddOptions {
+                server: op_mcp::Options {
+                    token_ref: a.token_ref,
+                    token_file: a.token_file,
+                    vaults,
+                    environments,
+                    op_bin: a.op_bin,
+                    name: Some(a.name),
+                },
+                replace: a.replace,
+                check: !a.no_check,
+                dry_run: a.dry_run,
+            })
+        }
         Cmd::OpMcp {
             action: None,
             serve: s,
-        } => op_mcp::serve(op_mcp::Options {
-            token_ref: s.token_ref,
-            token_file: s.token_file,
-            vaults: s.vaults,
-            environments: s.environments,
-            allow_write: s.allow_write,
-            write_vaults: s.write_vaults,
-            write_environments: s.write_environments,
-            allow_create_environment: s.allow_create_environment,
-            op_bin: s.op_bin,
-            name: s.name,
-        }),
+        } => {
+            s.ignored.warn();
+            op_mcp::serve(op_mcp::Options {
+                token_ref: s.token_ref,
+                token_file: s.token_file,
+                vaults: s.vaults,
+                environments: s.environments,
+                op_bin: s.op_bin,
+                name: s.name,
+            })
+        }
         Cmd::Setup {
             no_modify_rc,
             no_sbx_settings,

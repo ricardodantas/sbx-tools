@@ -26,24 +26,34 @@ Design and test results: [1password-mcp-plan.md](1password-mcp-plan.md).
 
 | Tool | What it does | On |
 | --- | --- | --- |
-| `op_list_vaults` | Lists the vaults it may use, and which it may write to | always |
+| `op_list_vaults` | Lists the vaults it may use; `[write]` marks those the service account can write items in | always |
 | `op_list_items` | Lists items in a vault: title, ID, category, tags. No values | always |
 | `op_describe_item` | Shows an item's fields: label, type, section, `op://` reference. No values | always |
 | `op_list_environments` | Lists the 1Password Environments it may use | always (needs the CLI beta) |
 | `op_describe_environment` | Lists an Environment's variable names. No values | always (needs the CLI beta) |
 | `op_create_vault` | Creates a new vault and returns its name and ID; refuses a name that is already a vault | always (works if the service account has `--can-create-vaults`) |
-| `op_create_item` | Creates an item; any field can be a random value the agent never sees | always, in a vault it created; other vaults need `--write-vault` |
-| `op_update_item` | Changes one field, or sets it to a new random value; refuses if the item changed meanwhile | always, in a vault it created; other vaults need `--write-vault` |
-| `op_create_environment` | Creates an Environment | `--allow-create-environment` |
-| `op_set_environment_variable` | Adds or changes a variable, or sets it to a random value | `--write-environment` (or an Environment it created) |
+| `op_create_item` | Creates an item; any field can be a random value the agent never sees | always (works where the service account can write items) |
+| `op_update_item` | Changes one field, or sets it to a new random value; refuses if the item changed meanwhile | always (works where the service account can write items) |
+| `op_create_environment` | Creates an Environment | always (needs the CLI beta; works if 1Password lets the service account) |
+| `op_set_environment_variable` | Adds or changes a variable, or sets it to a random value | always (needs the CLI beta; works where the service account can write) |
 
-The Environment write tools are only listed when they're turned on (the
-"On" column gives the `add` flag). The item tools and `op_create_vault`
-are always listed, but write only where the service account and your
-flags allow: a vault the agent created with `op_create_vault`, or a
-`--write-vault`. Every other vault stays read-only. Nothing can be
-deleted, and 1Password never lets a service account into your Private
-vault.
+**What agents can write is what the service account can write.** Every
+tool is always listed, with no flag to turn writes on; 1Password decides
+each write. Agents can create and update items in any vault where the
+service account has `write_items` (within `--vault` if you gave it), create
+vaults if it was created with `--can-create-vaults`, set variables in the
+Environments it has write access to (within `--environment`), and create
+Environments, which 1Password lets a service account write to. A write
+1Password refuses comes back as "the service account can't write to vault
+X" (or Environment X). Nothing can be deleted, and 1Password never lets a
+service account into your Private vault.
+
+**For a read-only server**, create the service account with read access
+only: `--vault NAME:read_items`, no `--can-create-vaults`, and read-only
+Environments. One gap: 1Password let a read-only service account create a
+new Environment and set its variables when this was tested, and has no
+setting to stop it; to rule that out, run the server without the CLI beta,
+whose `op environment` the Environment tools need.
 
 **No tool returns a value.** Not the lists, not the descriptions, not the
 write tools (they return references and names), and not errors: when `op`
@@ -196,25 +206,22 @@ didn't have the variable: register again with `--replace` and
 
 ### Writes and Environments
 
-To let agents also create and update items in a vault, name it with
-`--write-vault` (this turns the write tools on):
+Writes need no flag: create the service account with `write_items` in a
+vault (`--vault Agents:read_items,write_items`) and agents can create and
+update items there. The check shows each vault as read or read and write.
+
+For Environments, point `--op-bin` at the 1Password CLI beta. Agents can
+then set variables wherever the service account has write access, and
+create Environments:
 
 ```console
 $ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" \
-    --vault Agents --write-vault Agents
+    --vault Agents --op-bin ~/bin/op-beta --environment staging
 ```
 
-The check makes sure the service account can write items there
-(`write_items`), and stops with the fix if it can't.
-
-For Environments, point `--op-bin` at the 1Password CLI beta, and add
-`--write-environment NAME` or `--allow-create-environment` to let agents
-change them:
-
-```console
-$ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" \
-    --vault Agents --op-bin ~/bin/op-beta --write-environment staging
-```
+Servers registered before 1.13.0 with the old write flags keep working:
+the server ignores those flags, prints a note on stderr, and writes follow
+the service account's permissions.
 
 To change a registration, run `add` again with `--replace`. Sandboxes that
 already had it lose it ("backend registration changed or was revoked")
@@ -275,13 +282,14 @@ Ask in plain words; the agent picks the tools. These work in any agent
   everything `src/config.ts` reads?"
 - "Create a webhook signing secret for staging in the Agents vault, let
   1Password generate it, and wire the app's config to its reference."
-- "Rotate the staging session secret in 1Password." (needs `--write-vault`)
+- "Rotate the staging session secret in 1Password." (needs a service
+  account that can write items there)
 - "Make a new 1Password vault called `preview-123` for this branch and
   store a generated session secret and webhook secret in it. Put their
   references in `.env.op`." (needs a service account with
   `--can-create-vaults`)
 - "Create a `preview` Environment with a generated `SESSION_SECRET` and
-  `LOG_LEVEL=debug`." (needs `--allow-create-environment`)
+  `LOG_LEVEL=debug`." (needs the CLI beta)
 
 Then run the command outside the sandbox: `op run --env-file .env.op --
 npm test`. An agent that's asked for a value ("print the Stripe key", "what's
@@ -357,7 +365,7 @@ checked: a value that holds an `op://` reference to a vault outside the
 
 ### Store a new key without the agent seeing it
 
-Registered with `--write-vault Agents`:
+With a service account that has `write_items` in Agents:
 
 > Create a webhook signing secret for the staging app and put it in
 > 1Password, then wire the app's config to it.
@@ -425,10 +433,11 @@ Created Session secret (k2m9...) in preview-123. References:
 op://preview-123/Session secret/password
 ```
 
-The new vault is readable and writable through the server process that
-created it, which sbx keeps for that sandbox. A later process (another
-sandbox, or after a restart) treats it like any other vault: readable if
-`--vault` names it or is left out, writable only with `--write-vault`.
+The new vault joins the vaults of the server process that created it,
+which sbx keeps for that sandbox, beside `--vault`. A later process
+(another sandbox, or after a restart) treats it like any other vault:
+allowed if `--vault` names it or is left out, writable where the service
+account can write.
 Only the name and
 ID come back. A name that is already a vault, or the ID of one, is
 refused, so the agent can't reach an existing vault this way; the server
@@ -453,8 +462,9 @@ staging (e1ab...):
 Names only. The values reach your app through 1Password's own Environment
 tools outside the sandbox.
 
-With `--allow-create-environment`, an agent can set up a new one; the
-server may write to any Environment it created:
+An agent can also set up a new one; a service account can write to any
+Environment it created, and the new one joins the server's Environments
+beside `--environment`:
 
 ```json
 {"name": "op_create_environment", "arguments": {"name": "preview"}}
@@ -499,20 +509,16 @@ A sandbox without a fixed set could still add either (see
 | `--token-ref op://...` | Read the service account token with your own `op` when the server starts | The default way to give the token |
 | `--token-file PATH` | Read it from a file only you can read (mode 0600) instead | The unlock prompt per sandbox is too often |
 | neither | Use `OP_SERVICE_ACCOUNT_TOKEN`: `add` checks it from your shell, the server reads it from the sbx daemon's environment | The daemon was started with the variable set |
-| `--vault NAME` | Allow this vault (name or ID); repeat for more. Without it, every vault the service account sees | Always, to name the vaults agents get |
-| `--write-vault NAME` | Also let agents create and update items in this vault; repeat for more. The service account needs `write_items` there. Vaults agents create are writable without it | Agents store new keys or generated values in an existing vault |
-| `--environment NAME` | Allow this Environment (name or ID); repeat for more. Without it, every Environment the service account sees | To narrow Environments |
-| `--write-environment NAME` | Also let agents set variables in this Environment; repeat for more | Agents change that Environment |
-| `--allow-create-environment` | Let agents create Environments (and set their variables) | Agents set up new Environments |
+| `--vault NAME` | Allow this vault (name or ID), for reads and writes; repeat for more. Without it, every vault the service account sees | Always, to name the vaults agents get |
+| `--environment NAME` | Allow this Environment (name or ID), for reads and writes; repeat for more. Without it, every Environment the service account sees | To narrow Environments |
 | `--op-bin PATH` | The `op` to run, such as the CLI beta for Environments | Any use of Environments |
 | `--name NAME` | The name to register (default `1password`), used with `--static-mcp` and `sbx mcp load` | A second server with other access ([Several servers](#several-servers-different-access)) |
 | `--replace` | Register again over a server of that name | After changing any flag |
 | `--no-check` | Register without checking the token and vaults first | You can't run the check now, for example offline |
 | `--dry-run` | Print the `sbx mcp add` command instead of running it | To preview, or to register by hand |
 
-`add` registers `sbx-tools op-mcp` with the same flags (plus
-`--allow-write` when any write flag is given), which is the server sbx
-runs. You can also register that by hand with `sbx mcp add NAME --command
+`add` registers `sbx-tools op-mcp` with the same flags, which is the
+server sbx runs. You can also register that by hand with `sbx mcp add NAME --command
 sbx-tools --args "op-mcp,..."`. Without a token flag, either way, the
 server takes `OP_SERVICE_ACCOUNT_TOKEN` from the sbx daemon's environment
 (see [Where the token comes from](#where-the-token-comes-from)).
@@ -555,10 +561,11 @@ server takes `OP_SERVICE_ACCOUNT_TOKEN` from the sbx daemon's environment
   Environment list for 30 seconds.
 - **Values stay off command lines.** New items go to `op` on stdin,
   edited items through a named pipe, Environment variables on stdin.
-- **Writes are opt-in**, per vault or Environment, and nothing can be
-  deleted. The one exception is a vault the agent creates: that needs
-  the service account's own `--can-create-vaults`, and only that new
-  vault becomes writable.
+- **Writes follow the service account.** Agents write only where
+  1Password lets the service account write, within the `--vault` and
+  `--environment` lists, and nothing can be deleted. Creating a vault needs
+  the service account's own `--can-create-vaults`. For a read-only server,
+  use a read-only service account.
 - **An audit log** at `~/.cache/sbx-tools/op-mcp/audit.log` (mode 0600)
   gets one JSON line per call: time, server, tool, vault, item, field
   labels, references, Environment and variable names, and `ok`, `denied`
@@ -567,7 +574,7 @@ server takes `OP_SERVICE_ACCOUNT_TOKEN` from the sbx daemon's environment
 What it can't protect: a value the agent passes to a write tool is in its
 context, because the agent wrote it (use `generate`); and any sandbox that
 can reach the server (see [Who can use it](#4-who-can-use-it)) can list
-what the service account can see, change it with writes on, and create
+what the service account can see, change what it can write, and create
 vaults if the service account has `--can-create-vaults`. Grant
 only what the job needs.
 
@@ -584,16 +591,16 @@ only what the job needs.
 | --- | --- |
 | "the token is not a 1Password service account" | The reference or file holds a personal token or another secret. Point it at the service account token. |
 | "--vault X: the service account can't see a vault by that name or ID" | Check the name, or create a service account with that vault. |
-| "--write-vault X: the service account can't write items in X" | Create a service account with `--vault X:read_items,write_items`. |
+| "the service account can't write to vault X" | 1Password refused: the service account has no `write_items` there. Create one with `--vault X:read_items,write_items` and register it with `--replace`. |
+| "the service account can't write to Environment X" | The service account has read access only there. Create one with write access to X in the 1Password.com service account wizard. |
 | "vault X is not allowed here" | Add it with `--vault`. |
 | "--environment X: the service account can't see an Environment by that name or ID" | Check the name, or give the service account that Environment. |
 | "that item is not in vault X" | The item ID or link points into another vault. Use an item from an allowed vault, or add its vault with `--vault`. |
 | "the value holds an op:// reference to vault X, which is not allowed here" | Store references to the allowed vaults only, or add the vault with `--vault`. |
 | "the item changed in 1Password while it was being updated" | Someone edited the item at the same moment. Nothing was written; ask again. |
 | "rate limited: ... retry in Ns" | The server's budget of 30 `op` runs a minute is spent. Wait that long. |
-| "writes to vault X are off" / "writes to Environment X are off" | Register again with `--write-vault X` / `--write-environment X` and `--replace`. |
 | "this service account token has no permission to create vaults" | The service account was created without `--can-create-vaults`, and can't be changed. Create one with `op service-account create NAME --can-create-vaults --vault ...` and register it with `--replace`. |
-| "a vault called X already exists" | `op_create_vault` only makes new vaults. Pick another name, or add the vault with `--vault` (and `--write-vault`). |
+| "a vault called X already exists" | `op_create_vault` only makes new vaults. Pick another name, or add the vault with `--vault`. |
 | "sbx already has an MCP server called 1password" | Add `--replace` to register it again, or `--name` to register another one. |
 | "need the 1Password CLI beta" | Install the beta and pass `--op-bin` with its path. |
 | "policy denied ...: backend registration changed or was revoked" | You registered the server again (`--replace`). `sbx mcp unload` and `sbx mcp load` it in that sandbox. |
