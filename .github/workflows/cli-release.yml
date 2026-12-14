@@ -166,7 +166,7 @@ jobs:
             git log --format='- %s (%h)' "${prev:+$prev..}HEAD" -- cli/ || true
           } > notes.md
           gh release create "cli-v$VERSION" --title "sbx-tools $VERSION" --notes-file notes.md \
-            --target "$GITHUB_SHA" --latest=false dist/*.tar.gz dist/SHA256SUMS.txt
+            --target "$GITHUB_SHA" --latest dist/*.tar.gz dist/SHA256SUMS.txt
       - name: Formula
         run: scripts/brew-formula "$VERSION" dist/SHA256SUMS.txt > sbx-tools.rb
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

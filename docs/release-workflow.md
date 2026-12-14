@@ -39,7 +39,9 @@ For `omp` released as `1.2.0`:
 
 Each image is versioned on its own, so tags carry the image name. Releases
 are created with `--latest=false`, since GitHub's single "Latest release"
-would point at whichever image was released last.
+would point at whichever image was released last. CLI releases are created
+with `--latest`: mise asks for GitHub's latest release first, and when that
+was an image release (no assets) it fell back to a stale version list.
 
 ### Guards
 
