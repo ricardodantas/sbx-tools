@@ -40,7 +40,9 @@ pub struct Options {
     pub allow_roots: Vec<PathBuf>,
     /// Sandboxes the user made that `delegate` may run a task in.
     pub allow_sandboxes: Vec<String>,
-    /// Show each delegated run in a Rex pane on the host.
+    /// Show each delegated run in a Rex pane: in Rex for Mac, or on a host
+    /// that only runs the Rex server (Linux), in a Rex app connected to it.
+    /// Best effort: with no `rex`, or no single Rex session, no pane opens.
     pub rex: bool,
 }
 

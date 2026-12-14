@@ -113,7 +113,8 @@ enum Cmd {
         /// flag, every delegation gets a new dlg- sandbox of its own.
         #[arg(long = "allow-sandbox", value_name = "NAME")]
         allow_sandboxes: Vec<String>,
-        /// Show each delegated run in a Rex pane on the host
+        /// Show each delegated run in a Rex pane (Rex for Mac, or a Rex app
+        /// connected to this host; needs exactly one Rex session)
         #[arg(long)]
         rex: bool,
     },

@@ -99,7 +99,7 @@ $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
 | --- | --- | --- |
 | `--allow-root DIR` | Delegated agents should work on your real projects under `DIR`. Repeat it for more folders | Every delegation works in an empty scratch folder, and a `workspace` argument is refused |
 | `--allow-sandbox NAME` | Tasks may run in `NAME`, a sandbox you made yourself, when the caller names it. Repeat it for more sandboxes | `delegate` refuses a `sandbox` argument and always uses its own `dlg-` sandboxes |
-| `--rex` | You want to watch each run live in a Rex pane on the host | Runs only write to a log file (below) |
+| `--rex` | You want to watch each run live in a Rex pane: in Rex for Mac, or from a Rex app connected to a Linux host (below) | Runs only write to a log file (below) |
 
 `--args` is one comma-separated list, so repeat the flag inside it:
 
@@ -117,12 +117,28 @@ reviews of text you paste into the task), leave the roots out:
 $ sbx mcp add sbx-tools --command sbx-tools --args mcp
 ```
 
-**Watch runs in Rex.** `--rex` needs `rex` on the host's `PATH`; without
-it, delegation works as usual and no pane opens:
+**Watch runs in Rex.** `--rex` runs `rex run` on the host for each
+delegated run, so it needs `rex` on the host's `PATH`:
 
 ```console
 $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--rex
 ```
+
+Where you see the pane depends on the host:
+
+- **macOS with Rex for Mac.** The app runs the Rex server on your Mac, so
+  the pane opens in the app.
+- **Linux.** Rex ships only the server for Linux (a Linux app isn't out
+  yet). The pane opens on that machine's server and shows only in a Rex app
+  on another computer connected to it, such as Rex for Mac with the Linux
+  machine added as a host. With no app connected, nobody sees it. FreeBSD
+  and Windows are the same, apart from the Windows app in alpha for testers.
+
+On any host, Rex must have exactly one session. sbx starts the server, not
+a Rex pane, so `rex` can't tell which session is yours: with one it uses
+that, with none or several it refuses and no pane opens. When `rex` is
+missing or refuses, delegation works as usual and the log (below) has the
+output.
 
 **Change the flags later.** Remove the registration and add it again:
 
