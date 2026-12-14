@@ -2,12 +2,12 @@
 //! from flags. `sbx env run` then starts it.
 
 use crate::run::{kit_ref, mise_kit_ref, sanitize_name};
-use crate::stage::TEMPLATES;
+use crate::stage::{self, TEMPLATES};
 use anyhow::{Context, Result, bail};
 use dialoguer::{Confirm, Input, MultiSelect, Select};
 use std::fs;
 use std::io::IsTerminal;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Agents `sbx` ships with. Anything else must be a kit handle.
 pub const BUILTIN_AGENTS: [&str; 10] = [
@@ -27,7 +27,7 @@ pub const BUILTIN_AGENTS: [&str; 10] = [
 const NAMED_KITS: [&str; 1] = ["mise"];
 
 /// Where the host config is staged, relative to the project. The folder's
-/// own .gitignore keeps it out of git.
+/// own .gitignore (written by `sbx-tools stage` too) keeps it out of git.
 const STAGING: &str = ".sbx/host-config";
 
 pub struct InitArgs {
@@ -189,7 +189,8 @@ pub fn cmd_init(args: InitArgs) -> Result<()> {
     }
 
     let path = dir.join(&args.output);
-    if path.exists() && !args.force {
+    let replacing = existing_file(&path, &args.output)?;
+    if replacing && !args.force {
         let overwrite = interactive
             && Confirm::new()
                 .with_prompt(format!("{} exists. Replace it?", args.output))
@@ -199,26 +200,53 @@ pub fn cmd_init(args: InitArgs) -> Result<()> {
             bail!("{} exists (pass --force to replace it)", path.display());
         }
     }
-    fs::write(&path, render(&agent, &kits, name.as_deref()))?;
     if TEMPLATES.contains(&agent.as_str()) {
-        prepare_staging(&dir)?;
+        // Created, ignored by git, so `sbx env plan` finds it. Refuses a
+        // symlinked `.sbx` or `.sbx/host-config`.
+        stage::prepare_staging_dir(&dir.join(STAGING))?;
     }
-    eprintln!("Wrote {}. Start it with: sbx env run", path.display());
+    // A new file renamed into place: a symlink planted at the name is
+    // replaced, never written through.
+    stage::replace_file(
+        &dir,
+        &args.output,
+        render(&agent, &kits, name.as_deref()).as_bytes(),
+        0o644,
+    )?;
+    let replaced = if replacing {
+        " (replaced the old file)"
+    } else {
+        ""
+    };
+    eprintln!(
+        "Wrote {}{replaced}. Start it with: sbx env run",
+        path.display()
+    );
     Ok(())
 }
 
-/// Create the staging folder, ignored by git, so `sbx env plan` finds it.
-fn prepare_staging(dir: &Path) -> Result<()> {
-    let sbx_dir = dir.join(".sbx");
-    fs::create_dir_all(sbx_dir.join("host-config"))?;
-    let ignore = sbx_dir.join(".gitignore");
-    if !ignore.exists() {
-        fs::write(
-            ignore,
-            "# Host config staged by sbx-tools. Never commit it.\n*\n",
-        )?;
+/// Whether `path` (the file init writes, named `output`) already exists as
+/// a regular file. `output` must be a plain file name; a symlink, folder or
+/// other entry at `path` is refused, even with --force.
+fn existing_file(path: &Path, output: &str) -> Result<bool> {
+    let mut parts = Path::new(output).components();
+    if !matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    ) {
+        bail!("--output must be a file name in the project folder, not {output:?}");
     }
-    Ok(())
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+        Ok(m) if m.file_type().is_symlink() => bail!(
+            "{} is a symbolic link; sbx-tools init does not write through links \
+             (remove it and run again)",
+            path.display()
+        ),
+        Ok(m) if !m.is_file() => bail!("{} exists and is not a file", path.display()),
+        Ok(_) => Ok(true),
+    }
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ test_template_agent_gets_config_sync() {
   assert_contains "$f" '- "ghcr.io/ricardodantas/sbx-tools/mise:1"'
   assert_contains "$f" 'command: sbx-tools stage omp .sbx/host-config'
   assert_contains "$f" 'target: /run/host-config'
-  assert_contains "$T/proj/.sbx/.gitignore" '*'
+  assert_contains "$T/proj/.sbx/host-config/.gitignore" '*'
   [ -d "$T/proj/.sbx/host-config" ] || fail "no staging folder"
 }
 
@@ -49,6 +49,50 @@ test_needs_agent_without_terminal() {
   mkdir -p "$T/proj"
   if init 2>/dev/null; then fail "wrote a file with no agent"; fi
   assert_no_file "$T/proj/sbxenv.yaml"
+}
+
+# C5: init never writes through a symlink planted in the project.
+test_refuses_symlinked_output_even_with_force() {
+  mkdir -p "$T/proj" "$T/outside"; echo keep > "$T/outside/victim"
+  ln -s ../outside/victim "$T/proj/sbxenv.yaml"
+  if init --agent omp --yes --force 2>/dev/null; then fail "wrote through the link"; fi
+  assert_eq "$(cat "$T/outside/victim")" keep
+}
+
+test_refuses_dangling_output_link() {
+  mkdir -p "$T/proj" "$T/outside"
+  ln -s ../outside/created.yaml "$T/proj/sbxenv.yaml"
+  if init --agent claude --yes 2>/dev/null; then fail "followed a dangling link"; fi
+  assert_no_file "$T/outside/created.yaml"
+}
+
+test_refuses_symlinked_sbx_folder() {
+  mkdir -p "$T/proj" "$T/outside"
+  ln -s ../outside "$T/proj/.sbx"
+  if init --agent omp --yes 2>/dev/null; then fail "staged through .sbx link"; fi
+  assert_no_file "$T/outside/host-config"
+  assert_no_file "$T/outside/.gitignore"
+  assert_no_file "$T/proj/sbxenv.yaml"
+}
+
+test_refuses_symlinked_staging_folder() {
+  mkdir -p "$T/proj/.sbx" "$T/outside"
+  ln -s ../../outside "$T/proj/.sbx/host-config"
+  if init --agent agy --yes 2>/dev/null; then fail "staged through host-config link"; fi
+  assert_no_file "$T/outside/.gitignore"
+}
+
+test_output_must_be_a_file_name() {
+  mkdir -p "$T/proj" "$T/outside"
+  if init --agent claude --yes -o ../outside/x.yaml 2>/dev/null; then fail "wrote outside"; fi
+  assert_no_file "$T/outside/x.yaml"
+}
+
+test_force_replaces_a_regular_file() {
+  mkdir -p "$T/proj"; echo old > "$T/proj/sbxenv.yaml"
+  init --agent claude --yes --force 2>"$T/err"
+  assert_contains "$T/proj/sbxenv.yaml" 'agent: "claude"'
+  assert_contains "$T/err" 'replaced the old file'
 }
 
 run_tests
