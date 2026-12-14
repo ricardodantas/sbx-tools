@@ -74,11 +74,11 @@ exist, allows the remote MCP hosts in that config, then attaches. For
 
 | Flag | Default | Use it when |
 | --- | --- | --- |
-| `--name NAME` | `<template>-<folder>`, lowercased, letters, digits and dashes, at most 63 characters | You want two sandboxes for one folder, or another folder with the same name already has a sandbox |
-| `--with-credentials` | Off: tokens, sign-ins and MCP `headers` stay on the host | You trust this sandbox with your host sign-ins and don't want to sign in again inside it |
+| `--name NAME` | `<template>-<folder>`, lowercased, letters, digits and dashes, at most 63 characters | You want two sandboxes for one folder, or another folder with the same name already has a sandbox. Up to 63 letters, digits, `.`, `_` and `-`, not starting with `.` or `-` |
+| `--with-credentials` | Off: tokens, sign-ins, MCP `headers` and keys in config files stay on the host | You trust this sandbox with your host sign-ins and don't want to sign in again inside it |
 | `--no-sync` | Off: your config is copied on every run | You want the agent without your MCP servers, skills and settings, for example to rule them out while debugging |
 | `--no-mise` | Off: the mise kit is added | The project doesn't need the toolchain, or you add your own kit. Applies only when the sandbox is created |
-| `--dry-run` | Off | You want to see the `sbx` commands (name, kits, mounts) before anything is created. It still copies your config |
+| `--dry-run` | Off | You want to see the `sbx` commands (name, kits, mounts) before anything is created. It still copies your config, but runs no host program (`omp auth export`) |
 
 `--dry-run` prints each command quoted, one per line. From `my-project`,
 with your home folder in place of `$HOME`:
@@ -219,7 +219,9 @@ $ sbx-tools init --agent omp --yes ../api                 # write into another f
 ```
 
 It prints `Wrote <path>/sbxenv.yaml. Start it with: sbx env run`. For `omp`
-and `agy` it also creates `.sbx/host-config/`, which git ignores. Start the
+and `agy` it also creates `.sbx/host-config/`, which git ignores. It refuses
+to write through a symlink at the file, `.sbx` or `.sbx/host-config`, even
+with `--force`. Start the
 sandbox with `sbx env run`, or `sbx env run sbxenv.agy.yaml` for a file
 with another name. [sbxenv.yaml](/docs/reference/sbxenv/) shows what it
 writes.
@@ -232,7 +234,7 @@ writes.
 | `--name NAME` | Asked, suggesting `<agent>-<folder>`; left out of the file with `--yes` | You want a fixed sandbox name instead of sbx's default |
 | `-y`, `--yes` | Off: asks in a terminal | Scripts, CI, or an agent running it for you |
 | `--force` | Off: stops if the file exists | You want to replace the file. In a terminal it asks instead |
-| `-o`, `--output FILE` | `sbxenv.yaml` | You keep more than one environment file in the project |
+| `-o`, `--output FILE` | `sbxenv.yaml` | You keep more than one environment file in the project. A file name, not a path |
 | `DIR` | `.` | The project is another folder |
 
 ## sbx-tools stage
@@ -243,13 +245,17 @@ $ sbx-tools stage TEMPLATE DIR
 
 Makes `DIR` hold exactly the allowlisted host config for `TEMPLATE` (`omp`,
 `agy` or `claude`), plus a `.sbx-meta` file with your home path, which the
-sandbox uses to rewrite paths. **Anything already in `DIR` is deleted.**
+sandbox uses to rewrite paths, and a `.gitignore` (`*`) that keeps it out
+of git. **Anything already in `DIR` is deleted.** It refuses a `DIR`, or a
+parent of it, that is a symlink or belongs to another user, and it takes
+secrets out of config files ([Config sync](/docs/guides/config-sync/#secrets-in-config-files)).
 `run` does this for you; `init` writes it as the file's `initialize` step.
 Call it yourself to see exactly what a sandbox would get:
 
 ```console
 $ sbx-tools stage omp /tmp/omp-config
 $ find /tmp/omp-config -type f       # for example, with only an omp MCP config on the host
+/tmp/omp-config/.gitignore
 /tmp/omp-config/.sbx-meta
 /tmp/omp-config/.omp/agent/mcp.json
 ```
@@ -262,9 +268,13 @@ See [Config sync](/docs/guides/config-sync/#what-gets-copied) for the list.
 $ sbx-tools allow-mcp-hosts DIR SANDBOX [--dry-run]
 ```
 
-Reads every `mcp*.json` under `DIR`, collects the `url`, `serverUrl` and
-`httpUrl` hosts, and allows them for `SANDBOX` with
-`sbx policy allow network`. `localhost`, `127.*` and `0.0.0.0` are skipped.
+Reads the MCP config files `stage` writes under `DIR` (omp's `mcp.json`,
+agy's `mcp_config.json` files, Claude's `mcp-servers.json`), collects the
+`url`, `serverUrl` and `httpUrl` hosts of their `mcpServers`, and allows
+them for `SANDBOX` with `sbx policy allow network`. A host is allowed only
+when your own MCP config on the host names it too, and only public host
+names and public IPv4 addresses pass: `localhost`, private, loopback and
+link-local addresses, IPv6 literals, wildcards and commas are skipped.
 `run` does this for you, and `init` writes it as the file's `postCreate`
 step. Call it yourself when you staged config by hand, or after adding a
 remote MCP server to a sandbox that already exists.

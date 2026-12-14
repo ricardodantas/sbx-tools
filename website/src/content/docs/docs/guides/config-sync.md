@@ -10,8 +10,10 @@ allowlist of it in, on every start, and leaves your secrets behind.
 ## How it works
 
 1. **Stage on the host.** `sbx-tools` copies the allowlisted config for the
-   agent into a private folder on the host (mode `0700`), following
-   symlinks. Secrets and agent state are never copied.
+   agent into a private folder on the host (mode `0700`), following the
+   symlinks you made in your config folders. Secrets and agent state are
+   never copied, and secrets inside config files are taken out (see
+   [below](#secrets-in-config-files)).
 2. **Mount read-only.** The sandbox mounts that folder at
    `/run/host-config`, read-only.
 3. **Copy in before the agent starts.** The template's launcher copies it
@@ -24,7 +26,8 @@ SQLite database with your host agent, and gets your latest config on every
 
 For `sbx run`, the staging folder is
 `~/.cache/sbx-tools/<sandbox>/config` (or under `$XDG_CACHE_HOME` when you
-set it). For `sbx env run`, it is `.sbx/host-config` in the project.
+set it). For `sbx env run`, it is `.sbx/host-config` in the project. Each
+staging folder holds a `.gitignore` (`*`), so git never picks it up.
 
 ## Choose what reaches the sandbox
 
@@ -59,13 +62,15 @@ worry about doesn't.
 
 :::caution
 `stage` empties the folder before it copies. Never point it at a folder
-that holds anything else.
+that holds anything else. It refuses a folder, or a parent folder, that is
+a symlink or belongs to another user.
 :::
 
 ### See which MCP hosts would be allowed
 
-`sbx-tools allow-mcp-hosts` reads the remote MCP servers in a staged folder
-and allows their hosts for one sandbox. `sbx run` does this on every run;
+`sbx-tools allow-mcp-hosts` reads the remote MCP servers in a staged
+folder's MCP config files and allows their hosts for one sandbox, but only
+hosts your own MCP config on the host names too. `sbx run` does this on every run;
 `--dry-run` prints the command instead:
 
 ```console
@@ -73,7 +78,10 @@ $ sbx-tools allow-mcp-hosts /tmp/omp-preview omp-myproject --dry-run
 + 'sbx' 'policy' 'allow' 'network' 'mcp.linear.app:443' '--sandbox' 'omp-myproject'
 ```
 
-Local hosts (`localhost`, `127.*`, `0.0.0.0`) are skipped. Run it without
+Only public host names and public IPv4 addresses pass: `localhost`, private,
+loopback and link-local addresses, IPv6 literals and names with wildcards
+or commas are skipped. Files in skill or agent packages never add a host.
+Run it without
 `--dry-run` to allow the hosts for a sandbox you created some other way.
 
 ## What gets copied
@@ -82,15 +90,39 @@ Local hosts (`localhost`, `127.*`, `0.0.0.0`) are skipped. Run it without
 | --- | --- |
 | omp | `.omp/agent/`: `config.yml`, `mcp.json`, `models.yml`, `AGENTS.md`, `SYSTEM.md`, `agents/`, `hooks/`, `skills/`, `commands/`, `rules/` |
 | agy | `.gemini/GEMINI.md`, `.gemini/skills/`; `.gemini/config/`: `config.json`, `hooks.json`, `mcp_config.json`, `agents/`, `skills/`; `.gemini/antigravity/mcp_config.json`; `.gemini/antigravity-cli/settings.json` |
-| claude | From `~/.claude.json`, only the `mcpServers` entries with a `url`, without their `headers` |
+| claude | From `~/.claude.json`, only the `mcpServers` entries with a `url`, without their `headers` and without a user name, password or query string in the URL |
 
 The `omp` template gets the omp and agy lists (it ships both agents); the
 `agy` template gets the agy list.
 
 **Never copied**, even inside a copied folder: `*.db`, `*.db-*`,
-`*.sqlite*`, `*.lock`, `*credentials*`, `*oauth*token*`, `.git`,
-`node_modules` and `.DS_Store`. Anything not on the allowlist (sessions,
-history, caches, logs, conversations) stays on the host.
+`*.sqlite*`, `*.lock`, `*credentials*`, `*oauth*token*`, `.env`, `.env.*`,
+`*.pem`, `*.key`, `*.p12`, `id_*`, `.git`, `node_modules` and `.DS_Store`.
+Anything not on the allowlist (sessions, history, caches, logs,
+conversations) stays on the host.
+
+Symlinks in your own config folders are followed wherever they point. In a
+folder one of them leads to (say, a skills repo you link in), a link is
+followed only when it stays inside that folder, so a sandbox that can write
+the repo can't link your SSH keys in.
+
+### Secrets in config files
+
+Without `--with-credentials`, the config files on the list lose their
+secrets before they are staged, and sbx-tools says what it left out:
+
+- MCP `headers` and `env` values, unless the value only names a variable
+  (`GITHUB_TOKEN`, `${GITHUB_TOKEN}`, `Bearer ${TOKEN}`) or a `!command`.
+- Keys such as `apiKey`, `token`, `password` or `clientSecret` with a
+  literal value. Names and `!commands` stay.
+- A user name, password or query string in a server URL. A server whose
+  URL path looks like a token is left out.
+- A YAML file (`models.yml`, `config.yml`) with a literal secret stays on
+  the host whole. Use an environment variable name or a `!command` for the
+  key, or pass `--with-credentials`.
+
+Folders (`skills/`, `agents/`, `hooks/`, ...) are copied as they are, so
+keep keys out of hook scripts.
 
 A file outside these lists doesn't come along. Put project-specific agent
 config in the project instead: the workspace is mounted, so the agent sees
@@ -130,9 +162,9 @@ read-only mount (`/run/host-auth`):
 
 | With | It copies |
 | --- | --- |
-| `sbx run omp` | agy's token files, and the output of `omp auth export` on the host |
-| `sbx run agy` | agy's token files |
-| `sbx run claude` | Your remote MCP servers with their `headers` (such as `Authorization` tokens), and agy's token files |
+| `sbx run omp` | agy's token files, the output of `omp auth export` on the host, and the omp and agy config files with their secrets |
+| `sbx run agy` | agy's token files, and the agy config files with their secrets |
+| `sbx run claude` | Your remote MCP servers with their `headers` (such as `Authorization` tokens) and full URLs, and agy's token files |
 
 ```console
 $ sbx run omp --with-credentials

@@ -31,8 +31,9 @@ already in place.
 From the project folder: `sbx run omp` (or `sbx-tools run omp`; `agy` the
 same way). The first run creates sandbox `<template>-<folder>`; later runs
 re-attach to it. `sbx run claude` starts sbx's built-in Claude Code and adds
-the user's remote MCP servers from `~/.claude.json` (headers stay on the
-host without `--with-credentials`); a `claude-<folder>` sandbox made by
+the user's remote MCP servers from `~/.claude.json` (headers and URL
+credentials stay on the host without `--with-credentials`, as do keys in
+omp/agy config files); a `claude-<folder>` sandbox made by
 plain `sbx run claude` needs `sbx rm` once.
 
 - Agent arguments go after `--`: `sbx run omp -- --model sonnet`.
