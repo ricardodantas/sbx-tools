@@ -1,6 +1,6 @@
 ---
 name: sbx-tools
-description: Run AI coding agents (omp, agy, claude) in Docker Sandboxes with sbx-tools. Use when the user wants to start or re-attach to an `sbx run omp` / `sbx run agy` / `sbx run claude` sandbox, bring their MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or give sandboxed agents 1Password secrets and Environments through a service account (sbx-tools op-mcp, `op_read_secret`).
+description: Run AI coding agents (omp, agy, claude) in Docker Sandboxes with sbx-tools. Use when the user wants to start or re-attach to an `sbx run omp` / `sbx run agy` / `sbx run claude` sandbox, bring their MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or let sandboxed agents find and store 1Password secrets without ever seeing a value (sbx-tools op-mcp, `op_describe_item`).
 ---
 
 # sbx-tools
@@ -90,7 +90,8 @@ Credentials).
 ## 1Password through a service account
 
 `sbx-tools op-mcp` gives sandboxed agents 1Password while the service
-account token stays on the host. Full guide: `docs/1password-mcp.md` in
+account token stays on the host, and **never returns a secret value**:
+there is no tool for it and no flag to add one. Full guide: `docs/1password-mcp.md` in
 the sbx-tools repo. On the host, once (the user creates the service
 account and stores its token in 1Password):
 
@@ -103,12 +104,14 @@ sandbox with `--static-mcp 1password` or `sbx mcp load 1password --sandbox
 <name>`. Warn the user that a sandbox created **without** `--static-mcp`
 can add any registered server itself (sbx's `mcp-add`), this one included.
 
-Inside the sandbox, look before reading: `op_list_vaults`,
-`op_list_items` {vault}, `op_describe_item` {vault, item} return names and
-`op://` references, never values. Then `op_read_secret` {references: up
-to 20} or `op_read_environment` {environment, names?} for only what the
-task needs. Prefer writing references into config (`op run`, `op inject`)
-over copying values. Writes, when listed: `op_create_item` {vault, title,
+Inside the sandbox: `op_list_vaults`, `op_list_items` {vault},
+`op_describe_item` {vault, item}, `op_list_environments`,
+`op_describe_environment` {environment} return names and `op://`
+references. To use a secret, write its reference into the project's
+config (for example `.env.op` with `NAME="op://vault/item/field"`) and
+tell the user to run the command outside the sandbox with
+`op run --env-file .env.op -- <command>` or `op inject`. Never ask the
+user for a value, and never try to recover one. Writes, when listed: `op_create_item` {vault, title,
 category, fields: [{label, value | generate: true}]}, `op_update_item`
 {reference, value | generate}, `op_create_environment` {name},
 `op_set_environment_variable` {environment, name, value | generate}.

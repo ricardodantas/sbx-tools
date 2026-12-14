@@ -1,9 +1,13 @@
 //! `sbx-tools op-mcp`: a stdio MCP server that runs on the host, signed in
 //! to 1Password as a **service account** only, registered with sbx's MCP
 //! gateway (`sbx mcp add 1password --command sbx-tools --args op-mcp,...`).
-//! Agents in sandboxes read secrets and Environments through it; the
-//! service account token stays in this process. Design:
-//! docs/1password-mcp-plan.md.
+//! Agents in sandboxes find secrets (names and `op://` references) and store
+//! new ones through it, and **never get a secret value back**: no tool
+//! returns one, and `op` errors are scrubbed of every value the call
+//! handled. Agents put `op://` references in config, and the user or CI
+//! resolves them outside the sandbox (`op run`, `op inject`). The service
+//! account token stays in this process. Design:
+//! docs/1password-mcp-plan.md (D-OP11).
 //!
 //! Every `op` child runs with a cleaned environment (only the service
 //! account token, a private config dir as `OP_CONFIG_DIR` and `HOME`), so
@@ -26,11 +30,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const OP_TIMEOUT: Duration = Duration::from_secs(30);
 /// Resolving `--token-ref` may wait for the user to unlock 1Password.
 const TOKEN_REF_TIMEOUT: Duration = Duration::from_secs(120);
-const MAX_REFERENCES: usize = 20;
 const MAX_FIELDS: usize = 50;
 const MAX_NAME: usize = 200;
 const MAX_VALUE: usize = 10 * 1024;
 const GENERATED_LEN: usize = 32;
+/// The longest error text an agent gets back.
+const MAX_ERROR: usize = 500;
 
 pub struct Options {
     pub token_ref: Option<String>,
@@ -227,22 +232,6 @@ impl Reference {
             query,
         })
     }
-
-    /// The same reference with the vault given by ID, so `op` can't resolve
-    /// a vault name to some other vault.
-    fn with_vault_id(&self, id: &str) -> String {
-        let mut s = format!("op://{id}/{}/", self.item);
-        if let Some(sec) = &self.section {
-            s.push_str(sec);
-            s.push('/');
-        }
-        s.push_str(&self.field);
-        if let Some(q) = &self.query {
-            s.push('?');
-            s.push_str(q);
-        }
-        s
-    }
 }
 
 struct Server {
@@ -422,7 +411,7 @@ fn named_list(v: &Value) -> Vec<Named> {
         .unwrap_or_default()
 }
 
-const INSTRUCTIONS: &str = "1Password, through a service account limited to the vaults and Environments the user allowed. Find secrets with op_list_vaults, op_list_items and op_describe_item (names and references, never values), then read only what the task needs with op_read_secret or op_read_environment. Prefer putting op:// references in config (op run, op inject) over copying values. When write tools are listed, generate: true stores a random value without returning it. Nothing can be deleted.";
+const INSTRUCTIONS: &str = "1Password, through a service account limited to the vaults and Environments the user allowed. No tool returns a secret value, and none can: you work with names and op:// references. Find secrets with op_list_vaults, op_list_items and op_describe_item, and Environments with op_list_environments and op_describe_environment. To use a secret, put its op:// reference in config (for example an .env file of NAME=\"op://...\" lines) for the user or CI to resolve outside this sandbox with op run or op inject. Never ask for, guess or try to recover a value. When write tools are listed, generate: true stores a random value without returning it. Nothing can be deleted.";
 
 fn gen_or_value() -> Value {
     json!({
@@ -458,7 +447,7 @@ impl Handler for Server {
             }),
             json!({
                 "name": "op_describe_item",
-                "description": "Show an item's fields: label, type, section and op:// reference. No values. Use the references with op_read_secret, or put them in config for op run / op inject.",
+                "description": "Show an item's fields: label, type, section and op:// reference. No values. Put the references in config for op run / op inject.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -469,30 +458,16 @@ impl Handler for Server {
                 }
             }),
             json!({
-                "name": "op_read_secret",
-                "description": "Read secret values by op:// reference (op://vault/item/field or op://vault/item/section/field; add ?attribute=otp for a one-time password). The values enter this conversation: read only what the task needs.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "references": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_REFERENCES}
-                    },
-                    "required": ["references"]
-                }
-            }),
-            json!({
                 "name": "op_list_environments",
                 "description": "List the 1Password Environments this server may use, with their IDs, and which ones you may write to.",
                 "inputSchema": {"type": "object", "properties": {}}
             }),
             json!({
-                "name": "op_read_environment",
-                "description": "Read the variables of a 1Password Environment as NAME=value lines. The values enter this conversation: pass names to read only some.",
+                "name": "op_describe_environment",
+                "description": "List the variable names in a 1Password Environment. No values.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {
-                        "environment": {"type": "string", "description": "Environment name or ID"},
-                        "names": {"type": "array", "items": {"type": "string"}, "description": "Only these variables"}
-                    },
+                    "properties": {"environment": {"type": "string", "description": "Environment name or ID"}},
                     "required": ["environment"]
                 }
             }),
@@ -563,9 +538,8 @@ impl Handler for Server {
             "op_list_vaults" => Ok(self.list_vaults()),
             "op_list_items" => self.list_items(args),
             "op_describe_item" => self.describe_item(args),
-            "op_read_secret" => self.read_secret(args),
             "op_list_environments" => self.list_environments(),
-            "op_read_environment" => self.read_environment(args),
+            "op_describe_environment" => self.describe_environment(args),
             "op_create_item" => self.create_item(args),
             "op_update_item" => self.update_item(args),
             "op_create_environment" => self.create_environment(args),
@@ -580,7 +554,9 @@ impl Handler for Server {
         self.log(tool, args, outcome);
         match result {
             Ok(t) => text(t, false),
-            Err(e) => text(format!("{e:#}"), true),
+            // Defence in depth: the tools scrub what they handled, and the
+            // token is scrubbed from everything.
+            Err(e) => text(scrub(&format!("{e:#}"), &[self.op.token.as_str()]), true),
         }
     }
 }
@@ -750,44 +726,6 @@ impl Server {
         Ok(out.join("\n"))
     }
 
-    fn read_secret(&self, args: &Value) -> Result<String> {
-        let refs: Vec<&str> = args["references"]
-            .as_array()
-            .map(|a| a.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        if refs.is_empty() || refs.len() > MAX_REFERENCES {
-            return Err(denied(format!("pass 1 to {MAX_REFERENCES} references")));
-        }
-        // Check every reference before reading any.
-        let mut resolved = Vec::new();
-        for r in &refs {
-            let parsed = Reference::parse(r)?;
-            let vault = self.vault(&parsed.vault)?;
-            resolved.push((*r, parsed.with_vault_id(&vault.id)));
-        }
-        let results: Vec<String> = std::thread::scope(|s| {
-            let handles: Vec<_> = resolved
-                .iter()
-                .map(|(orig, r)| {
-                    s.spawn(
-                        move || match self.op.run(&["read", "--no-newline", r], None) {
-                            Ok(v) => format!("{orig} = {v}"),
-                            Err(e) => format!("{orig}: error: {e:#}"),
-                        },
-                    )
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap_or_default())
-                .collect()
-        });
-        if results.iter().all(|l| l.contains(": error: ")) {
-            bail!("{}", results.join("\n"));
-        }
-        Ok(results.join("\n"))
-    }
-
     fn create_item(&self, args: &Value) -> Result<String> {
         let vault = self.writable_vault(str_arg(args, "vault")?)?;
         let title = name_arg(args, "title")?;
@@ -815,20 +753,25 @@ impl Server {
             template["tags"] = json!(tags);
         }
         let mut labels = Vec::new();
+        let mut values = Vec::new();
         for f in &fields {
             let label = name_arg(f, "label")?;
             let value = value_arg(f)?;
             let concealed = f["concealed"].as_bool().unwrap_or(true);
+            values.push(value.clone());
             set_field(&mut template, label, value, concealed);
             labels.push(label.to_string());
         }
         let body = serde_json::to_vec(&template)?;
-        let created = self.op.json(
-            &[
-                "item", "create", "--vault", &vault.id, "--format", "json", "-",
-            ],
-            Some(&body),
-        )?;
+        let created = self
+            .op
+            .json(
+                &[
+                    "item", "create", "--vault", &vault.id, "--format", "json", "-",
+                ],
+                Some(&body),
+            )
+            .map_err(|e| hide(e, &values))?;
         let mut out = vec![format!(
             "Created {title} ({}) in {}. References:",
             created["id"].as_str().unwrap_or_default(),
@@ -862,6 +805,9 @@ impl Server {
             None,
         )?;
         let id = item["id"].as_str().unwrap_or_default().to_string();
+        // Everything op might echo back: the item's values and the new one.
+        let mut values = item_values(&item);
+        values.push(value.clone());
         let fields = item["fields"]
             .as_array_mut()
             .ok_or_else(|| anyhow!("op returned an item without fields"))?;
@@ -896,7 +842,8 @@ impl Server {
             }
         }
         let body = serde_json::to_vec(&item)?;
-        self.edit_from_pipe(&id, &vault.id, &body)?;
+        self.edit_from_pipe(&id, &vault.id, &body)
+            .map_err(|e| hide(e, &values))?;
         Ok(format!("Updated {reference}."))
     }
 
@@ -1026,38 +973,24 @@ impl Server {
             .join("\n"))
     }
 
-    fn read_environment(&self, args: &Value) -> Result<String> {
+    /// Variable names only. `secret list` without `--reveal` still shows
+    /// plain (not concealed) values, so nothing but names leaves here.
+    fn describe_environment(&self, args: &Value) -> Result<String> {
         let env = self.environment(str_arg(args, "environment")?)?;
-        let only: Vec<&str> = args["names"]
-            .as_array()
-            .map(|a| a.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
         let vars = self.op.json(
-            &[
-                "environment",
-                "secret",
-                "list",
-                &env.id,
-                "--reveal",
-                "--format",
-                "json",
-            ],
+            &["environment", "secret", "list", &env.id, "--format", "json"],
             None,
         )?;
         let lines: Vec<String> = vars
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|v| {
-                let name = v["name"].as_str()?;
-                (only.is_empty() || only.contains(&name))
-                    .then(|| format!("{name}={}", v["value"].as_str().unwrap_or_default()))
-            })
+            .filter_map(|v| v["name"].as_str().map(|n| format!("  {n}")))
             .collect();
         Ok(if lines.is_empty() {
             format!("No variables in {}.", env.name)
         } else {
-            lines.join("\n")
+            format!("{} ({}):\n{}", env.name, env.id, lines.join("\n"))
         })
     }
 
@@ -1121,21 +1054,23 @@ impl Server {
         let verb = if exists { "edit" } else { "create" };
         let concealed_flag = format!("--concealed={concealed}");
         let body = serde_json::to_vec(&json!({"value": value}))?;
-        self.op.run(
-            &[
-                "environment",
-                "secret",
-                verb,
-                name,
-                "-",
-                "--environment",
-                &env.id,
-                &concealed_flag,
-                "--format",
-                "json",
-            ],
-            Some(&body),
-        )?;
+        self.op
+            .run(
+                &[
+                    "environment",
+                    "secret",
+                    verb,
+                    name,
+                    "-",
+                    "--environment",
+                    &env.id,
+                    &concealed_flag,
+                    "--format",
+                    "json",
+                ],
+                Some(&body),
+            )
+            .map_err(|e| hide(e, std::slice::from_ref(&value)))?;
         let how = if generated {
             " to a generated value"
         } else {
@@ -1218,6 +1153,46 @@ fn set_field(template: &mut Value, label: &str, value: String, concealed: bool) 
     }));
 }
 
+/// Every string value in an item's fields and notes.
+fn item_values(item: &Value) -> Vec<String> {
+    let mut out: Vec<String> = item["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f["value"].as_str())
+        .map(str::to_string)
+        .collect();
+    if let Some(n) = item["notesPlain"].as_str() {
+        out.push(n.to_string());
+    }
+    out
+}
+
+/// `text` with every non-empty `secrets` entry replaced, cut to
+/// `MAX_ERROR` characters. Longest first, so a value that contains another
+/// is hidden whole.
+fn scrub<S: AsRef<str>>(text: &str, secrets: &[S]) -> String {
+    let mut secrets: Vec<&str> = secrets
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|s| !s.is_empty())
+        .collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let mut out = text.to_string();
+    for s in secrets {
+        out = out.replace(s, "[hidden]");
+    }
+    if out.chars().count() > MAX_ERROR {
+        out = out.chars().take(MAX_ERROR).collect::<String>() + "…";
+    }
+    out
+}
+
+/// An `op` error with `secrets` scrubbed from its text.
+fn hide(e: anyhow::Error, secrets: &[String]) -> anyhow::Error {
+    anyhow!(scrub(&format!("{e:#}"), secrets))
+}
+
 /// Letters and digits from the OS random source.
 fn random_string(len: usize) -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -1247,10 +1222,8 @@ mod tests {
         assert_eq!(r.item, "Stripe test");
         assert_eq!(r.section, None);
         assert_eq!(r.field, "secret key");
-        assert_eq!(r.with_vault_id("v1"), "op://v1/Stripe test/secret key");
         let r = Reference::parse("op://A/i/s/f?attribute=otp").unwrap();
         assert_eq!(r.section.as_deref(), Some("s"));
-        assert_eq!(r.with_vault_id("v1"), "op://v1/i/s/f?attribute=otp");
     }
 
     #[test]
@@ -1302,6 +1275,21 @@ mod tests {
             t["fields"][2],
             json!({"label": "region", "type": "STRING", "value": "eu"})
         );
+    }
+
+    #[test]
+    fn scrubs_secrets_from_errors() {
+        let e = "op: invalid field: hunter2hunter2 near hunter2";
+        assert_eq!(
+            scrub(e, &["hunter2", "hunter2hunter2", ""]),
+            "op: invalid field: [hidden] near [hidden]"
+        );
+        assert_eq!(
+            scrub(&"x".repeat(900), &[""]).chars().count(),
+            MAX_ERROR + 1
+        );
+        let item = json!({"fields": [{"value": "a1"}, {"label": "no value"}], "notesPlain": "n"});
+        assert_eq!(item_values(&item), ["a1", "n"]);
     }
 
     #[test]

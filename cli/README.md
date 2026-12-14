@@ -97,7 +97,7 @@ $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardod
 | `sbx-tools setup` | One-time setup: shell hook, `kit.allowedSources` and the agent skill (safe to re-run) |
 | `sbx-tools init` | Write an `sbxenv.yaml` for the project, by prompts or flags |
 | `sbx-tools mcp` | Let an agent in one sandbox hand a task to another agent in its own sandbox |
-| `sbx-tools op-mcp` | Give sandboxed agents 1Password secrets and Environments through a service account; the token stays on the host ([guide](https://github.com/ricardodantas/sbx-tools/blob/main/docs/1password-mcp.md)) |
+| `sbx-tools op-mcp` | Let sandboxed agents find and store 1Password secrets through a service account, without ever seeing a value or the token ([guide](https://github.com/ricardodantas/sbx-tools/blob/main/docs/1password-mcp.md)) |
 
 A Claude subscription works in omp through sbx's credential proxy, so the
 token never enters the sandbox.

@@ -1,7 +1,7 @@
 # Plan: 1Password for sandboxed agents (`sbx-tools op-mcp`)
 
-Status: **built** (CLI 1.6.0), every box below checked. Written and
-carried out on 2026-12-14. The user guide is
+Status: **built** (CLI 1.6.0); since CLI 1.7.0 **no tool returns a secret
+value** (D-OP11, phase 6). Written and carried out on 2026-12-14. The user guide is
 [1password-mcp.md](1password-mcp.md); this page is the design and what each
 phase found.
 
@@ -10,11 +10,10 @@ phase found.
 An agent in a sandbox can use 1Password, through a **service account
 only**, while the service account token never enters the sandbox:
 
-- read secrets by `op://` reference, and the variables of the 1Password
-  Environments the service account can see;
+- find secrets: the vaults, items, fields and `op://` references it may
+  use, and the 1Password Environments and their variable names;
+- **never see a secret value.** No tool returns one (D-OP11);
 - when you allow it, create Environments and set their variables;
-- list the vaults and items it may use (names and field labels, never
-  values);
 - when you allow it, create and update items in vaults you pick, including
   items whose password 1Password generates and the agent never sees.
 
@@ -24,9 +23,11 @@ only**, while the service account token never enters the sandbox:
   and never uses the desktop app integration for its work.
 - **`op` inside the sandbox.** That needs the token in the sandbox (`op`
   decrypts vault data locally, so sbx's credential proxy can't stand in for
-  it). It may come later as an opt-in `op` kit; see D-OP5.
+  it), and it would hand values to the agent; see D-OP5 and D-OP11.
 - **Deleting anything.** No tool deletes items, fields, vaults,
   Environments or their variables.
+- **Reading values.** Removed in 1.7.0 (D-OP11), with no flag to bring it
+  back. A secret is used by its reference, resolved outside the sandbox.
 
 ## How it fits sbx
 
@@ -65,26 +66,28 @@ sbx already gives us the pieces (checked with sbx v0.56):
 | D-OP2 | Which account `op` uses | Only the service account. Every `op` child gets a cleaned environment: `OP_SERVICE_ACCOUNT_TOKEN` set, every `OP_SESSION_*`, `OP_ACCOUNT`, `OP_CONNECT_*` removed, `OP_BIOMETRIC_UNLOCK_ENABLED=false`, and a private `OP_CONFIG_DIR` under the cache (mode 0700), so the desktop app integration and your sessions can't be used. At start, `op whoami --format json` must report a service account, or the server exits. |
 | D-OP3 | Scope | The service account's own vault grants are the hard limit. `--vault NAME` (repeatable) narrows it further for one registration; with no `--vault`, every vault the service account sees is allowed. Vaults match by name or ID. Register several servers with different `--vault`s (`1password-web`, `1password-infra`) and attach each to the sandboxes that need it. |
 | D-OP4 | Writes | Off by default. `--allow-write` turns on `op_create_item` and `op_update_item`, only in vaults given with `--write-vault NAME` (repeatable), which must also be allowed by `--vault`. The service account needs `write_items` there too. No delete tool. |
-| D-OP5 | `op` in the sandbox (token inside) | Not now. If wanted later: a mixin kit `ghcr.io/ricardodantas/sbx-tools/op` with the `op` binary and the 1Password hosts in its network policy, and `sbx-tools run --op-token-ref op://...` staging the token into `/run/host-auth` for `sbx-launch` to export. Documented as "the agent can read the token". |
+| D-OP5 | `op` in the sandbox (token inside) | No. It would put the token, and every value `op` resolves, where the agent can read them, which D-OP11 rules out. (The earlier idea, a mixin kit with `op` and the token staged into `/run/host-auth`, is dropped.) |
 | D-OP6 | Environments | Through the 1Password CLI beta (probe 0.4: 2.45.0-beta.02 has `op environment list/get/create/edit` and `op environment secret list/get/create/edit/delete`; `op environment read` is deprecated). `--op-bin PATH` points at a beta `op` if the one on `PATH` lacks `op environment`; the Environment tools then say "needs the 1Password CLI beta". Reading is on by default; `--environment NAME` (repeatable, name or ID) narrows which ones. Writes need `--allow-write` plus `--write-environment NAME` (repeatable) for setting variables, or `--allow-create-environment` to create new ones, which the server may then also write to. Variable values go to `op` as piped JSON (`... secret create NAME - `), never on the command line. |
 | D-OP7 | Secrets the agent never needs to see | `generate: true` on a field or variable makes the server generate a 32-character random value (letters and digits, from the OS random source) and return only where it went (an `op://` reference, or the Environment and variable name), so the agent can wire it into config (`op run`, `.env` with references) without reading it. Generated on the server rather than with `op --generate-password`, which only fills the password field of Login and Password items. |
 | D-OP8 | Audit | Every tool call appends one JSON line to `~/.cache/sbx-tools/op-mcp/audit.log` (mode 0600): time, server name, tool, vault, item, field or reference, result (ok / denied / error). Never a secret value. |
 | D-OP10 | Which sandboxes reach the server (found in 4.2) | sbx decides, and the server can't check: sbx passes a stdio server no sandbox identity (no variable, no `_meta`, `clientInfo` is `docker-sbx`). A sandbox created with `--static-mcp` gets exactly that set (plus `sbx mcp load`); one created without it, the default, gets sbx's dynamic `mcp-find`/`mcp-add` tools and its agent can add **any** registered server, this one included (tested: a default `shell` sandbox found and added a probe server and called its tool; a `--static-mcp none` sandbox had neither tool). sbx has no setting to hide a server. So the guide says to treat the service account's grants as readable by every sandbox without a fixed set, and to give other sandboxes `--static-mcp`. A per-sandbox check would need sbx to pass the caller's identity to stdio servers, as `--sandbox-identity-headers` does for `--url` servers. |
+| D-OP11 | Secret values (asked for after 1.6.0: "we never want to reveal the values of the secrets") | **Never returned to the agent**, with no opt-in. `op_read_secret` and `op_read_environment` are gone; `op_describe_environment` lists variable names only (`secret list` without `--reveal`, which still shows unconcealed values, so only names leave). `op`'s error text is the one remaining channel: each write tool scrubs the values it handled (given, generated, and for `op_update_item` every value in the item) and every error is scrubbed of the token, then cut to 500 characters. A secret is used by putting its `op://` reference in config for `op run` / `op inject` outside the sandbox. sbx's own route, `sbx secret set-custom --ref` (a placeholder in the sandbox, the value put into request headers by sbx's proxy), would let sandboxed code use a secret without seeing it, but it didn't swap anything in the phase 6 test on sbx v0.56.0, so neither the server nor the guide sends agents there yet. |
 | D-OP9 | Command and tool names | Command `sbx-tools op-mcp`; register it as `1password`. Tools are prefixed `op_` so they don't clash with other servers behind the same gateway. |
 
 ## Tools
 
 All return MCP `text` content; errors set `isError: true` with a message
-the agent can act on.
+the agent can act on. **None returns a secret value** (D-OP11): errors are
+scrubbed of the values the call handled and of the token. 1.6.0 also had
+`op_read_secret` and `op_read_environment`; 1.7.0 removed them.
 
 | Tool | Arguments | Returns | Needs |
 | --- | --- | --- | --- |
 | `op_list_vaults` | none | allowed vaults: name, ID | read |
 | `op_list_items` | `vault`, optional `tag`, `category` | title, ID, category and tags (no values) | read |
 | `op_describe_item` | `vault`, `item` | the item's fields: label, type, section and `op://` reference (no values) | read |
-| `op_read_secret` | `references`: 1 to 20 `op://vault/item[/section]/field` | each reference with its value, or an error per reference | read |
 | `op_list_environments` | none | allowed Environments: name, ID | read, CLI beta |
-| `op_read_environment` | `environment` (name or ID), optional `names` | `NAME=value` lines | read, CLI beta |
+| `op_describe_environment` | `environment` (name or ID) | its variable names (no values) | read, CLI beta |
 | `op_create_item` | `vault`, `title`, `category` (`api_credential`, `password`, `login`, `secure_note`), `fields` (label, `value` or `generate`, `concealed` or `text`), optional `tags` | the item's ID and an `op://` reference per field (values not echoed) | `--allow-write`, write vault |
 | `op_update_item` | `reference` (`op://vault/item/field`), `value` or `generate` | the reference | `--allow-write`, write vault |
 | `op_create_environment` | `name` | its name and ID | `--allow-write --allow-create-environment`, CLI beta |
@@ -173,7 +176,7 @@ sbx-tools op-mcp [--token-ref op://...] [--token-file PATH]
   *Result:* `load_token` takes `--token-ref` (your `op read --no-newline`, with `OP_SERVICE_ACCOUNT_TOKEN` and `OP_CONNECT_*` removed, 120-second limit for the 1Password unlock prompt), `--token-file` (refused unless mode 0600) or the environment. Every `op` child gets `env_clear` plus the token, `OP_CONFIG_DIR` = `HOME` = `~/.cache/sbx-tools/op-mcp/run-<pid>` (0700, removed on exit), `OP_BIOMETRIC_UNLOCK_ENABLED=false`, `PATH` and `TMPDIR`; 30-second limit per call. Start-up runs `whoami` and stops unless it says `SERVICE_ACCOUNT`, then resolves `--vault` and `--write-vault` against `vault list`, stopping on a name it can't see. The CLI exits 2 on these errors.
 - [x] **1.3** `op_list_vaults`, `op_list_items`, `op_read_secret` with the
   vault allowlist (D-OP3) and validation; the audit log (D-OP8).
-  *Result:* `op_list_vaults`, `op_list_items` (title, ID, category, tags), a new `op_describe_item` (labels, types, sections and `op://` references, no values; listing fields for every item would have meant fetching every item's values) and `op_read_secret` (1 to 20 references, all checked before any is read, read in parallel, each rewritten to `op://<vault ID>/...` so a name can't resolve to another vault). Refusals are `denied`, `op` failures `error`; each call appends `{ts, server, tool, vault/item/references/..., result}` to `audit.log` (0600), field labels but never values. Smoke test against real 1Password with the beta `op`: vault, 32 items, a field list, a 93-character secret, 8 Environments and one variable read; `op://Private/...` denied.
+  *Result (`op_read_secret` / `op_read_environment` removed in 6.1):* `op_list_vaults`, `op_list_items` (title, ID, category, tags), a new `op_describe_item` (labels, types, sections and `op://` references, no values; listing fields for every item would have meant fetching every item's values) and `op_read_secret` (1 to 20 references, all checked before any is read, read in parallel, each rewritten to `op://<vault ID>/...` so a name can't resolve to another vault). Refusals are `denied`, `op` failures `error`; each call appends `{ts, server, tool, vault/item/references/..., result}` to `audit.log` (0600), field labels but never values. Smoke test against real 1Password with the beta `op`: vault, 32 items, a field list, a 93-character secret, 8 Environments and one variable read; `op://Private/...` denied.
 - [x] **1.4** `tests/sbx-tools-op-mcp.test.sh` with a fake `op` that
   records its arguments and environment: the token reaches `op` and
   nothing else (not argv, not the audit log, not a reply), session
@@ -197,7 +200,7 @@ sbx-tools op-mcp [--token-ref op://...] [--token-file PATH]
 - [x] **3.1** `op_list_environments` and `op_read_environment` through
   `--op-bin` (D-OP6), with `--environment` narrowing and a clear error on a
   CLI without `op environment`.
-  *Result:* `op_list_environments` and `op_read_environment` (`secret list ID --reveal --format json`, optional `names`), narrowed by `--environment`; "unknown command" from `op` becomes "need the 1Password CLI beta ... --op-bin". Tested with the fake and against real 1Password with the beta.
+  *Result (`op_read_secret` / `op_read_environment` removed in 6.1):* `op_list_environments` and `op_read_environment` (`secret list ID --reveal --format json`, optional `names`), narrowed by `--environment`; "unknown command" from `op` becomes "need the 1Password CLI beta ... --op-bin". Tested with the fake and against real 1Password with the beta.
 - [x] **3.2** `op_create_environment` and `op_set_environment_variable`
   behind `--allow-write` with `--allow-create-environment` /
   `--write-environment`, values as piped JSON, `generate` supported.
@@ -252,12 +255,42 @@ sbx-tools op-mcp [--token-ref op://...] [--token-file PATH]
   separate opt-in.
   *Result:* dropped. The live run (4.1) showed a service account creating an Environment and setting, changing and reading its variables through `op environment` in the CLI beta, so Environments stay inside the service-account rule and 1Password's desktop-app MCP server isn't needed. The non-goal about creating Environments is gone from this plan.
 
+### Phase 6: never return a value (CLI 1.7.0)
+
+- [x] **6.1** Remove every tool that returns a value: `op_read_secret`,
+  `op_read_environment`; add `op_describe_environment` (names only).
+  *Result:* gone from `tools/list` with any flags; calling them gives
+  "unknown tool"; `op read` and `--reveal` are never run.
+  `test_no_tool_returns_a_value` checks every tool's output, the audit log
+  and stderr against every value the fake `op` holds.
+- [x] **6.2** Keep values out of error text. *Result:* `scrub` replaces the
+  call's values (longest first) and the token with `[hidden]` and caps the
+  text at 500 characters; unit-tested, and `test_errors_never_carry_values`
+  makes the fake `op` fail every write and echo its stdin, template and
+  token on stderr.
+- [x] **6.3** Can sandboxed code use a secret without seeing it, through
+  sbx? *Result:* not yet. `sbx secret set-custom --sandbox S --host H --env
+  VAR --ref op://...` stores the binding and prints a placeholder, but on
+  sbx v0.56.0: the variable isn't set in an existing sandbox (sbx says so:
+  "You may need to update environment variable ... to the placeholder
+  value"); a global custom secret sets it in new sandboxes; and in five
+  variations (1Password and dummy `--command` values, sandbox and global
+  scope, a restarted and a new sandbox, `Authorization` and `X-Api-Key`)
+  an echo server received the placeholder unchanged: no swap. Requests to
+  a host bound to an `op://` reference hung until they timed out. Nothing
+  printed a value: the checks compared SHA-256 prefixes. Test secrets,
+  sandboxes and policy rules were removed. Recheck on the next sbx release;
+  if the swap works, document it as the way to use a secret in a sandbox.
+- [ ] **6.4** Docs, skill and release as CLI 1.7.0.
+
 ## Risks
 
-- **Values reach the model.** Whatever `op_read_secret` returns is in the
-  agent's context, and so with the model provider. The guide says to give
-  the service account only what the agent's job needs, and to prefer
-  references (`op run`, `generate_password`) over reading values.
+- **Values the agent gives.** `value` arguments to the write tools are in
+  the agent's context because the agent supplied them. Prefer `generate`:
+  that value is never in any context.
+- **Using a secret means leaving the sandbox.** Until sbx's placeholder
+  swap works (6.3), a secret is used where its reference is resolved: `op
+  run` / `op inject` on the host or in CI, not in the sandbox.
 - **A sandbox can ask for anything the registration allows, and more
   sandboxes can reach it than you attached it to.** The gateway doesn't
   tell a stdio server which sandbox is calling, and sandboxes without a
@@ -265,8 +298,8 @@ sbx-tools op-mcp [--token-ref op://...] [--token-file PATH]
   sandbox limits come from separate registrations (D-OP3) and fixed sets
   on the other sandboxes.
 - **Prompt injection.** Text in a repo or web page could steer an agent to
-  read a secret and send it somewhere. The sandbox network policy limits
-  where it can send it; read-only, narrow vaults and the audit log limit
-  the damage and show what happened.
+  misuse the tools. It can't make the server return a stored value; with
+  writes on, it could create or overwrite items in write vaults, so keep
+  writes narrow. The audit log shows what happened.
 - **The 1Password CLI beta** may change `op environment` output or flags;
   phase 3 keeps the calls and the parsing in one place, with tests.

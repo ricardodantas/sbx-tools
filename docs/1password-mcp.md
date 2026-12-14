@@ -1,19 +1,22 @@
 # 1Password for sandboxed agents
 
-Let an agent in a sandbox read secrets from 1Password, store new ones and
-manage 1Password Environments, without ever giving it a 1Password token.
+Let an agent in a sandbox find the secrets a project needs in 1Password,
+store new ones and manage 1Password Environments, **without ever seeing a
+secret value** and without a 1Password token.
 
 `sbx-tools op-mcp` is a small MCP server that runs **on your host**, the
-machine where `sbx` runs (macOS or Linux), signed
-in to 1Password as a **service account** you create for agents. sbx's MCP
-gateway passes its tools to the sandboxes. The agent asks for a secret by
-reference; the server checks it's allowed, asks 1Password, and returns the
-value. The service account token stays on the host.
+machine where `sbx` runs (macOS or Linux), signed in to 1Password as a
+**service account** you create for agents. sbx's MCP gateway passes its
+tools to the sandboxes. The agent works with names and `op://` references
+only: **no tool returns a secret value**, and there is no option to turn
+that on. To use a secret, the agent writes its reference into the
+project's config, and you or CI resolve it outside the sandbox with
+`op run` or `op inject`. The service account token stays on the host.
 
 ```text
  host (macOS / Linux)                         sandbox
  sbx-tools op-mcp  ◄──── sbx MCP gateway ────►  claude / omp / agy / ...
-   └─ op (service account only)                   tools: op_read_secret, ...
+   └─ op (service account only)                   tools: op_describe_item, ...
         └─ 1Password: only the vaults and Environments you granted
 ```
 
@@ -26,9 +29,8 @@ Design and test results: [1password-mcp-plan.md](1password-mcp-plan.md).
 | `op_list_vaults` | Lists the vaults it may use, and which it may write to | always |
 | `op_list_items` | Lists items in a vault: title, ID, category, tags. No values | always |
 | `op_describe_item` | Shows an item's fields: label, type, section, `op://` reference. No values | always |
-| `op_read_secret` | Reads up to 20 secrets by `op://vault/item[/section]/field` reference | always |
 | `op_list_environments` | Lists the 1Password Environments it may use | always (needs the CLI beta) |
-| `op_read_environment` | Reads an Environment's variables as `NAME=value` lines | always (needs the CLI beta) |
+| `op_describe_environment` | Lists an Environment's variable names. No values | always (needs the CLI beta) |
 | `op_create_item` | Creates an item; any field can be a random value the agent never sees | `--allow-write --write-vault` |
 | `op_update_item` | Changes one field, or sets it to a new random value | `--allow-write --write-vault` |
 | `op_create_environment` | Creates an Environment | `--allow-write --allow-create-environment` |
@@ -38,9 +40,15 @@ Write tools are only listed when they're turned on. Nothing can be
 deleted, and 1Password never lets a service account into your Private
 vault.
 
+**No tool returns a value.** Not the lists, not the descriptions, not the
+write tools (they return references and names), and not errors: when `op`
+fails, the server cuts every value that call handled, and the token, out
+of the message before the agent gets it. sbx-tools 1.6.0 had
+`op_read_secret` and `op_read_environment`; 1.7.0 removed them.
+
 ## Before you start
 
-- sbx-tools 1.6.0 or later, installed and set up
+- sbx-tools 1.7.0 or later, installed and set up
   ([README](../README.md#install)).
 - The [1Password CLI](https://developer.1password.com/docs/cli/get-started/)
   (`op`) 2.18 or later on the host, signed in to your own account (used to
@@ -170,14 +178,14 @@ existing sandbox ignores new create flags.
 
 ## Examples
 
-### Find and read a key the project needs
+### Use a key the project needs
 
 You ask:
 
-> Run the integration tests. The Stripe test key is in 1Password, in the
-> Agents vault.
+> Wire the integration tests to the Stripe test key. It's in 1Password, in
+> the Agents vault.
 
-The agent looks first, which never shows a value:
+The agent finds it, by name:
 
 ```json
 {"name": "op_list_items", "arguments": {"vault": "Agents"}}
@@ -198,16 +206,23 @@ Stripe test (k3xq...) API_CREDENTIAL in Agents
   publishable key (STRING) op://Agents/Stripe test/publishable key
 ```
 
-then reads the one it needs:
+and writes the reference, not the key, into the project, for example in
+`.env.op`:
 
-```json
-{"name": "op_read_secret",
- "arguments": {"references": ["op://Agents/Stripe test/credential"]}}
+```dotenv
+STRIPE_SECRET_KEY="op://Agents/Stripe test/credential"
 ```
 
-```text
-op://Agents/Stripe test/credential = sk_test_...
+You (or CI, with its own service account) run the tests outside the
+sandbox, where `op` puts the real value into the process:
+
+```console
+$ op run --env-file .env.op -- npm test
 ```
+
+or write a config file from a template with `op inject -i config.tpl -o
+config.yml`. The agent never had the key, so it can't print, log or commit
+it.
 
 ### Store a new key without the agent seeing it
 
@@ -229,14 +244,14 @@ op://Agents/Staging webhook secret/password
 ```
 
 The server generated a 32-character value and never returned it. The
-agent puts the reference in the project, for example in `.env.op`:
+agent puts the reference in the project, as above:
 
 ```dotenv
 WEBHOOK_SECRET="op://Agents/Staging webhook secret/password"
 ```
 
-and you (or CI, with its own service account) run the app with
-`op run --env-file .env.op -- npm start`.
+Prefer `generate` to `value`: a value the agent passes in is in its
+context because it wrote it; a generated one never is.
 
 Categories: `api_credential`, `password`, `login`, `secure_note`,
 `database`. A field whose label matches one of the category's own fields
@@ -258,13 +273,17 @@ Updated op://Agents/Staging webhook secret/password.
 ### Work with an Environment
 
 ```json
-{"name": "op_read_environment",
- "arguments": {"environment": "staging", "names": ["DATABASE_URL"]}}
+{"name": "op_describe_environment", "arguments": {"environment": "staging"}}
 ```
 
 ```text
-DATABASE_URL=postgres://...
+staging (e1ab...):
+  DATABASE_URL
+  REDIS_URL
 ```
+
+Names only. The values reach your app through 1Password's own Environment
+tools outside the sandbox.
 
 With `--allow-create-environment`, an agent can set up a new one; the
 server may write to any Environment it created:
@@ -331,9 +350,13 @@ A sandbox without a fixed set could still add either (see
   as `OP_CONFIG_DIR` and `HOME`, and nothing of your sessions or the
   desktop app integration. If the token isn't a service account, the
   server stops.
+- **No value comes back.** No tool returns one, and error text is
+  scrubbed of every value the call handled (given, generated, the item's
+  own) and of the token, then cut to 500 characters. The tests make a fake
+  `op` echo values in its errors to prove it.
 - **Two limits on what it reaches:** what the service account was
-  granted, and the `--vault` / `--environment` lists. References are
-  pinned to the vault's ID, so a vault name can't resolve elsewhere.
+  granted, and the `--vault` / `--environment` lists. Lookups use the
+  vault's ID, so a vault name can't resolve elsewhere.
 - **Values stay off command lines.** New items go to `op` on stdin,
   edited items through a named pipe, Environment variables on stdin.
 - **Writes are opt-in**, per vault or Environment, and nothing can be
@@ -343,11 +366,11 @@ A sandbox without a fixed set could still add either (see
   labels, references, Environment and variable names, and `ok`, `denied`
   or `error`. Never a value.
 
-What it can't protect: a secret the agent reads is in its context, and so
-with the model provider; and any sandbox that can reach the server (see
-[Who can use it](#4-who-can-use-it)) can read what the service account
-can. Grant only what the job needs, and prefer references (`op run`,
-`generate`) to reading values.
+What it can't protect: a value the agent passes to a write tool is in its
+context, because the agent wrote it (use `generate`); and any sandbox that
+can reach the server (see [Who can use it](#4-who-can-use-it)) can list
+what the service account can see and, with writes on, change it. Grant
+only what the job needs.
 
 ## Turn it off
 
@@ -370,11 +393,18 @@ can. Grant only what the job needs, and prefer references (`op run`,
 | The tools don't show up in the agent | Load it (`sbx mcp load 1password --sandbox NAME`), or create the sandbox with `--static-mcp 1password`. |
 | An unlock prompt for every new sandbox | sbx starts one server per sandbox and `--token-ref` reads the token in each. Use `--token-file` with a 0600 file if that's too often. |
 
-## Why not `op` inside the sandbox?
+## Why can't the agent use the secret inside the sandbox?
 
-The 1Password CLI decrypts vault data itself, so it needs the real token.
-sbx's credential proxy only swaps placeholders in outgoing requests and
-can't stand in for it. Running `op` in the sandbox would put the token
-where the agent can read it. That may come later as an opt-in kit for jobs
-that need `op run` inside the sandbox; see D-OP5 in the
-[plan](1password-mcp-plan.md#decisions).
+Anything a process in the sandbox holds, the agent can print: it controls
+the sandbox. So a value that reaches the sandbox breaks the rule this
+server keeps, and `op run` in the sandbox would also need the token there
+(the 1Password CLI decrypts vault data itself). That's why secrets are
+resolved outside it.
+
+sbx has a feature meant for this: `sbx secret set-custom --sandbox NAME
+--host api.example.com --env API_KEY --ref op://...` gives the sandbox a
+placeholder, and sbx's proxy on the host would put the real value into
+request headers sent to that host. In our test on sbx v0.56.0 the
+placeholder reached the server unchanged, so this guide doesn't rely on it
+yet. See D-OP11 and phase 6.3 in the
+[plan](1password-mcp-plan.md#phase-6-never-return-a-value-cli-170).

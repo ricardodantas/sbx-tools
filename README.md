@@ -26,9 +26,9 @@ sandboxed agent works like the one on your machine:
   Google Antigravity), plus sbx's own Claude Code with your MCP servers.
 - **Agents work together.** An agent in one sandbox can hand a task to
   another agent in its own sandbox and get the answer back.
-- **1Password without the token.** Agents read secrets and Environments,
-  and store new ones, through a service account whose token stays on the
-  host.
+- **1Password without revealing secrets.** Agents find secrets by name
+  and store new ones through a service account; no secret value and no
+  token ever reaches them.
 - **Projects remember their setup.** `sbx-tools init` writes an
   `sbxenv.yaml` with the agent and kits for the project.
 
@@ -340,11 +340,14 @@ model's quota runs out, pass another in `model` (for agy, a name from
 
 `sbx-tools op-mcp` is an MCP server that runs on the host (macOS or Linux), signed in to
 1Password as a **service account** you create for agents. Agents in
-sandboxes read secrets by `op://` reference and read 1Password
-Environments; with `--allow-write` they create and update items and
-Environments, including random values they never see. The token never
-enters a sandbox, `op` never uses your own sessions, nothing can be
-deleted, and every call goes to an audit log without values.
+sandboxes find secrets and 1Password Environments by name and get `op://`
+references, which they write into the project's config for `op run` or
+`op inject` to resolve outside the sandbox. **No tool returns a secret
+value**, and errors are scrubbed of them. With `--allow-write` agents
+create and update items and Environments, including random values they
+never see. The token never enters a sandbox, `op` never uses your own
+sessions, nothing can be deleted, and every call goes to an audit log
+without values.
 
 ```console
 $ sbx mcp add 1password --command sbx-tools \

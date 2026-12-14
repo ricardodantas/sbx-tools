@@ -31,10 +31,13 @@ Before changing something, read the design doc for the part you touch:
   fast; long work runs in the background and the caller polls
 - the 1Password server (`cli/src/op_mcp.rs`, sharing the stdio loop in
   `cli/src/mcp_common.rs`): [docs/1password-mcp-plan.md](docs/1password-mcp-plan.md)
-  (decisions D-OP1 to D-OP10). The token stays in that process; every `op`
-  child gets a cleaned environment; secret values never go on a command
-  line or into the audit log. `tests/sbx-tools-op-mcp.test.sh` checks all
-  three with a fake `op`
+  (decisions D-OP1 to D-OP11). **No tool may return a secret value**
+  (D-OP11): a new tool returns names and `op://` references only, and an
+  error that could carry a value goes through `hide`/`scrub`. The token
+  stays in that process; every `op` child gets a cleaned environment;
+  values never go on a command line or into the audit log.
+  `tests/sbx-tools-op-mcp.test.sh` checks all of it with a fake `op` that
+  holds values and echoes them in errors
 - any Dockerfile or base image change: [docs/image-size.md](docs/image-size.md)
 - CI, tags, versions, releases: [docs/release-workflow.md](docs/release-workflow.md)
 
