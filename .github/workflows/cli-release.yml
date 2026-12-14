@@ -1,0 +1,226 @@
+name: CLI release
+
+# Every push to main that changes the CLI tests it, and releases it when
+# cli/Cargo.toml has a version that has no cli-v<version> tag yet: bump the
+# version in the same change to ship it. A release builds four binaries,
+# publishes a GitHub release, updates the Homebrew tap and publishes the crate.
+on:
+  push:
+    branches: [main]
+    paths:
+      - cli/**
+      - scripts/brew-formula
+      - tests/sbx-kits*.test.sh
+      - .github/workflows/cli-release.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: cli-release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - name: Lint and test
+        working-directory: cli
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked
+      - name: CLI tests
+        run: |
+          set -euo pipefail
+          export SBX_KITS="$PWD/cli/target/debug/sbx-kits"
+          for t in tests/sbx-kits*.test.sh; do "$t"; done
+      - name: Package check
+        working-directory: cli
+        run: cargo publish --locked --dry-run
+
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: v
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' cli/Cargo.toml | head -n1)
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::cli/Cargo.toml version must be X.Y.Z, got '$version'"; exit 1
+          fi
+          release=true
+          if git rev-parse -q --verify "refs/tags/cli-v$version" >/dev/null; then
+            release=false
+            echo "::notice::cli-v$version is already released; bump the version in cli/Cargo.toml to release"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: [test, version]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - {target: aarch64-apple-darwin, os: macos-latest}
+          - {target: x86_64-apple-darwin, os: macos-latest}
+          - {target: x86_64-unknown-linux-musl, os: ubuntu-latest}
+          - {target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm}
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: Build
+        working-directory: cli
+        run: cargo build --release --locked --target "$TARGET"
+      # The archive holds the binary at its root, as Cargo.toml's
+      # [package.metadata.binstall] and scripts/brew-formula expect.
+      - name: Package
+        run: |
+          set -euo pipefail
+          name="sbx-kits-$VERSION-$TARGET"
+          mkdir -p "dist/$name"
+          cp "cli/target/$TARGET/release/sbx-kits" LICENSE README.md "dist/$name/"
+          tar -C "dist/$name" -czf "dist/$name.tar.gz" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist/*.tar.gz
+
+  github:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # git tag + GitHub release
+      attestations: write
+      id-token: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum ./*.tar.gz | sed 's| \./| |' > SHA256SUMS.txt
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          prev=$(git tag -l "cli-v*" --sort=-v:refname | head -n1)
+          {
+            echo "## Install"
+            echo
+            echo '```console'
+            echo "brew install ricardodantas/tap/sbx-kits"
+            echo "mise use -g 'github:ricardodantas/sbx[version_prefix=cli-v]@$VERSION'"
+            echo "cargo binstall sbx-kits@$VERSION   # or: cargo install sbx-kits"
+            echo '```'
+            echo
+            echo "## Changes"
+            echo
+            git log --format='- %s (%h)' "${prev:+$prev..}HEAD" -- cli/ || true
+          } > notes.md
+          gh release create "cli-v$VERSION" --title "sbx-kits $VERSION" --notes-file notes.md \
+            --target "$GITHUB_SHA" --latest=false dist/*.tar.gz dist/SHA256SUMS.txt
+      - name: Formula
+        run: scripts/brew-formula "$VERSION" dist/SHA256SUMS.txt > sbx-kits.rb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: formula
+          path: sbx-kits.rb
+
+  # Needs the HOMEBREW_TAP_TOKEN secret: a fine-grained token with
+  # contents: write on ricardodantas/homebrew-tap.
+  homebrew:
+    needs: [version, github]
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      HAS_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+    steps:
+      - if: env.HAS_TOKEN != 'true'
+        run: |
+          echo "::error::HOMEBREW_TAP_TOKEN is not set; add it, then re-run this job"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ricardodantas/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: formula
+          path: tap/Formula
+      - working-directory: tap
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/sbx-kits.rb
+          git diff --staged --quiet || git commit -m "sbx-kits: update to $VERSION"
+          git push
+
+  # Needs the CARGO_REGISTRY_TOKEN secret: a crates.io token with the
+  # publish-new and publish-update scopes for sbx-kits.
+  crates:
+    needs: [version, github]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+        with:
+          toolchain: stable
+      - name: Publish
+        working-directory: cli
+        run: |
+          set -euo pipefail
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "::error::CARGO_REGISTRY_TOKEN is not set; add it, then re-run this job"; exit 1
+          fi
+          if curl -fsS -o /dev/null -A "sbx-kits-release (https://github.com/ricardodantas/sbx)" \
+               "https://crates.io/api/v1/crates/sbx-kits/$VERSION"; then
+            echo "::notice::sbx-kits $VERSION is already on crates.io"; exit 0
+          fi
+          cargo publish --locked

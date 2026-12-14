@@ -1,102 +1,73 @@
-# Release workflow
+# Releases and CI
 
-Images are published by hand. One workflow, `.github/workflows/release.yml`,
-is started from the Actions tab (or `gh workflow run`). You pick the image
-and type the version. It builds the kit for `linux/amd64` and `linux/arm64`,
-pushes it to GHCR, attests it, then creates a git tag and a GitHub release.
+Three workflows, all in `.github/workflows/`:
+
+| Workflow | Runs on | Does |
+| --- | --- | --- |
+| [`ci.yml`](../.github/workflows/ci.yml) | pull requests that change `kits/`, `templates/` or `shared/` | checks, image builds, size budgets |
+| [`release.yml`](../.github/workflows/release.yml) | push to `main` that changes `kits/` or `templates/` | releases each changed image with the next minor version |
+| [`cli-release.yml`](../.github/workflows/cli-release.yml) | push to `main` that changes `cli/` | tests the CLI; releases it when `cli/Cargo.toml` has a new version |
+
+Tags, GHCR pushes, the Homebrew tap and crates.io are written only by these
+workflows.
+
+## Images (`release.yml`)
+
+A push to `main` releases every image whose folder changed in that push:
+`kits/mise/` → `mise`, `templates/omp/` → `omp`, `templates/agy/` → `agy`.
+A `shared/` change reaches the templates through `scripts/sync-shared`, so it
+releases them too. The version is picked for you, always a **minor** bump
+from the image's newest `X.Y.Z` tag: `1.0.0` for the first release, then
+`1.1.0`, `1.2.0`, and so on. To release without a change (a newer base image,
+say), run it by hand; it bumps the same way:
 
 ```console
-$ gh workflow run release.yml -f image=omp -f version=1.2.0
+$ gh workflow run release.yml -f image=omp     # or mise, agy, all
 ```
 
-## Inputs
+### What gets published
 
-| Input | Type | Notes |
-| --- | --- | --- |
-| `image` | choice: `mise`, `omp`, `agy`, `cli` | Which image to build, or `cli` for the sbx-kits CLI. |
-| `version` | string | SemVer without a leading `v`: `1.2.0`, or `1.3.0-rc.1` for a pre-release. |
-| `latest` | boolean, default `true` | Also move the `latest` tag. Ignored for pre-releases. |
-
-## What gets published
-
-For `image=omp`, `version=1.2.0`:
+For `omp` released as `1.2.0`:
 
 | Thing | Value |
 | --- | --- |
 | Image tags | `ghcr.io/ricardodantas/sbx/omp:1.2.0`, `:1.2`, `:1`, `:latest` |
 | Git tag | `omp-v1.2.0` |
-| GitHub release | "omp 1.2.0", marked pre-release when the version has a `-` |
+| GitHub release | "omp 1.2.0" |
 | Attestation | build provenance, pushed to the registry |
 
-A pre-release (`1.3.0-rc.1`) only gets its exact tag. `docker/metadata-action`
-does this on its own: for a pre-release, `{{major}}.{{minor}}` patterns fall
-back to the full version.
+Each image is versioned on its own, so tags carry the image name. Releases
+are created with `--latest=false`, since GitHub's single "Latest release"
+would point at whichever image was released last.
 
-Each image is versioned on its own, so tags are prefixed with the image name.
-GitHub's "Latest release" badge would point at whichever image was released
-last, so releases are created with `--latest=false`, and the README links to
-each image's newest release by tag prefix instead.
+### Guards
 
-## Guards
-
-- Runs only on `main`.
-- Fails if the version isn't valid SemVer.
-- Fails if the git tag already exists, so a version can't be published twice.
+- Runs only on `main`, one run at a time (`concurrency`, no cancelling), so
+  two runs never pick the same version.
+- Fails if the tag already exists.
 - Fails if the image is over its size budget (see
-  [image-size.md](image-size.md)). The image is pushed by digest only, and
-  gets its tags after this check passes, so an oversized build is never
-  tagged.
-- One release per image at a time (`concurrency` keyed on the image, no
-  cancelling).
+  [image-size.md](image-size.md)). The image is pushed by digest only and
+  tagged after the check passes, so an oversized build is never tagged.
 
-## Release notes
+### Release notes
 
-Written by the workflow, not by GitHub's auto-generator. Auto-generated notes
-cover every merged PR in the repo, while this repo holds three images:
+Written by the workflow: the image reference, digest and `sbx run` command,
+the compressed size per platform, and the commits since the image's previous
+tag that touched its folder or `shared/`.
 
-- The image reference and digest, and the `sbx run` command.
-- The compressed size of each platform.
-- The pinned agent and tool versions (from the descriptor args).
-- Commits since the previous tag of the **same** image that touched its
-  folder or `shared/`:
-  `git log --format='- %s (%h)' <prev-tag>..HEAD -- <dir> shared/`.
+Build args use the descriptor's arg names (`version`); the Dockerfile
+`buildArg` name (`KIT_VERSION`) is ignored. `scripts/image-size` reads the
+image index with `docker buildx imagetools inspect --raw`, adds up the
+compressed layers per platform and fails when over budget.
 
-## The workflow
+### After the first publish of each image
 
-[`.github/workflows/release.yml`](../.github/workflows/release.yml). Actions
-are pinned to commit SHAs. Build args use the descriptor's arg names
-(`version`); the Dockerfile `buildArg` name (`KIT_VERSION`) is ignored.
-`scripts/image-size` reads the image index with
-`docker buildx imagetools inspect --raw`, adds up the compressed layer sizes
-for each platform, prints a Markdown table and exits non-zero when over
-budget.
-
-## The CLI (`image=cli`)
-
-Bump `version` in `cli/Cargo.toml` first; the workflow checks that it matches.
-It builds `sbx-kits` for macOS (arm64, x86_64) and Linux (musl, arm64 and
-x86_64), attests the archives, and creates the release `cli-v<version>` with
-the archives and `SHA256SUMS.txt`. Then it writes `Formula/sbx-kits.rb` in
-[`ricardodantas/homebrew-tap`](https://github.com/ricardodantas/homebrew-tap)
-from `scripts/brew-formula`. That last job needs the repo secret
-`HOMEBREW_TAP_TOKEN`, a fine-grained token with contents read and write on the
-tap. Without it the job warns and the formula is left for you: download the
-`formula` artifact, or run `scripts/brew-formula VERSION SHA256SUMS.txt`, and
-commit it to the tap.
-
-mise needs nothing published: `github:ricardodantas/sbx[version_prefix=cli-v]`
-installs from the GitHub release, verifying the checksum and the attestation.
-A short name (`mise use sbx-kits`) would need an entry in mise's registry.
-
-## After the first publish of each image
-
-1. On GitHub, open the package (Profile, then Packages, then `sbx/<image>`),
-   and set its visibility to **Public**. GHCR creates new packages as private,
-   even when the repo is public.
-2. Link the package to the repo, if it isn't already (the
-   `org.opencontainers.image.source` label from `docker/metadata-action`
-   normally does it).
-3. On a clean machine, allow the registry and run the image:
+1. On GitHub, open the package (Profile, then Packages, then `sbx/<image>`)
+   and set its visibility to **Public**. GHCR creates new packages as
+   private, even for a public repo.
+2. Link it to the repo if it isn't already (the
+   `org.opencontainers.image.source` label normally does it).
+3. On a clean machine, allow the registry and run it:
 
    ```console
    $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardodantas/sbx/"]'
@@ -105,13 +76,52 @@ A short name (`mise use sbx-kits`) would need an entry in mise's registry.
 
    `kit.allowedSources` replaces the whole list, so keep `docker.io/` in it.
 
+## The CLI (`cli-release.yml`)
+
+Every push to `main` that changes `cli/` (or the CLI's shell tests, or
+`scripts/brew-formula`) runs fmt, clippy, the Rust tests, the CLI shell
+tests and `cargo publish --dry-run`. The **version comes from
+`cli/Cargo.toml`**: when no `cli-v<version>` tag exists yet, the run releases
+it. To ship a change, bump the version in the same commit; without a bump
+the run only tests.
+
+A release:
+
+1. Builds `sbx-kits` for macOS (arm64, x86_64) and Linux (musl, arm64 and
+   x86_64), with the binary at the root of each
+   `sbx-kits-<version>-<target>.tar.gz`.
+2. Creates the GitHub release `cli-v<version>` with the archives,
+   `SHA256SUMS.txt` and build attestations.
+3. Writes `Formula/sbx-kits.rb` in
+   [`ricardodantas/homebrew-tap`](https://github.com/ricardodantas/homebrew-tap)
+   from `scripts/brew-formula`.
+4. Publishes the crate `sbx-kits` to crates.io (skipped when that version is
+   already there).
+
+Steps 3 and 4 need two repo secrets. Each job fails with a message when its
+secret is missing; add it and re-run the failed jobs.
+
+| Secret | What |
+| --- | --- |
+| `HOMEBREW_TAP_TOKEN` | fine-grained token, contents read and write on the tap |
+| `CARGO_REGISTRY_TOKEN` | crates.io token with `publish-new` and `publish-update` |
+
+Nothing needs publishing for mise. Its github backend installs from the
+GitHub release and checks the checksum and attestation:
+`mise use -g 'github:ricardodantas/sbx[version_prefix=cli-v]'`
+(`version_prefix` makes it read only `cli-v*` tags, not the image tags). With
+the crate on crates.io, `mise use -g cargo:sbx-kits` works too; with
+`cargo-binstall` installed it downloads the same release binary, through
+`[package.metadata.binstall]` in `cli/Cargo.toml`. A short name
+(`mise use sbx-kits`) would need an entry in mise's registry.
+
 ## CI (`ci.yml`)
 
-Runs on every pull request and push to `main`:
+Runs on pull requests that change a kit, a template or `shared/`:
 
-- `scripts/test --no-sbx`: shellcheck, actionlint, the shared-copy check and
-  the unit tests. `sbx kit validate` needs a logged-in `sbx`, so it stays a
-  local step (`scripts/test` without the flag).
+- `scripts/test --no-sbx`: shellcheck, actionlint, the shared-copy check, the
+  CLI checks and the shell tests. `sbx kit validate` needs a logged-in `sbx`,
+  so it stays a local step (`scripts/test` without the flag).
 - Builds each image for both platforms into a throwaway local registry, which
   also makes the kit frontend check each descriptor, then runs the size
   check.

@@ -1,67 +1,108 @@
 name: Release
 
+# Every push to main that changes a kit or template releases that image with
+# the next minor version (1.0.0 first, then 1.1.0, 1.2.0, ...). A run by hand
+# releases the chosen images the same way, changed or not.
 on:
+  push:
+    branches: [main]
+    paths:
+      - kits/**
+      - templates/**
   workflow_dispatch:
     inputs:
       image:
-        description: What to release (an image, or the sbx-kits CLI)
+        description: Image to release
         type: choice
-        options: [mise, omp, agy, cli]
-      version:
-        description: Version, SemVer without a leading v (e.g. 1.2.0)
-        type: string
-        required: true
-      latest:
-        description: Also move the latest tag (images only)
-        type: boolean
-        default: true
+        options: [all, mise, omp, agy]
 
 permissions: {}
 
+# One run at a time, so two runs never pick the same version.
 concurrency:
-  group: release-${{ inputs.image }}
+  group: release-images
   cancel-in-progress: false
 
 jobs:
-  release:
-    if: github.ref == 'refs/heads/main' && inputs.image != 'cli'
+  plan:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      any: ${{ steps.plan.outputs.any }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0        # tags and the pushed range
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT: ${{ inputs.image }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = workflow_dispatch ]; then
+            if [ "$INPUT" = all ]; then images="mise omp agy"; else images="$INPUT"; fi
+          else
+            if [[ "$BEFORE" =~ ^0*$ ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              changed=$(git ls-files kits templates)
+            else
+              changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- kits templates)
+            fi
+            images=""
+            grep -q '^kits/mise/' <<< "$changed" && images+=" mise"
+            for t in omp agy; do grep -q "^templates/$t/" <<< "$changed" && images+=" $t"; done
+          fi
+          entries=()
+          for image in $images; do
+            case "$image" in mise) dir=kits/mise ;; *) dir=templates/$image ;; esac
+            prev=$(git tag -l "$image-v*" --sort=-v:refname | grep -E "^$image-v[0-9]+\.[0-9]+\.[0-9]+$" | head -n1 || true)
+            if [ -z "$prev" ]; then
+              version=1.0.0
+            else
+              IFS=. read -r major minor _ <<< "${prev#"$image-v"}"
+              version="$major.$((minor + 1)).0"
+            fi
+            echo "$image: ${prev:-none} -> $version" | tee -a "$GITHUB_STEP_SUMMARY"
+            entries+=("$(jq -cn --arg i "$image" --arg v "$version" --arg d "$dir" --arg p "$prev" \
+              '{image:$i, version:$v, dir:$d, prev:$p}')")
+          done
+          matrix=$(printf '%s\n' ${entries[@]+"${entries[@]}"} | jq -cs '{include: map(select(. != null))}')
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "any=$([ ${#entries[@]} -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: plan
+    if: needs.plan.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     permissions:
       contents: write        # git tag + GitHub release
       packages: write        # push to GHCR
       attestations: write
       id-token: write
     env:
-      IMAGE: ${{ inputs.image }}
-      VERSION: ${{ inputs.version }}
-      REF: ghcr.io/${{ github.repository_owner }}/sbx/${{ inputs.image }}
+      IMAGE: ${{ matrix.image }}
+      VERSION: ${{ matrix.version }}
+      DIR: ${{ matrix.dir }}
+      PREV: ${{ matrix.prev }}
+      TAG: ${{ matrix.image }}-v${{ matrix.version }}
+      REF: ghcr.io/${{ github.repository_owner }}/sbx/${{ matrix.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0        # tags, for the changelog
 
-      - name: Check inputs
-        id: vars
+      - name: Check the tag is new
         run: |
           set -euo pipefail
-          case "$IMAGE" in
-            mise)    dir=kits/mise ;;
-            omp|agy) dir=templates/$IMAGE ;;
-            *) echo "::error::unknown image '$IMAGE'"; exit 1 ;;
-          esac
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::version must be SemVer without a leading v, got '$VERSION'"; exit 1
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "::error::$TAG already exists"; exit 1
           fi
-          tag="$IMAGE-v$VERSION"
-          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-            echo "::error::$tag already exists"; exit 1
-          fi
-          prerelease=false; [[ "$VERSION" == *-* ]] && prerelease=true
-          prev=$(git tag -l "$IMAGE-v*" --sort=-v:refname | head -n1)
-          {
-            echo "dir=$dir"; echo "tag=$tag"; echo "prev=$prev"
-            echo "prerelease=$prerelease"
-          } >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -78,10 +119,10 @@ jobs:
           images: ${{ env.REF }}
           flavor: latest=false
           tags: |
-            type=semver,pattern={{version}},value=${{ inputs.version }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.version }}
-            type=semver,pattern={{major}},value=${{ inputs.version }}
-            type=raw,value=latest,enable=${{ inputs.latest && steps.vars.outputs.prerelease == 'false' }}
+            type=semver,pattern={{version}},value=${{ matrix.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ matrix.version }}
+            type=semver,pattern={{major}},value=${{ matrix.version }}
+            type=raw,value=latest
 
       # The descriptor is the build file: its `# syntax=docker/sandbox-kit:3`
       # line selects the kit frontend. Build args use the descriptor's arg
@@ -90,15 +131,15 @@ jobs:
       - id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: ${{ steps.vars.outputs.dir }}
-          file: ${{ steps.vars.outputs.dir }}/${{ inputs.image }}.yaml
+          context: ${{ matrix.dir }}
+          file: ${{ matrix.dir }}/${{ matrix.image }}.yaml
           platforms: linux/amd64,linux/arm64
           build-args: |
-            version=${{ inputs.version }}
+            version=${{ matrix.version }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.REF }},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true,compression=zstd,compression-level=19,force-compression=true
-          cache-from: type=gha,scope=${{ inputs.image }}
-          cache-to: type=gha,scope=${{ inputs.image }},mode=max
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.image }},mode=max
 
       - name: Check size budget
         id: size
@@ -128,11 +169,7 @@ jobs:
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          DIR: ${{ steps.vars.outputs.dir }}
-          TAG: ${{ steps.vars.outputs.tag }}
-          PREV: ${{ steps.vars.outputs.prev }}
           DIGEST: ${{ steps.push.outputs.digest }}
-          PRERELEASE: ${{ steps.vars.outputs.prerelease }}
         run: |
           set -euo pipefail
           range="${PREV:+$PREV..}HEAD"
@@ -153,160 +190,5 @@ jobs:
             echo
             git log --format='- %s (%h)' "$range" -- "$DIR" shared/ || true
           } > notes.md
-          flags=(--title "$IMAGE $VERSION" --notes-file notes.md --target "$GITHUB_SHA" --latest=false)
-          [[ "$PRERELEASE" == true ]] && flags+=(--prerelease)
-          gh release create "$TAG" "${flags[@]}"
-
-  # --- sbx-kits CLI (image=cli) -----------------------------------------------
-
-  cli-check:
-    if: github.ref == 'refs/heads/main' && inputs.image == 'cli'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    outputs:
-      prerelease: ${{ steps.vars.outputs.prerelease }}
-    env:
-      VERSION: ${{ inputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - id: vars
-        run: |
-          set -euo pipefail
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::version must be SemVer without a leading v, got '$VERSION'"; exit 1
-          fi
-          crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' cli/Cargo.toml | head -n1)
-          if [ "$crate" != "$VERSION" ]; then
-            echo "::error::cli/Cargo.toml says $crate; bump it to $VERSION first"; exit 1
-          fi
-          if git rev-parse -q --verify "refs/tags/cli-v$VERSION" >/dev/null; then
-            echo "::error::cli-v$VERSION already exists"; exit 1
-          fi
-          prerelease=false; [[ "$VERSION" == *-* ]] && prerelease=true
-          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
-
-  cli-build:
-    needs: cli-check
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-    strategy:
-      matrix:
-        include:
-          - {target: aarch64-apple-darwin, os: macos-latest}
-          - {target: x86_64-apple-darwin, os: macos-latest}
-          - {target: x86_64-unknown-linux-musl, os: ubuntu-latest}
-          - {target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm}
-    env:
-      TARGET: ${{ matrix.target }}
-      VERSION: ${{ inputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
-      - name: Build
-        working-directory: cli
-        run: cargo build --release --locked --target "$TARGET"
-      - name: Package
-        run: |
-          set -euo pipefail
-          name="sbx-kits-$VERSION-$TARGET"
-          mkdir -p "dist/$name"
-          cp "cli/target/$TARGET/release/sbx-kits" LICENSE README.md "dist/$name/"
-          tar -C "dist/$name" -czf "dist/$name.tar.gz" .
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: cli-${{ matrix.target }}
-          path: dist/*.tar.gz
-
-  cli-release:
-    needs: [cli-check, cli-build]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write        # git tag + GitHub release
-      attestations: write
-      id-token: write
-    env:
-      VERSION: ${{ inputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: cli-*
-          path: dist
-          merge-multiple: true
-      - name: Checksums
-        working-directory: dist
-        run: sha256sum ./*.tar.gz | sed 's| \./| |' > SHA256SUMS.txt
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: dist/*.tar.gz
-      - name: Create GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PRERELEASE: ${{ needs.cli-check.outputs.prerelease }}
-        run: |
-          set -euo pipefail
-          prev=$(git tag -l "cli-v*" --sort=-v:refname | head -n1)
-          {
-            echo "## Install"
-            echo
-            echo '```console'
-            echo "brew install ricardodantas/tap/sbx-kits"
-            echo "mise use -g 'github:ricardodantas/sbx[version_prefix=cli-v]@$VERSION'"
-            echo '```'
-            echo
-            echo "## Changes"
-            echo
-            git log --format='- %s (%h)' "${prev:+$prev..}HEAD" -- cli/ || true
-          } > notes.md
-          flags=(--title "sbx-kits $VERSION" --notes-file notes.md --target "$GITHUB_SHA" --latest=false)
-          [[ "$PRERELEASE" == true ]] && flags+=(--prerelease)
-          gh release create "cli-v$VERSION" "${flags[@]}" dist/*.tar.gz dist/SHA256SUMS.txt
-      - name: Formula
-        run: scripts/brew-formula "$VERSION" dist/SHA256SUMS.txt > sbx-kits.rb
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: formula
-          path: sbx-kits.rb
-
-  # Needs the HOMEBREW_TAP_TOKEN secret: a fine-grained token with
-  # contents: write on ricardodantas/homebrew-tap. Skipped without it.
-  cli-homebrew:
-    needs: [cli-check, cli-release]
-    if: needs.cli-check.outputs.prerelease == 'false'
-    runs-on: ubuntu-latest
-    permissions: {}
-    env:
-      HAS_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
-      VERSION: ${{ inputs.version }}
-    steps:
-      - if: env.HAS_TOKEN != 'true'
-        run: echo "::warning::HOMEBREW_TAP_TOKEN is not set; update Formula/sbx-kits.rb in the tap by hand"
-      - if: env.HAS_TOKEN == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ricardodantas/homebrew-tap
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          path: tap
-      - if: env.HAS_TOKEN == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: formula
-          path: tap/Formula
-      - if: env.HAS_TOKEN == 'true'
-        working-directory: tap
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add Formula/sbx-kits.rb
-          git diff --staged --quiet || git commit -m "sbx-kits: update to $VERSION"
-          git push
+          gh release create "$TAG" --title "$IMAGE $VERSION" --notes-file notes.md \
+            --target "$GITHUB_SHA" --latest=false

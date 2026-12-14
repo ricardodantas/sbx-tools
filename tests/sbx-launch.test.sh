@@ -106,6 +106,29 @@ test_exports_agent_env_without_overriding() {
   assert_eq "$(cat "$T/seen")" "sk-ant-oat01-proxy-managed from-caller"
 }
 
+test_registers_mcp_gateway_keeping_host_entries() {
+  setup
+  : > "$T/auth-files"
+  mkdir -p "$T/home/.omp/agent" "$T/home/.gemini/config"
+  echo '{"mcpServers":{"ctx":{"url":"https://x"}}}' > "$T/home/.omp/agent/mcp.json"
+  MCP_GATEWAY_URL=http://gw/mcp launch true
+  assert_eq "$(jq -r '.mcpServers["sbx-gateway"].url' "$T/home/.omp/agent/mcp.json")" http://gw/mcp
+  assert_eq "$(jq -r '.mcpServers.ctx.url' "$T/home/.omp/agent/mcp.json")" https://x
+  assert_eq "$(jq -r '.mcpServers["sbx-gateway"].serverUrl' "$T/home/.gemini/config/mcp_config.json")" http://gw/mcp
+  echo '{"mcpServers":{"sbx-gateway":{"url":"mine"}}}' > "$T/home/.omp/agent/mcp.json"
+  MCP_GATEWAY_URL=http://gw/mcp launch true
+  assert_eq "$(jq -r '.mcpServers["sbx-gateway"].url' "$T/home/.omp/agent/mcp.json")" mine
+}
+
+test_no_gateway_without_url() {
+  setup
+  : > "$T/auth-files"
+  mkdir -p "$T/home/.omp/agent"
+  env -u MCP_GATEWAY_URL HOME="$T/home" PATH="$T/bin:$PATH" SBX_AUTH_FILES="$T/auth-files" \
+    SBX_CONFIG_SYNC=fake-sync SBX_AGENT_ENV="$T/agent.env" "$SCRIPT" true
+  assert_no_file "$T/home/.omp/agent/mcp.json"
+}
+
 test_without_auth_list_execs_agent() {
   setup
   rm "$T/auth-files"

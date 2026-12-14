@@ -88,15 +88,18 @@ fn value_flag(flag: &str) -> bool {
 }
 
 #[derive(Debug, Default)]
-struct RunArgs {
-    with_credentials: bool,
-    no_sync: bool,
-    no_mise: bool,
-    dry_run: bool,
-    name: Option<String>,
-    create_flags: Vec<String>,
-    paths: Vec<String>,
-    agent_args: Option<Vec<String>>,
+pub struct RunArgs {
+    pub with_credentials: bool,
+    pub no_sync: bool,
+    pub no_mise: bool,
+    pub dry_run: bool,
+    pub name: Option<String>,
+    pub create_flags: Vec<String>,
+    pub paths: Vec<String>,
+    pub agent_args: Option<Vec<String>>,
+    /// Send `sbx create` output to stderr (the MCP server's stdout is the
+    /// protocol channel).
+    pub output_to_stderr: bool,
 }
 
 fn parse(args: &[String]) -> Result<RunArgs> {
@@ -142,6 +145,10 @@ fn parse(args: &[String]) -> Result<RunArgs> {
 
 /// Run a command, or print it quoted (`+ 'a' 'b'`) in dry-run mode.
 fn run_cmd(dry_run: bool, args: &[String], quiet: bool) -> Result<bool> {
+    run_cmd_to(dry_run, args, quiet, false)
+}
+
+fn run_cmd_to(dry_run: bool, args: &[String], quiet: bool, to_stderr: bool) -> Result<bool> {
     if dry_run {
         let quoted: Vec<String> = args.iter().map(|a| format!("'{a}'")).collect();
         println!("+ {}", quoted.join(" "));
@@ -151,6 +158,8 @@ fn run_cmd(dry_run: bool, args: &[String], quiet: bool) -> Result<bool> {
     cmd.args(&args[1..]);
     if quiet {
         cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    } else if to_stderr {
+        cmd.stdout(std::io::stderr());
     }
     let status = cmd
         .status()
@@ -184,9 +193,10 @@ pub fn allow_mcp_hosts(config: &Path, name: &str, dry_run: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
+/// Stage config, create the sandbox unless it exists, and allow its MCP
+/// hosts. Returns the sandbox name.
+pub fn prepare(template: &str, r: &RunArgs) -> Result<String> {
     agents_for(template)?;
-    let r = parse(args)?;
     let ws = r.paths[0].split(':').next().unwrap_or(".");
     let ws_abs = Path::new(ws)
         .canonicalize()
@@ -239,12 +249,19 @@ pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
         cmd.extend(r.paths.iter().cloned());
         cmd.push(format!("{}:/run/host-config:ro", config.display()));
         cmd.push(format!("{}:/run/host-auth:ro", auth.display()));
-        if !run_cmd(r.dry_run, &cmd, false)? {
+        if !run_cmd_to(r.dry_run, &cmd, false, r.output_to_stderr)? {
             bail!("sbx create failed");
         }
     }
 
     allow_mcp_hosts(&config, &name, r.dry_run)?;
+    Ok(name)
+}
+
+pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
+    let r = parse(args)?;
+    let name = prepare(template, &r)?;
+    let sbx = sbx_bin();
 
     let mut cmd = vec![sbx.clone(), "run".into(), "--name".into(), name];
     if let Some(agent_args) = r.agent_args.filter(|a| !a.is_empty()) {

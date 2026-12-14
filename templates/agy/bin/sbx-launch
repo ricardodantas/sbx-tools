@@ -4,6 +4,7 @@
 # 0. Exports the KEY=VALUE lines in SBX_AGENT_ENV (default /etc/sbx/agent.env).
 # 1. Runs sbx-config-sync, so host config is in place before the agent reads
 #    it (a lifecycle startup hook would race the agent).
+#    Then registers sbx's MCP gateway (MCP_GATEWAY_URL) with omp and agy.
 # 2. Restores sign-ins from the auth store, a host mount sbx keeps across
 #    sandboxes of the same template (/home/agent/.sbx-auth), or from
 #    /run/host-auth when the wrapper ran with --with-credentials.
@@ -124,6 +125,27 @@ fi
 
 if command -v "$config_sync" >/dev/null 2>&1; then
   "$config_sync" || log "config sync failed; starting with the sandbox's own config"
+fi
+
+# Register sbx's MCP gateway (MCP_GATEWAY_URL, set in every sandbox) with
+# the agents here, so MCP servers registered on the host with `sbx mcp add`
+# reach them. An entry of the same name from the host config wins.
+add_gateway() {
+  local file="$1" entry="$2" tmp
+  [ -d "$(dirname "$file")" ] || return 0
+  [ -s "$file" ] || echo '{}' > "$file"
+  tmp="$(mktemp)"
+  if jq --argjson e "$entry" '.mcpServers = ({"sbx-gateway": $e} + (.mcpServers // {}))' "$file" > "$tmp"; then
+    cat "$tmp" > "$file"
+  else
+    log "could not add the sbx MCP gateway to $file"
+  fi
+  rm -f "$tmp"
+}
+if [ -n "${MCP_GATEWAY_URL:-}" ] && command -v jq >/dev/null 2>&1; then
+  url="$(jq -cn --arg u "$MCP_GATEWAY_URL" '$u')"
+  add_gateway "$HOME/.omp/agent/mcp.json" "{\"type\":\"http\",\"url\":$url}"
+  add_gateway "$HOME/.gemini/config/mcp_config.json" "{\"serverUrl\":$url}"
 fi
 
 if [ -z "$(entries)" ]; then

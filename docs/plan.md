@@ -303,6 +303,12 @@ leave green.
   the descriptor's arg name (`version`); `KIT_VERSION` is ignored.
 - [ ] **4.4** The repo is on GitHub, CI passes there, and `1.0.0` of each image
   is published with its GitHub release.
+  *Changed during phase 6:* releases are automatic. `release.yml` releases
+  each image whose `kits/` or `templates/` folder changed in a push to
+  `main`, always as a minor bump from its newest tag (`1.0.0` first); a run
+  by hand does the same for chosen images. CI runs only on pull requests
+  that change a kit or template. The CLI moved to its own
+  `cli-release.yml` (see 5.3).
 
 ### Phase 5: `sbx-kits` CLI in Rust (D10)
 
@@ -323,8 +329,10 @@ leave green.
 - [x] **5.3** The sh prototype is deleted; CI builds and tests the CLI;
   `release.yml` can release it (binaries for macOS and Linux on a GitHub
   release).
-  *Result:* `release.yml` with `image=cli` checks that `cli/Cargo.toml`
-  matches the version, builds four targets (macOS arm64 and x86_64, Linux
+  *Result:* (since moved to `cli-release.yml`, which runs on every push to
+  `main` that changes `cli/`, tests the CLI and releases the
+  `cli/Cargo.toml` version when its tag is new, adding crates.io and
+  `cargo binstall` support.) It builds four targets (macOS arm64 and x86_64, Linux
   musl arm64 and x86_64), attests them, and creates release `cli-v<version>`
   with `SHA256SUMS.txt`. It then writes `Formula/sbx-kits.rb` to
   `ricardodantas/homebrew-tap` (asked for during phase 5) when the
@@ -339,14 +347,33 @@ leave green.
 
 ### Phase 6: delegation over the MCP gateway (D11)
 
-- [ ] **6.1** A host-side MCP server (`sbx-kits mcp`, stdio) with narrow
+- [x] **6.1** A host-side MCP server (`sbx-kits mcp`, stdio) with narrow
   tools: start an `omp` or `agy` sandbox on a task in a given workspace, send
   it a prompt, read its result, list and stop the sandboxes it started. No
   tool runs a host command of the agent's choosing. Optional: each delegated
   run opens in a Rex pane on the host, so you can watch it. Tests cover the
   tools with a fake `sbx`.
-- [ ] **6.2** The templates register the gateway (`MCP_GATEWAY_URL`) with omp
+  *Result:* `sbx-kits mcp [--allow-root DIR]... [--rex]`, hand-written
+  JSON-RPC over stdio. Tools: `delegate` (agent, task, optional workspace
+  under an allowed root, else a scratch folder), `delegation_result`,
+  `list_delegations`, `remove_delegation` (only sandboxes it started,
+  tracked in the cache). Each agent + workspace gets one sandbox
+  `dlg-<agent>-<folder>`, created with `--static-mcp none` so a delegated
+  agent can't delegate again. Found in the e2e run: sbx's gateway drops a
+  tool call that runs about 50 seconds, so `delegate` returns at once and
+  `delegation_result` waits up to 40 seconds per call, returning the
+  latest output while the agent works. A failed run returns the end of
+  its log (for example "not signed in"). 7 shell tests with a fake `sbx`
+  plus Rust unit tests.
+- [x] **6.2** The templates register the gateway (`MCP_GATEWAY_URL`) with omp
   and agy at launch, so host-registered MCP servers reach them.
+  *Result:* `sbx-launch` adds an `sbx-gateway` entry to
+  `~/.omp/agent/mcp.json` (`type: http`) and
+  `~/.gemini/config/mcp_config.json` (`serverUrl`); an entry of that name from
+  the host config wins. In a sandbox created with
+  `--static-mcp sbx-kits-test`, the entry was written and the gateway listed
+  the server's tools (`delegate`, `delegation_result`, ...). Two shell
+  tests.
 - [ ] **6.3** In sandboxes: omp, through the gateway, delegates a task to agy
   in a second sandbox and gets its answer back.
 

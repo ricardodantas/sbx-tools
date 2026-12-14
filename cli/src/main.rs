@@ -2,6 +2,7 @@
 //! agent config, and write `sbxenv.yaml` files. See the repo README.
 
 mod init;
+mod mcp;
 mod run;
 mod stage;
 
@@ -74,6 +75,18 @@ enum Cmd {
     },
     /// Print a shell function that makes `sbx run omp|agy` call sbx-kits.
     ShellInit,
+    /// MCP server (stdio) that lets an agent hand tasks to omp or agy in
+    /// another sandbox. Register it on the host:
+    /// sbx mcp add sbx-kits --command sbx-kits --args mcp,--allow-root,$HOME/dev
+    Mcp {
+        /// Host folder a delegated sandbox may use as its workspace
+        /// (repeatable). Without one, delegations get a scratch folder.
+        #[arg(long = "allow-root")]
+        allow_roots: Vec<PathBuf>,
+        /// Show each delegated run in a Rex pane on the host
+        #[arg(long)]
+        rex: bool,
+    },
 }
 
 pub fn log(msg: &str) {
@@ -133,6 +146,7 @@ fn real_main() -> Result<()> {
             dir,
             output,
         }),
+        Cmd::Mcp { allow_roots, rex } => mcp::serve(mcp::Options { allow_roots, rex }),
         Cmd::ShellInit => {
             print!("{SHELL_INIT}");
             Ok(())

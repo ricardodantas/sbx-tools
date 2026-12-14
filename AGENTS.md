@@ -70,7 +70,14 @@ reason.
 
 ## Releases
 
-Images are released only through `.github/workflows/release.yml`
-(`workflow_dispatch`: image + version). Leave tags and GHCR pushes to the
-workflow. Tag format is `<image>-v<version>`; each image is versioned on its
-own. See [docs/release-workflow.md](docs/release-workflow.md).
+Releases are automatic; see [docs/release-workflow.md](docs/release-workflow.md).
+Leave tags, GHCR pushes, the tap and crates.io to the workflows.
+
+- `release.yml`: a push to `main` that changes `kits/` or `templates/`
+  releases each changed image with the next minor version
+  (`<image>-v<version>`). Merging a template change ships it, so the change
+  must pass CI first.
+- `cli-release.yml`: a push to `main` that changes `cli/` tests it and
+  releases the `cli/Cargo.toml` version when its `cli-v<version>` tag is new.
+  Bump that version in the change you want shipped.
+- `ci.yml`: pull requests that change `kits/`, `templates/` or `shared/`.

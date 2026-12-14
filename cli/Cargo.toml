@@ -4,8 +4,18 @@ version = "1.0.0"
 description = "Run the omp and agy Docker Sandboxes templates with your host agent config"
 license = "Apache-2.0"
 repository = "https://github.com/ricardodantas/sbx"
-publish = false
+homepage = "https://github.com/ricardodantas/sbx"
+readme = "README.md"
+keywords = ["docker", "sandbox", "ai-agents", "mcp", "cli"]
+categories = ["command-line-utilities", "development-tools"]
 edition = "2024"
+
+# `cargo binstall sbx-kits` (and mise's cargo backend) fetch the prebuilt
+# binary from the GitHub release instead of compiling.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/cli-v{ version }/{ name }-{ version }-{ target }.tar.gz"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
 
 [dependencies]
 anyhow = "1.0.105"

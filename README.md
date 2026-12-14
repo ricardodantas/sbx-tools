@@ -29,22 +29,26 @@ Here a *template* is a **workload kit** (it decides which agent starts) and a
 You need the `sbx` CLI (v0.56 or later; the kits use the v3 kit format) on
 macOS with Apple silicon or Linux with KVM.
 
-Install `sbx-kits` with Homebrew:
+Install the `sbx-kits` CLI any of these ways:
 
 ```console
+# Homebrew (macOS, Linux)
 $ brew install ricardodantas/tap/sbx-kits
-```
 
-or with mise:
-
-```console
+# mise, from the GitHub release
 $ mise use -g 'github:ricardodantas/sbx[version_prefix=cli-v]'
+
+# Cargo: a prebuilt binary with cargo-binstall, or build from source
+$ cargo binstall sbx-kits
+$ cargo install sbx-kits
 ```
 
-The `version_prefix` makes mise read only the CLI's releases (`cli-v*`), not
-the image releases in the same repo. Binaries are also on the
+With mise, `version_prefix` makes it read only the CLI's releases (`cli-v*`),
+not the image releases in the same repo; it checks the checksum and the build
+attestation. `mise use -g cargo:sbx-kits` also works (it uses
+`cargo-binstall` when installed). Binaries are also on the
 [releases page](https://github.com/ricardodantas/sbx/releases), with a
-`SHA256SUMS.txt` and build attestations.
+`SHA256SUMS.txt`.
 
 `sbx` installs remote kits from Docker Hub only by default, so allow these
 images once. The setting replaces the whole list, so keep the defaults:
@@ -131,18 +135,21 @@ docs/               the plan and design docs
 - [Config sync](docs/config-sync.md): how host agent config reaches the sandbox
 - [mise kit](docs/kits/mise.md), [omp template](docs/templates/omp.md),
   [agy template](docs/templates/agy.md)
-- [Release workflow](docs/release-workflow.md): manual publish to GHCR,
-  GitHub releases and the Homebrew tap
+- [Releases and CI](docs/release-workflow.md): automatic image and CLI
+  releases (GHCR, GitHub, Homebrew tap, crates.io) and CI
 - [References](docs/references.md): the sbx docs and spec these rely on
 
 ## Releases
 
-Each image and the CLI are versioned on their own and released by hand with
-the [release workflow](docs/release-workflow.md): pick `mise`, `omp`, `agy`
-or `cli`, then enter the version. Images go to
-`ghcr.io/ricardodantas/sbx/<image>:<version>` with git tag
-`<image>-v<version>`. The CLI gets git tag `cli-v<version>` and a Homebrew
-formula update.
+Releases are automatic; see [releases and CI](docs/release-workflow.md).
+
+- **Images.** A push to `main` that changes a kit or template releases that
+  image with the next minor version (`1.0.0`, `1.1.0`, ...) to
+  `ghcr.io/ricardodantas/sbx/<image>:<version>`, git tag `<image>-v<version>`.
+- **CLI.** A push to `main` that changes `cli/` tests it, and releases the
+  version in `cli/Cargo.toml` when it has no `cli-v<version>` tag yet: GitHub
+  release with binaries, Homebrew tap and crates.io.
+- **CI** runs on pull requests that change a kit or template.
 
 ## License
 

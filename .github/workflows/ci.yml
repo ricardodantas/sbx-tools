@@ -1,9 +1,15 @@
 name: CI
 
+# Pull requests that change a kit or template. shared/ is copied into the
+# templates by scripts/sync-shared, so a shared/ change shows up there too.
+# The CLI is tested by cli-release.yml before each release.
 on:
   pull_request:
-  push:
-    branches: [main]
+    paths:
+      - kits/**
+      - templates/**
+      - shared/**
+      - .github/workflows/ci.yml
 
 permissions:
   contents: read
