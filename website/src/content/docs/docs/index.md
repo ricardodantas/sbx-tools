@@ -31,6 +31,12 @@ $ sbx run agy        # Google Antigravity, signed in once for every project
 $ sbx-tools init     # keep the project's sandbox setup in sbxenv.yaml
 ```
 
+The first `sbx run` in a folder creates a sandbox named after the agent and
+the folder (here `claude-my-project`) and starts the agent in your
+terminal; later runs re-attach to it. Use `claude` for Claude Code, `omp`
+for Oh My Pi with your Claude subscription, and `agy` for Google
+Antigravity. Add `--dry-run` to see the `sbx` commands first.
+
 ## Where to start
 
 - **New here?** [Install](/docs/install/), then the

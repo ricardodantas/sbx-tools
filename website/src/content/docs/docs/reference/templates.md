@@ -8,8 +8,20 @@ Each template is a workload kit published to GHCR. `sbx run omp` and
 without it:
 
 ```console
-$ sbx run ghcr.io/ricardodantas/sbx-tools/omp:1   # works, but no host config
+$ sbx run omp                                      # with your host config (through sbx-tools)
+$ sbx run agy
+$ sbx run ghcr.io/ricardodantas/sbx-tools/omp:1           # plain sbx: works, but no host config
 ```
+
+## Which one to use
+
+- **`omp`** when you want Oh My Pi with your Claude subscription or
+  Anthropic key (kept in `sbx`, outside the sandbox). `agy` is installed
+  in it too.
+- **`agy`** when you only want the Google Antigravity CLI, in a smaller
+  image.
+- **`claude`** (sbx's built-in agent, not a template here) when you want
+  Claude Code itself, with your MCP servers: `sbx run claude`.
 
 | Template | `omp` | `agy` |
 | --- | --- | --- |
@@ -25,6 +37,12 @@ downloaded binary checked against a pinned SHA-256. Claude Code isn't in the
 `omp` template: omp calls Anthropic's API itself, and leaving Claude Code out
 keeps the image small. For Claude Code, use `sbx run claude`.
 
+Arguments after `--` go to the agent, such as a model for this session:
+
+```console
+$ sbx run omp -- --model sonnet
+```
+
 ## On every start
 
 The templates' entrypoint, `sbx-launch`:
@@ -36,10 +54,27 @@ The templates' entrypoint, `sbx-launch`:
 3. restores sign-ins from the template's auth store;
 4. runs the agent, saving sign-ins back every 30 seconds and on exit.
 
+So you sign in once per template, not once per sandbox.
+
 ## The mise kit
 
 `ghcr.io/ricardodantas/sbx-tools/mise:1` is a mixin: a file overlay built
-`FROM scratch`, added to any sandbox with `--kit`. See
+`FROM scratch`, added to any sandbox with `--kit`. `sbx run omp|agy|claude`
+add it for you.
+
+| Option | Default | Use it when |
+| --- | --- | --- |
+| `--no-mise` (on `sbx run omp\|agy\|claude`) | The kit is added | The project doesn't need a toolchain |
+| `--kit ghcr.io/ricardodantas/sbx-tools/mise:1` (on plain `sbx`) | Not added | You run another sbx agent, such as `codex`, and want the toolchain |
+| `--kit-arg mise.writeProjectConfig=false` | `true`: writes a `.mise.toml` into a project that has none | You don't want the kit to add a file to your project |
+
+```console
+$ sbx run omp --no-mise
+$ sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1
+$ sbx run claude --kit ghcr.io/ricardodantas/sbx-tools/mise:1 --kit-arg mise.writeProjectConfig=false
+```
+
+Like every create flag, these only apply when the sandbox is created. See
 [the mise kit](/docs/guides/mise-kit/).
 
 ## Versions
@@ -47,6 +82,14 @@ The templates' entrypoint, `sbx-launch`:
 The `:1` tags follow each image's latest `1.x` release. Each release is also
 tagged with its full version and minor (`omp:1.2.0`, `omp:1.2`) and as `latest`, and in git as
 `<image>-v<version>`. See [How releases work](/docs/project/releases/).
+
+Use a full version when you need a sandbox to stay on one release, such as
+while you track down a change in behaviour. A new image only reaches a new
+sandbox, so give it its own name:
+
+```console
+$ SBX_OMP_KIT=ghcr.io/ricardodantas/sbx-tools/omp:1.2.0 sbx-tools run omp --name omp-1-2
+```
 
 Build details (Dockerfile stages, descriptors, size budgets) are in the
 repo's

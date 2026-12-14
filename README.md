@@ -149,6 +149,7 @@ Options go after `sh -s --`:
 
 ```console
 $ curl -fsSL https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/install.sh | sh -s -- --no-skill
+$ curl -fsSL https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/install.sh | sh -s -- --version 1.8.1 --dir "$HOME/bin"
 ```
 
 ### Homebrew

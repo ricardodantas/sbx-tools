@@ -23,6 +23,14 @@ sandbox you create. An existing sandbox keeps the image it was created with;
 `sbx rm` it to pick up the new one. An image over its size budget is never
 tagged.
 
+```console
+$ sbx rm omp-my-project     # drop the old sandbox (your project files stay)
+$ sbx run omp               # the next run creates it from the newest 1.x image
+```
+
+To stay on one release instead, pin its full version; see
+[Templates](/docs/reference/templates/#versions).
+
 ## The CLI
 
 A push to `main` that changes `cli/` runs the tests, and releases the
@@ -33,6 +41,14 @@ version in `cli/Cargo.toml` when it has no `cli-v<version>` tag yet:
 - the Homebrew formula in `ricardodantas/homebrew-tap`;
 - the `sbx-tools` crate on crates.io.
 
+Check which version you have, and list the releases:
+
+```console
+$ sbx-tools --version
+$ gh release list --repo ricardodantas/sbx-tools
+```
+
+The CLI's releases are tagged `cli-v<version>`; the others are images.
 How each install route updates:
 
 | Route | Update with |
@@ -41,6 +57,22 @@ How each install route updates:
 | Homebrew | `brew upgrade sbx-tools` |
 | mise | `mise up`; mise waits until a release is a day old |
 | Cargo | `cargo binstall sbx-tools` or `cargo install sbx-tools` again |
+
+## Ship a change
+
+You don't tag anything. What you merge decides what is released:
+
+- **An image change.** Merge a change under `kits/` or `templates/` (or
+  `shared/`, which reaches both templates) to `main`; each changed image
+  gets the next minor version. To release an image without a change, such
+  as for a newer base image, a maintainer runs the workflow by hand:
+
+  ```console
+  $ gh workflow run release.yml -f image=omp     # or mise, agy, all
+  ```
+
+- **A CLI change.** Bump `version` in `cli/Cargo.toml` in the same pull
+  request as the change. Without a bump, the merge only runs the tests.
 
 ## Pull requests
 

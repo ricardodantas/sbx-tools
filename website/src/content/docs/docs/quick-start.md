@@ -3,6 +3,9 @@ title: Quick start
 description: From install to an agent running in a sandbox, in three steps.
 ---
 
+You need the [`sbx` CLI](https://docs.docker.com/ai/sandboxes/) v0.56 or
+later. Then:
+
 1. **Install sbx-tools.** It also runs `sbx-tools setup`, which loads the
    `sbx run` hook in your shell and allows the sbx-tools images.
 
@@ -10,9 +13,14 @@ description: From install to an agent running in a sandbox, in three steps.
    $ curl -fsSL https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/install.sh | sh
    ```
 
-2. **Open a new terminal**, so your shell loads the hook.
+   It ends with `Done. Open a new terminal`. Other routes (Homebrew, mise,
+   Cargo) are in [Install](/docs/install/).
 
-3. **Start an agent from a project folder.**
+2. **Open a new terminal**, so your shell loads the hook. `type sbx` should
+   now say `sbx` is a shell function.
+
+3. **Start an agent from a project folder.** Pick `claude` for Claude
+   Code, `omp` for Oh My Pi, or `agy` for Google Antigravity.
 
    ```console
    $ cd my-project
@@ -20,9 +28,18 @@ description: From install to an agent running in a sandbox, in three steps.
    ```
 
 The first run creates a sandbox called `<agent>-<folder>` (here
-`claude-my-project`), copies in your host config and starts the agent. Run
-the same command tomorrow and you're back in the same sandbox, with any host
-config you changed since copied in again.
+`claude-my-project`), copies in your host config and starts the agent in
+your terminal. Creating it takes a minute the first time. Run the same
+command tomorrow and you're back in the same sandbox, with any host config
+you changed since copied in again. `sbx ls` lists your sandboxes.
+
+To see what a run would do before it creates anything:
+
+```console
+$ sbx run omp --dry-run
+```
+
+It prints the `sbx create` and `sbx run` commands instead of running them.
 
 ## What came along
 
@@ -44,3 +61,4 @@ config you changed since copied in again.
   [Projects and sbxenv.yaml](/docs/guides/projects/).
 - Let an agent hand work to omp or agy:
   [Delegation](/docs/guides/delegation/).
+- Every flag of `sbx run`: [CLI reference](/docs/reference/cli/#sbx-tools-run).
