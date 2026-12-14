@@ -63,7 +63,8 @@ function subcommands(enumName) {
   }
   return names;
 }
-const commands = new Set(subcommands("Cmd"));
+// clap adds `help` (`sbx-tools help run`); `run` can't take --help itself.
+const commands = new Set([...subcommands("Cmd"), "help"]);
 const subOf = { "op-mcp": new Set(subcommands("OpMcpAction")) };
 
 /** Every flag clap derives in main.rs, plus the ones run.rs parses by hand. */
