@@ -37,7 +37,8 @@ plain `sbx run claude` needs `sbx rm` once.
 - Agent arguments go after `--`: `sbx run omp -- --model sonnet`.
 - Options before `--`: `--name NAME`, `--no-mise` (leave out the mise kit),
   `--no-sync` (copy no host config), `--dry-run` (print the sbx commands),
-  extra workspaces as `PATH[:TARGET][:ro]`. Any other flag goes to
+  folders to mount as `PATH[:TARGET][:ro]` (the first is the workspace,
+  default `.`, so pass `.` before extra folders). Any other flag goes to
   `sbx create`.
 - Create-time options only apply when the sandbox is created. To change
   them on an existing one: `sbx rm <name>`, then run again.

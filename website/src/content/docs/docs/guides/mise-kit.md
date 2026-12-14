@@ -4,14 +4,76 @@ description: Give any sandboxed agent a ready toolchain that follows the project
 ---
 
 The `mise` kit is a mixin that adds [mise](https://mise.jdx.dev) and a small
-baked toolchain to any sandbox. `sbx run omp` and `sbx run agy` add it by
-default; for other agents, add it with `--kit`:
+baked toolchain to any sandbox. `sbx run omp`, `sbx run agy` and
+`sbx run claude` add it by default; for other agents, add it with `--kit`.
+
+| Option | Use it when | Without it |
+| --- | --- | --- |
+| `--kit ghcr.io/ricardodantas/sbx-tools/mise:1` | The agent isn't started by sbx-tools (`codex`, `opencode`, plain `sbx run`) | Only omp, agy and claude through sbx-tools get the kit |
+| `--no-mise` | You use `sbx run omp`, `agy` or `claude` and don't want the kit | The kit is added |
+| `--kit-arg mise.writeProjectConfig=false` | You don't want a `.mise.toml` added to projects that have none | A `.mise.toml` is written where no mise config exists |
+| `SBX_MISE_KIT=REF` | You want another version of the kit with `sbx run omp`, `agy` or `claude` | `ghcr.io/ricardodantas/sbx-tools/mise:1` |
+
+All of them apply when the sandbox is created. To change them later, remove
+the sandbox (`sbx rm NAME`) and run again.
+
+## Examples
+
+### Add it to another agent
 
 ```console
-$ sbx run claude --kit ghcr.io/ricardodantas/sbx-tools/mise:1
-$ sbx run omp --no-mise          # leave it out
-$ sbx run claude --kit ghcr.io/ricardodantas/sbx-tools/mise:1 --kit-arg mise.writeProjectConfig=false
+$ sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1
 ```
+
+Don't add `--kit` to `sbx run omp`, `agy` or `claude`: they already include
+the kit.
+
+### Leave it out
+
+```console
+$ sbx run omp --no-mise
+```
+
+Use it when the project has its own toolchain kit, or the agent only edits
+text and needs no runtimes. Without the kit there is no `node`, so stdio MCP
+servers that start with `npx` or `node` won't run.
+
+### Don't write a .mise.toml into the project
+
+```console
+$ sbx run omp --kit-arg mise.writeProjectConfig=false
+$ sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1 --kit-arg mise.writeProjectConfig=false
+$ sbx env run --kit-arg mise.writeProjectConfig=false
+```
+
+Use it in repositories where an extra file would show up in `git status`
+for everyone. The baked tools still work; nothing extra is installed for
+the project.
+
+### Ask for the project's own tool versions
+
+Commit a mise config to the project. The kit trusts it and runs
+`mise install` on every start, so the next sandbox gets the same versions.
+
+```toml
+# .mise.toml in the project
+[tools]
+node = "24"
+python = "3.13"
+```
+
+A project that already has a `mise.toml` or `.tool-versions` works the
+same way; the kit only writes its own `.mise.toml` when none exists.
+
+### Pin the kit to an exact version
+
+```console
+$ SBX_MISE_KIT=ghcr.io/ricardodantas/sbx-tools/mise:1.3.0 sbx run omp --name omp-pinned
+```
+
+Use a new `--name` (or `sbx rm` first): an existing sandbox keeps the kit
+it was created with. The
+[releases page](/docs/project/releases/) explains the image tags.
 
 ## What's in it
 
@@ -27,6 +89,19 @@ sandbox that uses the kit and kept after `sbx rm`, so each one downloads
 once per machine. Edit the list in `~/.config/mise/conf.d/sbx-extras.toml`
 inside the sandbox.
 
+To add a tool that isn't on either list, add it to the project's mise
+config (as above) so every sandbox gets it, or make it available in this sandbox
+only by adding a line under `[tools]` in
+`~/.config/mise/conf.d/sbx-extras.toml`; it installs the first time
+you run it:
+
+```toml
+shellcheck = { version = "latest", lazy = true }
+```
+
+`ruby` may compile from source, which needs build tools the sandbox
+doesn't have.
+
 ## On every start
 
 1. If the project has no mise config, the kit writes a `.mise.toml` asking
@@ -40,11 +115,19 @@ inside the sandbox.
 
 This runs in the background, so the agent can start before a project's
 extra tools finish installing. The kit tells the agent to run
-`mise install` and wait when a tool is missing.
+`mise install` and wait when a tool is missing. You can do the same:
+
+```console
+$ mise install
+```
 
 ## Network
 
 The kit allows the hosts mise and the usual registries need (GitHub,
 nodejs.org, npm, PyPI, go.dev, crates.io, rubygems.org, HashiCorp releases
-and a few more). A tool that downloads from another host needs
-`sbx policy allow network "<host>:443"`.
+and a few more). A tool that downloads from another host needs a rule,
+run on the host:
+
+```console
+$ sbx policy allow network "example.com:443" --sandbox omp-myproject
+```
