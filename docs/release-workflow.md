@@ -176,3 +176,17 @@ https://sbxtools.dev. Design and decisions:
   `gh api 'repos/ricardodantas/sbx-tools/deployments?environment=github-pages&per_page=1'`,
   then its `statuses`. The Pages API's `status` is `null` for Actions
   deploys.
+
+## Dependency updates (`dependabot.yml`)
+
+[`.github/dependabot.yml`](../.github/dependabot.yml) opens one grouped PR
+a week (Monday morning, Europe/Rome) per ecosystem: GitHub Actions, the
+CLI's Cargo dependencies (`cli/`) and the website's (`website/`). Security
+updates still come as soon as an alert opens.
+
+- A Cargo update changes `cli/Cargo.lock`, so merging it runs
+  `cli-release.yml`'s tests. It releases nothing without a version bump.
+- A website update runs `website.yml`, which redeploys the site.
+- The kit and template Dockerfiles are left out: the base image is pinned by
+  digest and the agents are checksummed binaries, so bump them by hand
+  against [image-size.md](image-size.md).

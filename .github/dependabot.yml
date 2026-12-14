@@ -1,0 +1,42 @@
+# Weekly version updates. Security updates run on their own, whenever an
+# alert opens. Each ecosystem's updates come grouped in one PR a week.
+#
+# Not covered: the kit and template Dockerfiles. Their base image is pinned
+# by digest and the agents are downloaded, checksummed binaries, so a bump
+# there goes through docs/image-size.md by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Rome
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: /cli
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Rome
+    groups:
+      cargo:
+        patterns: ["*"]
+
+  # The website (pnpm). Overrides for build-time security fixes live in
+  # website/pnpm-workspace.yaml.
+  - package-ecosystem: npm
+    directory: /website
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Rome
+    groups:
+      website:
+        patterns: ["*"]
