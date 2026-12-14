@@ -531,6 +531,47 @@ leave green.
   cursor, devin, docker-agent, droid, kiro, opencode. The callers are
   unchanged: omp is the only caller tested (6.3).
 
+- [x] **10.2** Hardening after the security audit of 0b08a64 (findings C3,
+  C6, C7, C11, C12 and leads N2, N3, N4, N18, N19).
+  - **Reuse only for the same folder.** `sbx inspect NAME --json` (0.56)
+    reports the primary workspace as `workspace`, spelled as it was given
+    to `sbx create` (made absolute, symlinks not resolved), and a primary
+    workspace can't take a `:TARGET`. `run::reusable_sandbox` compares
+    where that path leads now with the canonical workspace. `run` checks
+    it before staging anything, so `--with-credentials` never stages
+    sign-ins into, or attaches to, a sandbox made for another folder with
+    the same name; it refuses and says to pass `--name` or `sbx rm` it.
+    `delegate` and both delegated sandbox kinds use the same check, and
+    the reply names no other folder.
+  - **Workspace check.** The `workspace` argument must be absolute and
+    without `:` (sbx reads `PATH:TARGET`). It is checked by name against
+    the roots (as registered and as resolved) before anything on the host
+    is looked up, then resolved and checked again; every refusal gets the
+    same text. The canonical path goes to `sbx create` and `sbx exec`, and
+    is checked again right before `sbx create` (in `run::prepare` through
+    `RunArgs::checked_workspace`). What remains: sbx resolves the path
+    itself, so a folder swapped for a symlink in the moment between that
+    last check and sbx's mount is not caught.
+  - **Registrations.** Every `sbx-tools mcp` shares one state file;
+    `list_delegations` and `remove_delegation` only show and remove entries
+    whose workspace this server allows (a root, or the shared scratch). A
+    sandbox the user already removed is forgotten by `remove_delegation`.
+  - **Limits.** At most 4 running tasks per server and 12 delegated
+    sandboxes (counted from the state file, for folders this server
+    allows); the stdio loop runs at most 16 waiting calls, reads lines of
+    at most 4 MiB and answers invalid UTF-8 with an error. A run's stdout
+    goes to the log as it comes, and only its last 100,000 characters (plus
+    a margin) are kept in memory: the answer is now the end of the output,
+    not the start. `delegation_result` reads only the end of the log.
+    `sbx exec` children are killed when the server exits.
+  - **Rex.** The pane follows a separate view of the log with control
+    characters removed (ESC, CSI and OSC introducers, BEL, other C0, DEL,
+    C1; newline and tab stay), and stops following it when the run ends.
+
+  *Result:* `tests/sbx-tools-mcp.test.sh` (27 tests) has a stateful fake
+  `sbx` (create records the workspace, inspect prints it) and covers each
+  item; `tests/sbx-tools.test.sh` covers the `run` refusal.
+
 ## Lessons carried over from `sandbox-dev`
 
 `sandbox-dev` was the first attempt: one big image (Homebrew + mise + every

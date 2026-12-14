@@ -74,7 +74,7 @@ exist, allows the remote MCP hosts in that config, then attaches. For
 
 | Flag | Default | Use it when |
 | --- | --- | --- |
-| `--name NAME` | `<template>-<folder>`, lowercased, letters, digits and dashes, at most 63 characters | You want two sandboxes for one folder, or a name you can reuse from another folder |
+| `--name NAME` | `<template>-<folder>`, lowercased, letters, digits and dashes, at most 63 characters | You want two sandboxes for one folder, or another folder with the same name already has a sandbox |
 | `--with-credentials` | Off: tokens, sign-ins and MCP `headers` stay on the host | You trust this sandbox with your host sign-ins and don't want to sign in again inside it |
 | `--no-sync` | Off: your config is copied on every run | You want the agent without your MCP servers, skills and settings, for example to rule them out while debugging |
 | `--no-mise` | Off: the mise kit is added | The project doesn't need the toolchain, or you add your own kit. Applies only when the sandbox is created |
@@ -107,6 +107,12 @@ $ sbx run omp . ../shared-lib:ro              # the project, plus a read-only fo
 $ sbx run claude --static-mcp sbx-tools       # only the sbx-tools MCP server
 $ sbx run omp -- --model sonnet               # an omp flag for this session
 ```
+
+An existing sandbox is only reused from the folder it was made for (its
+main workspace). When a sandbox with the name exists for another folder,
+such as `~/oss/app` and `~/dev/app`, `run` stops before copying anything
+and says so: pass `--name`, or `sbx rm` the old sandbox. This keeps your
+config and `--with-credentials` sign-ins out of another project's sandbox.
 
 `--no-mise`, `sbx create` flags and extra workspaces only apply when the
 sandbox is created. On an existing sandbox they're ignored with a warning;

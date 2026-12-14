@@ -141,6 +141,10 @@ $ sbx rm omp-myproject
 $ sbx run omp --cpus 4
 ```
 
+A sandbox is only reused from its own folder. If another folder with the
+same name already has one (`sandbox omp-app already exists for another
+folder`), pass `--name` for a second sandbox or `sbx rm` the old one.
+
 ### Start without your host config
 
 `--no-sync` copies nothing from the host, so the agent starts with its own

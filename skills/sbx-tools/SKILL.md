@@ -42,6 +42,9 @@ plain `sbx run claude` needs `sbx rm` once.
   `sbx create`.
 - Create-time options only apply when the sandbox is created. To change
   them on an existing one: `sbx rm <name>`, then run again.
+- An existing sandbox is only reused from the folder it was made for. If
+  another folder has the same name ("already exists for another folder"),
+  pass `--name NAME`, or `sbx rm` the old sandbox.
 - `--with-credentials` copies the host's agent sign-ins into the sandbox.
   Pass it only when the user asks for it.
 
@@ -82,14 +85,18 @@ Inside the calling sandbox, the MCP tools:
 
 1. `delegate` {agent, task, workspace?, model?, timeout_minutes?}
    returns at once with a run name. The task text is all the other agent
-   sees, so make it complete. `workspace` must sit inside an
-   `--allow-root` folder; without it the agent gets a scratch folder.
+   sees, so make it complete. `workspace` must be an absolute folder,
+   without `:`, inside an `--allow-root` folder; without it the agent gets
+   a scratch folder. At most 4 tasks run at once and at most 12 delegated
+   sandboxes are kept: `remove_delegation` frees one. "already exists for
+   another folder" means two folders map to one sandbox name; the user
+   removes that sandbox on the host with `sbx rm NAME`.
 2. `delegation_result` {name, wait_seconds ≤ 40}: poll until the answer
    comes back. "still working" means call it again. sbx's gateway drops
    calls that take longer than about 50 seconds, which is why `delegate`
    doesn't wait.
 3. `list_delegations`, `remove_delegation` {name}: list or delete the
-   sandboxes this server started.
+   delegated sandboxes for folders this server allows.
 
 On a quota error ("Individual quota reached"), call `delegate` again with
 another `model` (for agy, a name from `agy models`; for opencode and
