@@ -63,7 +63,7 @@ settings alone or skip the skill, pass `sh -s -- --no-modify-rc`,
 ```console
 $ brew install ricardodantas/tap/sbx-tools
 $ cargo binstall sbx-tools      # prebuilt binary
-$ cargo install sbx-tools       # build from source
+$ cargo install --locked sbx-tools   # build from source
 $ mise use -g --postinstall 'sbx-tools setup' 'github:ricardodantas/sbx-tools[version_prefix=cli-v]'
 ```
 

@@ -134,7 +134,8 @@ Done. Open a new terminal, then from any project folder:
 Above the `sbx:` line, a `shell:` line names the rc file it changed; below
 it, a `skill:` line says whether the skill was installed. On a second run
 they report that the hook is already loaded and the images already
-allowed. [Install](/docs/install/#what-setup-does)
+allowed. An empty `kit.allowedSources` (`[]`, no remote kits at all) is
+left alone, with the command to allow the images. [Install](/docs/install/#what-setup-does)
 explains each step.
 
 | Flag | Default | Use it when |
@@ -143,7 +144,7 @@ explains each step.
 | `--no-sbx-settings` | Off: adds the images to `kit.allowedSources` | Someone else manages your `sbx` settings, or you set the list by hand |
 | `--no-skill` | Off: installs the agent skill with `npx skills add` | You don't use coding agents on the host, have no Node.js, or install skills another way |
 | `--shell SHELL` | From `$SHELL` | `$SHELL` isn't the shell you use, such as in a script. `zsh` or `bash`; any other shell is skipped with a note |
-| `--path-dir DIR` | None | The binary is in a folder that isn't on `PATH`. Setup adds an `export PATH` line for it. The install script passes its `--dir` |
+| `--path-dir DIR` | None | The binary is in a folder that isn't on `PATH`. Setup adds an `export PATH` line for it, always with an absolute path (a relative `DIR` is taken from the current folder). The install script passes its `--dir` |
 
 The rc file is `${ZDOTDIR:-$HOME}/.zshrc` for zsh, and `~/.bashrc` for bash
 (`~/.bash_profile` on macOS). An empty `ZDOTDIR` counts as unset. A relative
@@ -156,8 +157,10 @@ $ sbx-tools setup --shell bash                # set up bash, whatever $SHELL say
 $ sbx-tools setup --path-dir "$HOME/bin"      # the binary lives in ~/bin
 ```
 
-With `--path-dir`, the block it appends looks like this (`$HOME` stays
-literal):
+Setup refuses a `--path-dir` whose name holds `"`, `$`, `` ` ``, `\`, `:` or
+a control character, which the rc line can't hold as one plain `PATH`
+entry. With `--path-dir`, the block it appends looks like this (`$HOME`
+stays literal):
 
 ```sh
 # sbx-tools: `sbx run omp` and `sbx run agy`

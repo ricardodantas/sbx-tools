@@ -84,7 +84,8 @@ Every push to `main` that changes `cli/` (or the CLI's shell tests, or
 tests and `cargo publish --dry-run`. The **version comes from
 `cli/Cargo.toml`**: when no `cli-v<version>` tag exists yet, the run releases
 it. To ship a change, bump the version in the same commit; without a bump
-the run only tests.
+the run only tests. A version lower than the newest `cli-v*` tag fails the
+run instead of releasing.
 
 A release:
 

@@ -56,7 +56,7 @@ How each install route updates:
 | Install script | Run it again; it installs the newest `cli-v*` release |
 | Homebrew | `brew upgrade sbx-tools` |
 | mise | `mise up`; mise waits until a release is a day old |
-| Cargo | `cargo binstall sbx-tools` or `cargo install sbx-tools` again |
+| Cargo | `cargo binstall sbx-tools` or `cargo install --locked sbx-tools` again |
 
 ## Ship a change
 

@@ -142,7 +142,7 @@ Options go after `sh -s --`:
 | Option | Effect |
 | --- | --- |
 | `--version X.Y.Z` | Install that version instead of the latest |
-| `--dir DIR` | Install the binary into `DIR` instead of `~/.local/bin` |
+| `--dir DIR` | Install the binary into `DIR` instead of `~/.local/bin`; a relative `DIR` is taken from the current folder |
 | `--no-modify-rc` | Leave your shell rc file alone |
 | `--no-sbx-settings` | Leave `sbx`'s `kit.allowedSources` alone |
 | `--no-skill` | Skip the agent skill |
@@ -177,7 +177,7 @@ build attestation.
 
 ```console
 $ cargo binstall sbx-tools     # prebuilt binary, with cargo-binstall
-$ cargo install sbx-tools      # or build from source
+$ cargo install --locked sbx-tools   # or build from source
 $ sbx-tools setup
 ```
 
@@ -203,7 +203,8 @@ instead:
 
 2. **Allow the images.** `sbx` installs remote kits from Docker Hub only by
    default. `setup` adds `ghcr.io/ricardodantas/sbx-tools/` to
-   `kit.allowedSources` and keeps your entries. `--no-sbx-settings` skips
+   `kit.allowedSources` and keeps your entries. An empty list (`[]`, no
+   remote kits at all) is left alone with a note. `--no-sbx-settings` skips
    this step. By hand (the setting replaces the whole list, so keep the
    defaults in it):
 
@@ -213,7 +214,10 @@ instead:
 
 3. **Install the agent skill** ([below](#agent-skill)) with the skills CLI,
    for the coding agents it finds on your machine. It needs `npx` (Node.js);
-   without it, setup prints the command. `--no-skill` skips this step.
+   without it, setup prints the command. Setup pins the skills CLI version,
+   takes the skill from the release tag of your sbx-tools version, and runs
+   `npx` from your home folder, so a project folder can't swap in its own
+   `skills`. `--no-skill` skips this step.
 
    ```console
    $ npx skills add ricardodantas/sbx-tools --skill sbx-tools -g
