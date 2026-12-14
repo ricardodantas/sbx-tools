@@ -414,6 +414,12 @@ Acceptance:
     lists the twin, and `robots.txt` points agents at it. `pnpm run
     build:ci` passes; `index.html`, `404.html` and `index.md` show the new
     link and no "Plan".
+  - Later change (after launch): the Project column now also links
+    `llms.txt` and `llms-full.txt`, after "For agents", reversing the
+    line above that left `llms.txt` out: the user wants both reachable
+    from the footer, on the landing page and in the docs (D-W28). Project
+    has 8 links. `check-dist.mjs` fails when the landing footer misses
+    either or links one that isn't in `dist/`.
 - [x] **2.3** Write `InstallTabs.astro` and the `<copy-command>` script
   (D-W6 to D-W8).
   - Result: the fieldset holds the four radios and labels, then the four
@@ -822,6 +828,7 @@ the landing page is.
 | D-W25 | Checking the docs against the code | A separate script, `scripts/check-docs.mjs`, run by `pnpm check` after `check-content.mjs`. It reads every docs page and fails when: an `sbx-tools <command> [subcommand]` names a command that isn't in `cli/src/main.rs`'s `Cmd` or `OpMcpAction`; a `--flag` on an `sbx-tools` line isn't a clap flag in `cli/src/main.rs` or a flag `cli/src/run.rs` parses; an MCP tool name in inline code isn't in `cli/src/mcp.rs` or `cli/src/op_mcp.rs`; the CLI reference page misses a flag or lists one that doesn't exist; the MCP tools page misses a tool; an install command isn't in the README; a page lacks a title or description, or is `.mdx`. It also holds the colour rules of D-W21. `website.yml` gains `cli/src/main.rs`, `cli/src/run.rs` and `cli/src/op_mcp.rs` in its `paths`, so a CLI change re-checks the docs. |
 | D-W26 | Budgets for docs pages | Lighthouse mobile on `/docs/` and the longest page: Performance ≥ 95, Accessibility, Best Practices and SEO 100, CLS ≤ 0.02. JavaScript: Starlight's own scripts (search dialog, table of contents, mobile menu, theme) up to **25 KB gzip** on first load; Pagefind's UI and index load only when search opens and don't count. CSS ≤ 30 KB gzip. One font file, the same as the landing page. axe: 0 violations in both themes. Hallmark sloplint's static gates on `website/src` and its render tier on every docs page. |
 | D-W27 | Markdown twin from the page | Every docs page has **Copy as Markdown** and **Copy URL for Agents** under the title (`PageTitle` override), small quiet secondary buttons in the design system (13 px text, 32 px high), each with a 14 px square icon after the label (copy, link) that turns into a check for 2 s after a copy. Markdown is **fetched from the twin on click**, not embedded: the longest twin is 14 KB, which would grow every page's HTML for a click few make; the twin is same-origin, already built and cached. A `ClipboardItem` built from the fetch keeps Safari's user-gesture rule; `writeText` is the fallback. The link is the absolute twin URL, the same as the `<link rel="alternate" type="text/markdown">`. Without JavaScript both are links to the twin; `<copy-page>` swaps in buttons of the same size (no layout shift). A polite live region says "Markdown copied." or "URL copied." for 2 s; a failure stays, in `--error`, with a link to the file. `check-dist.mjs` fails on a docs page without both controls or whose link isn't its own built twin. Not on `/`. |
+| D-W28 | Agent links in the docs footer | A `Footer` override keeps Starlight's footer (edit link, pagination) and adds one row of plain links under a hairline: **For agents** (the page's own twin, D-W24), **llms.txt** and **llms-full.txt** (D-W16). Muted body-face labels, `--accent` on hover, the shared `:focus-visible` ring; no JavaScript. The landing footer's Project column links the same two files. `check-dist.mjs` fails on a page whose footer misses one or links a file not in `dist/`. |
 
 ### Phase 6: docs site
 
@@ -972,6 +979,17 @@ the landing page is.
     Lighthouse mobile on `/docs/` 100 in all four, CLS 0; sloplint
     `--render --scope app` 0 FAIL, the same waived REFLEX 26b. The script
     is 0.7 KB gzip.
+  - Later change (after launch): the docs footer gains a row of links
+    for agents (D-W28): this page's twin, `llms.txt` and `llms-full.txt`,
+    in `src/components/docs/Footer.astro` (Starlight's `Footer` wrapped,
+    so the edit link and pagination stay) with styles in `docs.css`.
+    Starlight's footer had no links of ours before. `check-dist.mjs`
+    checks the row on all 15 docs pages and the two links on the landing
+    footer, and that each target is in `dist/`; the link checker visits
+    `/llms.txt` and `/llms-full.txt` (61 checked). Checked: `build:ci`
+    passes; axe-core 4.14.1 on `/` and `/docs/install/`, dark and light,
+    1440 and 390 px, 8 runs, 0 violations; without JavaScript the row
+    shows its three links.
 - [x] **6.5** Point the landing page at the docs: masthead "Docs" to
   `/docs/`, the footer's Docs column to docs pages, `agentDocs` to the
   skill and the raw README; README's Docs list links the site.

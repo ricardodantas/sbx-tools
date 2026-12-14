@@ -1,0 +1,27 @@
+---
+// Starlight's footer (edit link, pagination), then one row of links for
+// agents (D-W28): this page's Markdown twin (D-W24), llms.txt and
+// llms-full.txt (D-W16). Plain links, so they work without JavaScript.
+import Default from "@astrojs/starlight/components/Footer.astro";
+import { docsTwinPath } from "../../lib/docs";
+
+const { entry } = Astro.locals.starlightRoute;
+const links = [
+  { label: "For agents", href: docsTwinPath(entry.id) },
+  { label: "llms.txt", href: "/llms.txt" },
+  { label: "llms-full.txt", href: "/llms-full.txt" },
+] as const;
+---
+
+<Default />
+<nav class="sbx-agent-links" aria-label="For agents">
+  <ul>
+    {
+      links.map(({ label, href }) => (
+        <li>
+          <a href={href}>{label}</a>
+        </li>
+      ))
+    }
+  </ul>
+</nav>

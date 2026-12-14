@@ -10,7 +10,8 @@
 // sitemap, when the font preload doesn't match the @font-face URL, when a
 // host path leaks into the output, or when a docs code block's copy button
 // would copy the `$ ` prompt (D-W23), or when a docs page lacks "Copy as
-// Markdown" or "Copy URL for Agents" for its own twin (D-W27).
+// Markdown" or "Copy URL for Agents" for its own twin (D-W27), or when a
+// page's footer doesn't link llms.txt and llms-full.txt (D-W28).
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { join, relative, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -141,6 +142,24 @@ for (const page of docsPages) {
   if (!/data-status[^>]*aria-live="polite"|aria-live="polite"[^>]*data-status/.test(html)) fail(`${page}: the copy status is not aria-live`);
 }
 if (htmlPages.some((p) => !docsPages.includes(p) && read(p).includes("<copy-page"))) fail("<copy-page> outside the docs");
+
+// 9. agents find llms.txt and llms-full.txt from every page's footer (D-W28):
+// the landing footer, and on docs pages a row with the page's own twin
+for (const page of htmlPages) {
+  const html = read(page);
+  const isDocs = docsPages.includes(page);
+  const row = isDocs ? /<nav class="sbx-agent-links"[\s\S]*?<\/nav>/.exec(html)?.[0] : /<footer[\s\S]*?<\/footer>/.exec(html)?.[0];
+  if (!row) {
+    fail(`${page}: no ${isDocs ? "agent links row in the footer" : "footer"}`);
+    continue;
+  }
+  const want = ["/llms.txt", "/llms-full.txt"];
+  if (isDocs) want.push(`/${page.replace(/\/index\.html$/, ".md")}`);
+  for (const href of want) {
+    if (!row.includes(`href="${href}"`)) fail(`${page}: the footer doesn't link ${href}`);
+    else if (!files.includes(href.slice(1))) fail(`${page}: the footer links ${href}, which is not in dist/`);
+  }
+}
 
 if (failures.length) {
   for (const f of failures) console.error(`check-dist: ${f}`);

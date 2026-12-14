@@ -222,6 +222,9 @@ export const footer = {
         { label: "Source", href: REPO_URL },
         // The home page's Markdown twin (D-W15), for agents that read the footer.
         { label: "For agents", href: pages.home.markdownPath },
+        // The site index and every page in one file, for agents (D-W16).
+        { label: "llms.txt", href: "/llms.txt" },
+        { label: "llms-full.txt", href: "/llms-full.txt" },
         { label: "Apache-2.0", href: `${BLOB}/LICENSE` },
         { label: "Ricardo Dantas", href: site.author.url },
       ],

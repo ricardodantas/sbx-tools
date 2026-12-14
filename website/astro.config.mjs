@@ -52,6 +52,7 @@ export default defineConfig({
         Head: "./src/components/docs/Head.astro",
         SiteTitle: "./src/components/docs/SiteTitle.astro",
         PageTitle: "./src/components/docs/PageTitle.astro",
+        Footer: "./src/components/docs/Footer.astro",
       },
       expressiveCode: {
         themes: codeThemes,
