@@ -1,0 +1,63 @@
+---
+// The docs header's title (D-W22): the landing page's mark and wordmark,
+// linking home, then "docs", linking to the docs' start. Drawn with the
+// docs' own CSS variables, since docs pages don't load Tailwind.
+import { site } from "../../data/site";
+---
+
+<span class="site-title">
+  <a href="/" class="home">
+    <svg viewBox="4 4 24 24" width="28" height="28" aria-hidden="true">
+      <path d="M4 4H12V8H8V24H12V28H4Z M28 4H20V8H24V24H20V28H28Z" class="mark-brackets"></path>
+      <rect x="13" y="14" width="6" height="10" class="mark-cursor"></rect>
+    </svg>
+    <span class="wordmark" translate="no">{site.name}</span>
+  </a>
+  <a href="/docs/" class="section">docs</a>
+</span>
+
+<style>
+  .site-title {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  a {
+    text-decoration: none;
+  }
+  .home {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--sl-color-white);
+  }
+  svg {
+    flex: none;
+  }
+  .mark-brackets {
+    fill: var(--ink-2);
+  }
+  .mark-cursor {
+    fill: var(--accent);
+  }
+  .wordmark {
+    font-size: var(--sl-text-xl);
+    font-weight: 500;
+    font-stretch: 112.5%;
+    letter-spacing: -0.02em;
+    line-height: 1;
+  }
+  .section {
+    padding-inline-start: 0.5rem;
+    border-inline-start: 1px solid var(--sl-color-hairline);
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-sm);
+    font-stretch: 87.5%;
+  }
+  a:hover .wordmark,
+  .section:hover {
+    color: var(--sl-color-text-accent);
+  }
+</style>

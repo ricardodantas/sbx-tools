@@ -7,7 +7,7 @@ Four workflows, all in `.github/workflows/`:
 | [`ci.yml`](../.github/workflows/ci.yml) | pull requests that change `kits/`, `templates/` or `shared/` | checks, image builds, size budgets |
 | [`release.yml`](../.github/workflows/release.yml) | push to `main` that changes `kits/` or `templates/` | releases each changed image with the next minor version |
 | [`cli-release.yml`](../.github/workflows/cli-release.yml) | push to `main` that changes `cli/` | tests the CLI; releases it when `cli/Cargo.toml` has a new version |
-| [`website.yml`](../.github/workflows/website.yml) | pull requests and pushes to `main` that change `website/`, `README.md`, `install.sh`, `sbxenv.yaml` or `cli/src/mcp.rs` | builds and checks https://sbxtools.dev; deploys it to GitHub Pages from `main` |
+| [`website.yml`](../.github/workflows/website.yml) | pull requests and pushes to `main` that change `website/`, `README.md`, `install.sh`, `sbxenv.yaml`, `cli/src/main.rs`, `cli/src/run.rs`, `cli/src/mcp.rs` or `cli/src/op_mcp.rs` | builds and checks https://sbxtools.dev; deploys it to GitHub Pages from `main` |
 
 Tags, GHCR pushes, the Homebrew tap and crates.io are written only by these
 workflows.
@@ -146,17 +146,20 @@ Runs on pull requests that change a kit, a template or `shared/`:
 
 Builds the site in `website/` and publishes it to GitHub Pages at
 https://sbxtools.dev. Design and decisions:
-[website-plan.md](website-plan.md) (D-W12, D-W13).
+[website-plan.md](website-plan.md) (D-W12, D-W13; the docs at `/docs/`,
+D-W18 to D-W26).
 
 - **Triggers.** Pull requests and pushes to `main` whose paths include
   `website/**`, `.github/workflows/website.yml`, `README.md`, `install.sh`,
-  `sbxenv.yaml` or `cli/src/mcp.rs`, plus `workflow_dispatch`. A change
-  only under `website/` starts no other workflow. `install.sh` and
-  `cli/src/mcp.rs` also start `cli-release.yml`, so the CLI is tested and
-  the page re-checked.
+  `sbxenv.yaml`, `cli/src/main.rs`, `cli/src/run.rs`, `cli/src/mcp.rs` or
+  `cli/src/op_mcp.rs`, plus `workflow_dispatch`. A change only under
+  `website/` starts no other workflow. `install.sh` and the `cli/src/`
+  files also start `cli-release.yml`, so the CLI is tested and the pages
+  re-checked (the docs name its commands, flags and MCP tools).
 - **`build`** runs on every trigger: `withastro/action` in `website/` with
   `pnpm run build:ci`. That runs `astro check`, the content check, the
-  build, `check-dist` (Markdown twins, `llms.txt` links, sitemap,
+  docs check (`check-docs.mjs`: commands, flags and MCP tools against the
+  CLI source, design-system colours), the build, `check-dist` (Markdown twins, `llms.txt` links, sitemap,
   `robots.txt`, font preload, no host paths) and the link check, then
   uploads `website/dist/` as the Pages artifact.
 - **`deploy`** runs only on a push or `workflow_dispatch` on `main`, after

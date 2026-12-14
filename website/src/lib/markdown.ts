@@ -88,11 +88,20 @@ export function homeMarkdown(): string {
   return `${parts.join("\n\n")}\n`;
 }
 
-/** Every page with a Markdown twin, for llms.txt and llms-full.txt. */
+/** Every landing page with a Markdown twin, for llms.txt and llms-full.txt. */
 const markdownPages = [{ meta: pages.home, render: homeMarkdown }] as const;
 
+/** A docs page as llms.txt and llms-full.txt need it (src/lib/docs.ts). */
+export interface DocsPageMarkdown {
+  title: string;
+  description: string;
+  /** The twin's path, such as /docs/install.md */
+  markdownPath: string;
+  markdown: string;
+}
+
 /** llms.txt, following https://llmstxt.org: H1, summary quote, then link lists. */
-export function llmsTxt(): string {
+export function llmsTxt(docs: readonly DocsPageMarkdown[]): string {
   const parts = [
     `# ${site.name}`,
     `> ${pages.home.description}`,
@@ -100,16 +109,20 @@ export function llmsTxt(): string {
     "## Pages",
     markdownPages.map((p) => `- [${p.meta.title}](${absolute(p.meta.markdownPath)}): ${p.meta.description}`).join("\n"),
     "## Docs",
-    agentDocs.map((d) => `- [${d.label}](${d.href}): ${d.what}`).join("\n"),
+    docs.map((d) => `- [${d.title}](${absolute(d.markdownPath)}): ${d.description}`).join("\n"),
     "## Optional",
-    [`- [Source code](${REPO_URL}): the repository on GitHub`, `- [Releases](${REPO_URL}/releases): CLI binaries and checksums`].join("\n"),
+    [
+      ...agentDocs.map((d) => `- [${d.label}](${d.href}): ${d.what}`),
+      `- [Source code](${REPO_URL}): the repository on GitHub`,
+      `- [Releases](${REPO_URL}/releases): CLI binaries and checksums`,
+    ].join("\n"),
   ];
   return `${parts.join("\n\n")}\n`;
 }
 
-/** llms-full.txt: every page's Markdown, one after another. */
-export function llmsFullTxt(): string {
-  return markdownPages.map((p) => p.render()).join("\n---\n\n");
+/** llms-full.txt: the landing page's Markdown, then every docs page's, one after another. */
+export function llmsFullTxt(docs: readonly DocsPageMarkdown[]): string {
+  return [...markdownPages.map((p) => p.render()), ...docs.map((d) => d.markdown)].join("\n---\n\n");
 }
 
 export const markdownHeaders = { "Content-Type": "text/markdown; charset=utf-8" } as const;

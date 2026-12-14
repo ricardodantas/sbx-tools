@@ -1,6 +1,6 @@
 # Plan: the sbxtools.dev website
 
-Status: **built**, live at https://sbxtools.dev since 2026-12-14 (PR #1).
+Status: the landing page is **built**, live at https://sbxtools.dev since 2026-12-14 (PR #1). The docs site (Phases 6 and 7) is **built**; Phase 8 (shipping it) is next.
 Written 2026-12-14. Versions, DNS and the Pages settings below were
 checked that day; each phase's result is recorded under its box.
 
@@ -742,3 +742,217 @@ stay out of the repo.
 2. **Brand files.** Commit the avatar, social header and transparent mark
    to `docs/assets/brand/` for future posts? This plan leaves them out
    because neither the site nor the README uses them.
+
+## Docs site (Starlight)
+
+Added 2026-12-14. The masthead's "Docs" link and the footer's Docs column
+pointed at Markdown files on GitHub. This section replaces them with a
+documentation site at https://sbxtools.dev/docs/, built with
+[Starlight](https://starlight.astro.build) inside the same Astro project,
+styled with the site's design system, and readable by agents the same way
+the landing page is.
+
+### Checked on 2026-12-14 (docs)
+
+- **Versions.** `@astrojs/starlight` 0.43.3 (latest; peer `astro ^7.2.10`,
+  so Astro 7.5.1 fits). `@astrojs/starlight-tailwind` 5.0.0 (Tailwind 4).
+  `starlight-llms-txt` 0.12.0 (by a Starlight maintainer, peer Starlight
+  ≥ 0.41). Pagefind comes with Starlight (`pagefind` ^1.5.2).
+- **Peer conflict.** Starlight 0.43.3 depends on
+  `@astrojs/markdown-satteri` ^0.4, and the `@astrojs/mdx` it pulls in
+  resolves to 8.2.0, which wants ^0.5 (Astro 7.5.1 itself is on 0.5).
+  `pnpm peers check` fails. The fix upstream is
+  withastro/starlight#4397 (open). Until it ships, `@astrojs/mdx` is pinned
+  to 8.1.6, the last version whose peer range is ^0.4, in
+  `website/pnpm-workspace.yaml`'s `overrides`.
+- **Existing project, subpath.** Starlight's manual setup (Context7,
+  `/withastro/starlight`, "Use Starlight at a subpath") puts the content in
+  a subfolder of `src/content/docs/` to get a URL prefix:
+  `src/content/docs/docs/**` builds to `/docs/**`. The collection is
+  `docs` with `docsLoader()` and `docsSchema()` in `src/content.config.ts`.
+  Starlight injects a `[...slug]` route; `src/pages/index.astro` keeps `/`
+  because a static route beats a rest route. It also injects a 404 route
+  unless `disable404Route: true`, which keeps ours.
+- **Sitemap.** Starlight adds `@astrojs/sitemap` only when it isn't already
+  configured (`dist/index.js`, `allIntegrations.find(...)`), so ours, with
+  its filter, stays in charge and lists the docs pages.
+- **Prefetch.** Starlight sets Astro's `prefetch` to `prefetchAll` unless
+  the config sets it, which would add a prefetch script to the landing page
+  too. `astro.config.mjs` sets `prefetch: false`: the landing page ships
+  no new JS, and docs pages are small enough not to need it.
+- **Tailwind's scan.** Tailwind 4 scans every source file, so words in the
+  docs pages and scripts (`block`, `inline`, `relative`) added utilities to
+  the landing page's CSS. `global.css` lists the docs folders and scripts
+  under `@source not`; the landing CSS is byte-identical to main's.
+- **Content cache.** Astro caches rendered Markdown in
+  `node_modules/.astro`, keyed by content, so an Expressive Code config
+  change (theme, plugin) doesn't show until `rm -rf node_modules/.astro`.
+  CI builds from scratch, so only local builds see it.
+- **Expressive Code frames.** With `useStarlightUiThemeColors`, Starlight
+  writes its own frame colours (and window-dot opacity 0.75) into each
+  theme, and those beat the global `styleOverrides.frames`. The design
+  system's frame settings go in through `customizeTheme`, which Starlight
+  calls after its own.
+- **Spike.** A two-page spike built `/docs/`, `/docs/guides/x/`, their
+  twins (`/docs.md`, `/docs/guides/x.md`) from one endpoint, and the
+  landing page byte-for-byte as before; `check-dist` failed the docs pages
+  for the missing alternate link and font preload, as it should.
+- **Design system.** The docs follow the **"sbx-tools design system"**
+  artifact (claude.ai, slug `86b02a57-5850-4bd3-8e77-c13d866f0511`): its
+  tokens (dark = the landing page's `global.css` values, light = its
+  reading theme), its Starlight mapping and its component specs (DocsHeader,
+  Sidebar, TableOfContents, PageTitle, Prose, CodeBlock, Tabs, Aside,
+  Steps, LinkCard, Table, Badge, Pagination). Every Starlight selector it
+  names (`.sidebar-content`, `.group-label .large`, `starlight-tabs`,
+  `.starlight-aside--*`, `.starlight-aside__title`, `.sl-link-card`,
+  `.pagination-links`, `.sl-steps`, `.sl-badge`, `site-search`,
+  `starlight-theme-select`, `starlight-toc`) exists in Starlight 0.43.3.
+
+### Decisions (docs)
+
+| # | Question | Decision |
+| --- | --- | --- |
+| D-W18 | Where the docs live | **Starlight in the same Astro project, under `/docs/`**, from `website/src/content/docs/docs/`. One build, one deploy, one domain, one sitemap; the landing page and its checks don't change. A second Astro project would duplicate the fonts, tokens, checks and workflow. Starlight is the documented Astro docs framework, and it brings the sidebar, table of contents, search, pagination, edit links, light and dark themes and accessible components. `disable404Route: true` keeps our 404; `prefetch: false` keeps the landing page's JS as it was. |
+| D-W19 | Information architecture | Four sidebar groups, in this order. **Start here:** Overview (`/docs/`), Install, Quick start. **Guides:** Running agents (claude, omp, agy, codex), Projects and `sbxenv.yaml`, The mise kit, Config sync and secrets, Delegation (MCP), 1Password for agents. **Reference:** CLI commands and flags, MCP tools, `sbxenv.yaml`, Templates (omp, agy). **Project:** How releases work, Contributing (links to the design docs on GitHub). The sidebar is written out in `src/data/docs-nav.ts`, not autogenerated, so the order is deliberate; `getDocs()` fails the build when a page and the sidebar disagree. |
+| D-W20 | Content source | **User docs written for the site**, from the README, `docs/config-sync.md`, `docs/kits/mise.md`, `docs/templates/*.md`, `docs/1password-mcp.md`, `skills/sbx-tools/SKILL.md` and the clap help in `cli/src/main.rs`. Each page answers one user task; build details (Dockerfile stages, digests, sizes, descriptor internals) stay in the repo's `docs/`, which remain the contributor and design docs, linked from the Contributing page. The README keeps its install and usage sections; its Docs list gains a link to the site. Pages are plain `.md` (no MDX): titles of seven words or fewer, descriptions of twelve or fewer (the design system's PageTitle rule). |
+| D-W21 | Styling | **The sbx-tools design system, in plain CSS on Starlight's `--sl-*` variables.** `src/styles/docs-tokens.css` holds the design system's colour tokens for both themes and is the only file with literal colours; `src/styles/docs.css` maps them onto `--sl-*` and adds the rules variables can't reach (heading width, dotted links, focus ring, asides, sidebar, table of contents, tables, square corners, reduced motion). Both go in `customCss` after the Fontsource file. Not `@astrojs/starlight-tailwind`: the site's `global.css` resets Tailwind's theme (`--*: initial`) and styles bare elements in `@layer base`, which would fight Starlight's own layers, and the docs need no utility classes. Starlight follows the system theme, with its theme select: dark is the landing page's Terminal palette, light is the design system's reading theme. `scripts/check-docs.mjs` fails when a dark token differs from `global.css` (`warn`, for cautions, is the design system's one new token), when the light block names different tokens, or when `docs.css` or a docs component writes a literal colour. Font: Martian Mono Variable everywhere (`--sl-font`, `--sl-font-mono`), headings at 112.5% width, body 87.5%, the table of contents 75%; the same Fontsource file as the landing page, preloaded. Weights 400, 500 and 600 only. Its OFL licence ships at `/licenses/martian-mono-OFL.txt`, linked from the Contributing page. |
+| D-W22 | Shared chrome | Override Starlight's `SiteTitle` with the sbx-tools mark and wordmark plus a "docs" tag (the landing page's `Logo` drawn with the tokens, since docs pages don't load Tailwind); `PageTitle` to show the frontmatter description under the title (Starlight keeps it in `<meta>` only); and `Head` to add the Markdown alternate link, the font preload and the PNG favicons. `editLink.baseUrl` points at `website/src/content/docs/` on GitHub. `social` has the GitHub link. The header keeps Starlight's search and theme select. The landing page's masthead "Docs" link and the footer's Docs column point at `/docs/` pages. |
+| D-W23 | Code blocks | Expressive Code with two themes built from `docs-tokens.css` in `src/lib/code-theme.ts` (tinycolor has no `oklch()`, so tokens become hex): comments `muted`, keys `ink-2`, strings `accent`, the rest `ink`, on `paper-2`. Frames per the design system's CodeBlock, set through `customizeTheme` (see "Checked"): square, no shadow, no window dots, title bars and tabs from the tokens; a terminal block shows its title bar only when it has a title. `console` blocks get the copy button, and our plugin `src/lib/code-copy.ts` makes it copy the commands only: `$ ` prompts, comments and output are left out, `\` continuations kept (Expressive Code alone copies the prompt). It also names each code block (`aria-label`, from its first command), because Expressive Code makes a block that scrolls a `region` landmark and axe wants landmarks told apart. `check-dist` fails a page whose copy text starts with `$ `. |
+| D-W24 | Agent output for the docs | **Our own endpoints, like D-W15 and D-W16, not `starlight-llms-txt`.** That plugin injects `/llms.txt` and `/llms-full.txt` itself, which would clash with the existing endpoints that also cover the landing page, and it writes no per-page Markdown. Instead: (1) one endpoint, `src/pages/[...slug].md.ts`, writes every docs page's Markdown twin at its path plus `.md` (`/docs/` is `/docs.md`, `/docs/install/` is `/docs/install.md`), from the entry's own source: the title as H1, the description as a quote, then the body with site links made absolute and Starlight's `:::note`/`tip`/`caution`/`danger` asides turned into `> **Title:**` quotes. (2) `llms.txt` gains a `## Docs` list with every docs twin and its description, in sidebar order, and keeps the agent skill and the raw README under Optional; `llms-full.txt` appends every docs page after the home page. (3) Each docs page's head has the `rel="alternate" type="text/markdown"` link. `check-dist` already fails a page without a twin or the link. |
+| D-W25 | Checking the docs against the code | A separate script, `scripts/check-docs.mjs`, run by `pnpm check` after `check-content.mjs`. It reads every docs page and fails when: an `sbx-tools <command> [subcommand]` names a command that isn't in `cli/src/main.rs`'s `Cmd` or `OpMcpAction`; a `--flag` on an `sbx-tools` line isn't a clap flag in `cli/src/main.rs` or a flag `cli/src/run.rs` parses; an MCP tool name in inline code isn't in `cli/src/mcp.rs` or `cli/src/op_mcp.rs`; the CLI reference page misses a flag or lists one that doesn't exist; the MCP tools page misses a tool; an install command isn't in the README; a page lacks a title or description, or is `.mdx`. It also holds the colour rules of D-W21. `website.yml` gains `cli/src/main.rs`, `cli/src/run.rs` and `cli/src/op_mcp.rs` in its `paths`, so a CLI change re-checks the docs. |
+| D-W26 | Budgets for docs pages | Lighthouse mobile on `/docs/` and the longest page: Performance ≥ 95, Accessibility, Best Practices and SEO 100, CLS ≤ 0.02. JavaScript: Starlight's own scripts (search dialog, table of contents, mobile menu, theme) up to **25 KB gzip** on first load; Pagefind's UI and index load only when search opens and don't count. CSS ≤ 30 KB gzip. One font file, the same as the landing page. axe: 0 violations in both themes. Hallmark sloplint's static gates on `website/src` and its render tier on every docs page. |
+
+### Phase 6: docs site
+
+- [x] **6.1** Install Starlight 0.43.3 (exact), pin `@astrojs/mdx` (see
+  "Checked"), add `src/content.config.ts`, the Starlight integration
+  (`disable404Route`, sidebar per D-W19, `editLink`, `social`,
+  `customCss`, component overrides) and the twin endpoint.
+  Result: `pnpm install --frozen-lockfile` and `pnpm peers check` ("No peer
+  dependency issues found") pass with the `@astrojs/mdx` 8.1.6 override.
+  `prefetch: false` and the `@source not` lines keep the landing page's JS
+  and CSS exactly as on main (the CSS file is byte-identical,
+  `Base.CcX7ezul.css`; the HTML differs only in the Docs links).
+- [x] **6.2** Write the theme (D-W21), the `SiteTitle`, `PageTitle` and
+  `Head` overrides (D-W22) and the Expressive Code themes and copy plugin
+  (D-W23).
+  Result: `docs-tokens.css` and `docs.css` follow the design system's
+  Starlight mapping and component specs. Asides carry a typed glyph
+  (`[i]` `[+]` `[!]` `[x]`), the title word and their own border (solid,
+  accent, dashed, 2px); the current page is in inverse video; the table of
+  contents marks the current heading with an accent block. Deviations from
+  the design system, each for a check: table names wrap instead of staying
+  on one line (a scrolling table fails axe `scrollable-region-focusable`;
+  the 1Password troubleshooting table's first column holds long error
+  text), the search button's Ctrl K hint is hidden (visible text outside
+  the button's accessible name fails WCAG 2.5.3; `aria-keyshortcuts`
+  still announces it), and untitled terminal frames drop the empty title
+  bar. `data-code` on every `console` block holds the commands without
+  `$ `.
+- [x] **6.3** Write the pages (D-W19, D-W20).
+  Result: 15 pages, all plain Markdown, in the sidebar order of D-W19.
+  Headings were shortened to fit the 225px table-of-contents column
+  ("Install script", "Claude and MCP servers", "Several servers", "How
+  secrets stay safe", "Delegation (mcp)", "1Password (op-mcp)") and
+  descriptions to twelve words or fewer.
+- [x] **6.4** Agent output and checks: the twin endpoint (D-W24),
+  `llms.txt` and `llms-full.txt`, `check-docs.mjs` (D-W25), and the
+  `website.yml` paths.
+  Result: 15 twins, each starting with its H1, with no `:::` or
+  component left; `llms.txt` lists all 15 in sidebar order;
+  `llms-full.txt` holds the home page and every docs page. `check-docs`
+  reads 8 commands, 35 flags and 13 MCP tools from the source. On scratch
+  copies it failed, as it should, on `sbx-tools run omp --turbo`,
+  `sbx-tools teleport`, `sbx-tools op-mcp remove`, `op_read_secret`,
+  `brew install someone/tap/sbx-tools`, a made-up `--fake-flag` row in the
+  CLI reference, the CLI reference without `--rex`, a dark token changed
+  from its `global.css` value, a token with no light value, and literal
+  `#ff0000` and `oklch()` colours in `docs.css`.
+- [x] **6.5** Point the landing page at the docs: masthead "Docs" to
+  `/docs/`, the footer's Docs column to docs pages, `agentDocs` to the
+  skill and the raw README; README's Docs list links the site.
+  Result: done; `AGENTS.md` and `docs/release-workflow.md` describe the
+  docs, `check-docs` and the new `website.yml` paths.
+
+Acceptance:
+
+- [x] `pnpm install --frozen-lockfile && pnpm run build:ci` passes, and
+  `pnpm peers check` reports no issues. (`astro check` 0 errors, 0
+  warnings, 0 hints; `check-content`, `check-docs` and `check-dist` ok;
+  `links: ok, 60 checked`.)
+- [x] `/`, `/index.md`, `/llms.txt`, `/llms-full.txt` and `/404` work as
+  before; the landing page's checks and budgets still pass (Lighthouse
+  mobile on `/`: 100 in all four, CLS 0; axe 0 violations).
+- [x] Every page in D-W19 builds, has a `.md` twin that starts with its H1
+  and has no component syntax left, and carries the alternate link;
+  `llms.txt` lists every twin, and `llms-full.txt` contains every docs
+  page.
+- [x] The sitemap lists `/`, `/docs/` and every docs page (16 URLs), and
+  nothing else.
+- [x] The docs check passes, and fails on scratch copies with a made-up
+  flag, subcommand, tool name and colour (see 6.4).
+- [x] `pnpm run links` passes over the docs (internal links, anchors and
+  the twins).
+- [x] Search finds "allow-root" (6 results, Delegation and MCP tools) and
+  "op_describe_item" (4 results, 1Password and MCP tools) in `pnpm
+  preview`.
+
+### Phase 7: docs quality gates
+
+- [x] **7.1** Hallmark sloplint on `website/src` (static gates) and
+  `--render --scope app` on every docs page.
+  Result: static gates clean (21 files). The render tier first flagged
+  table-of-contents entries wrapping (49a; fixed with shorter headings and
+  the 75% width), CLI table links wrapping at 320px (49b; fixed by keeping
+  first-column links whole), four font weights (F19; now 400/500/600),
+  heads nearer the text above than below (71; 2em above h2 and h3, and no
+  empty title bar under them), a squeezed tool-name column (F17) and stub
+  heading lines (F26; `text-wrap: balance`). Now clean on all 15 pages:
+  0 FAIL, 0 REFLEX, 0 WARN, no waivers.
+- [x] **7.2** axe (WCAG 2.2 A/AA plus best practice) on every docs page,
+  `/` and `/404`, in the dark and the light theme, at 1440px and 390px.
+  Result: first runs flagged the site title's link name, the search
+  button's Ctrl K text, unnamed code-block regions, an empty table header
+  and scrolling tables; all fixed. 68 runs, 0 violations.
+- [x] **7.3** Lighthouse mobile on `/docs/` and the longest page
+  (`/docs/guides/1password/`), and the D-W26 sizes.
+  Result: both 100 in Performance, Accessibility, Best Practices and SEO;
+  CLS 0, TBT 0 ms, LCP 0.9 s and 1.7 s; 98 and 101 KB transferred. First
+  load of `/docs/`, gzip: JS 3.4 KB (Search 1.7, Expressive Code 1.2,
+  mobile and desktop table of contents 0.6) plus the shared chunks they
+  import, well under 25 KB; CSS 17.5 KB (Starlight and the theme 13.6,
+  Expressive Code 3.9), under 30 KB, plus 1.0 KB print CSS. One font file.
+- [x] **7.4** `scripts/test`.
+  Result: "all checks passed": shellcheck, actionlint, shared copies, the
+  CLI (Rust tests and the `tests/*.test.sh` suites, 0 failed) and
+  `sbx kit validate` on the mise kit and both templates.
+
+Acceptance:
+
+- [x] sloplint: 0 FAIL; every REFLEX fixed (none waived).
+- [x] axe: 0 violations in both themes.
+- [x] Lighthouse and sizes within D-W26.
+- [x] `scripts/test` passes.
+
+### Phase 8: ship the docs
+
+- [x] **8.1** Open a PR. `website.yml` runs, as `build`; the PR also
+  touches `README.md`, so no other workflow starts unless `cli/` changed.
+  Result: PR #7. Checks: `website.yml` `build` passed (24 s), `deploy`
+  skipped, plus the WIP app. No other workflow ran.
+- [ ] **8.2** Merge. `deploy` publishes.
+
+Acceptance:
+
+- `https://sbxtools.dev/` is unchanged apart from the Docs links, and
+  `https://sbxtools.dev/index.md` still answers 200.
+- `https://sbxtools.dev/docs/` and every page in D-W19 answer 200, in the
+  dark and the light theme.
+- `curl -sI https://sbxtools.dev/docs.md` and
+  `https://sbxtools.dev/docs/install.md` answer 200 with `text/markdown`.
+- `https://sbxtools.dev/llms.txt` lists the docs twins, and each link
+  answers 200.
+- `https://sbxtools.dev/sitemap-0.xml` lists the docs pages.
+- `https://sbxtools.dev/licenses/martian-mono-OFL.txt` answers 200.
+- Search works on the live site ("allow-root", "op_describe_item").
+- Lighthouse on the live `/docs/` meets D-W26.

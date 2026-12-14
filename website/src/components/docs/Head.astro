@@ -1,0 +1,17 @@
+---
+// Starlight's head, plus what every page of the site carries (D-W22): the
+// Markdown twin link (D-W24) and the preload of the one font file (D-W5).
+import Default from "@astrojs/starlight/components/Head.astro";
+import fontUrl from "@fontsource-variable/martian-mono/files/martian-mono-latin-wdth-normal.woff2?url";
+import { SITE_URL } from "../../data/site";
+import { docsTwinPath } from "../../lib/docs";
+
+const { entry } = Astro.locals.starlightRoute;
+const markdownUrl = new URL(docsTwinPath(entry.id), Astro.site ?? SITE_URL).href;
+---
+
+<Default />
+<link rel="alternate" type="text/markdown" href={markdownUrl} title={`${entry.data.title} (Markdown)`} />
+<link rel="preload" href={fontUrl} as="font" type="font/woff2" crossorigin />
+<link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />

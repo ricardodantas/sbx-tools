@@ -7,3 +7,7 @@ overrides:
   "css-what@<8.1.0": "^8.1.0" # GHSA-4x64-245j-54h4
   "glob@<14.0.6": "^14.0.6" # GHSA-c6wh-w8c3-cv3g
   "minimatch@<11.0.10": "^11.0.10" # GHSA-c859-jr93-m5j4
+  # Starlight 0.43.3 depends on @astrojs/markdown-satteri ^0.4, while
+  # @astrojs/mdx 8.2 wants ^0.5. 8.1.6 is the last mdx whose peer matches
+  # Starlight's. Drop once withastro/starlight#4397 ships.
+  "@astrojs/mdx": "8.1.6"

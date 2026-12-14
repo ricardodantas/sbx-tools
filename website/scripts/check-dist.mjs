@@ -7,8 +7,9 @@
 // Fails when an HTML page lacks its Markdown twin or the <link rel="alternate">
 // to it, when llms.txt links a sbxtools.dev URL that isn't in dist/, when the
 // sitemap lists anything but HTML pages, when robots.txt doesn't name the
-// sitemap, when the font preload doesn't match the @font-face URL, or when a
-// host path leaks into the output.
+// sitemap, when the font preload doesn't match the @font-face URL, when a
+// host path leaks into the output, or when a docs code block's copy button
+// would copy the `$ ` prompt (D-W23).
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { join, relative, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -96,6 +97,12 @@ for (const page of htmlPages) {
 for (const f of files.filter((f) => /\.(html|md|txt|xml|css|js)$/.test(f))) {
   const m = /\/(Users|home)\/(?!agent\b)[A-Za-z]/.exec(read(f));
   if (m) fail(`${f}: contains a host path (${m[0]}…)`);
+}
+
+// 7. a console block's copy button copies commands, not the "$ " prompt (D-W23)
+for (const page of htmlPages) {
+  const prompted = /data-code="\$ /.exec(read(page));
+  if (prompted) fail(`${page}: a copy button copies the "$ " prompt; is the copy plugin in astro.config.mjs?`);
 }
 
 if (failures.length) {

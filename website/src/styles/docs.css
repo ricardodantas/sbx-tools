@@ -1,0 +1,427 @@
+/* Hallmark · shape: docs (Starlight) · genre: modern-minimal · theme: Terminal, the "sbx-tools design system" artifact (dark = global.css tokens, light reading variant) · nav: Starlight header, sidebar and table of contents · v2.0.0 */
+/*
+ * The docs theme (D-W21): the sbx-tools design system mapped onto Starlight.
+ * Colours come from docs-tokens.css as var()s only; scripts/check-docs.mjs
+ * fails on a literal colour here. Unlayered, so it wins over Starlight's
+ * layered styles without !important. Selectors checked against
+ * @astrojs/starlight 0.43.3; re-check them when Starlight is bumped.
+ */
+
+/* 1. Starlight variables. They point at the tokens, so one block serves both themes. */
+:root {
+  /* Gray scale, Starlight's dark order (gray-1 brightest, black = page). */
+  --sl-color-white: var(--ink);
+  --sl-color-gray-1: var(--ink);
+  --sl-color-gray-2: var(--ink-2);
+  --sl-color-gray-3: var(--muted);
+  --sl-color-gray-4: var(--rule-2);
+  --sl-color-gray-5: var(--rule);
+  --sl-color-gray-6: var(--paper-2);
+  --sl-color-gray-7: var(--paper-2);
+  --sl-color-black: var(--paper);
+
+  --sl-color-accent-low: var(--accent-wash);
+  --sl-color-accent: var(--accent);
+  --sl-color-accent-high: var(--accent-deep);
+
+  --sl-color-text: var(--ink-2);
+  --sl-color-text-accent: var(--accent);
+  --sl-color-text-invert: var(--accent-ink);
+  --sl-color-bg: var(--paper);
+  --sl-color-bg-nav: var(--paper);
+  --sl-color-bg-sidebar: var(--paper);
+  --sl-color-bg-inline-code: var(--paper-3);
+  --sl-color-bg-accent: var(--accent);
+  --sl-color-hairline-light: var(--rule);
+  --sl-color-hairline: var(--rule);
+  --sl-color-hairline-shade: var(--rule);
+  --sl-color-backdrop-overlay: color-mix(in oklab, var(--paper) 80%, transparent);
+
+  /* Hues Starlight gives asides and badges:
+     note = blue, tip = purple, caution = orange, danger = red, success = green. */
+  --sl-color-blue-low: var(--paper-2);
+  --sl-color-blue: var(--rule-2);
+  --sl-color-blue-high: var(--ink);
+  --sl-color-purple-low: var(--accent-wash);
+  --sl-color-purple: var(--accent);
+  --sl-color-purple-high: var(--accent-deep);
+  --sl-color-orange-low: var(--paper-2);
+  --sl-color-orange: var(--warn);
+  --sl-color-orange-high: var(--warn);
+  --sl-color-red-low: var(--paper-2);
+  --sl-color-red: var(--error);
+  --sl-color-red-high: var(--error);
+  --sl-color-green-low: var(--accent-wash);
+  --sl-color-green: var(--success);
+  --sl-color-green-high: var(--success);
+
+  --sl-shadow-sm: none;
+  --sl-shadow-md: none;
+  --sl-shadow-lg: none;
+
+  /* Type: one family, three widths. */
+  --font-body: "Martian Mono Variable", ui-monospace, monospace;
+  --stretch-display: 112.5%;
+  --stretch-body: 87.5%;
+  --stretch-art: 75%;
+  --sl-font: var(--font-body);
+  --sl-font-mono: var(--font-body);
+  --sl-text-2xs: 0.75rem;
+  --sl-text-xs: 0.8125rem;
+  --sl-text-sm: 0.875rem;
+  --sl-text-base: 1rem;
+  --sl-text-lg: 1.125rem;
+  --sl-text-xl: 1.25rem;
+  --sl-text-2xl: 1.5625rem;
+  --sl-text-3xl: 1.953rem;
+  --sl-text-4xl: 2.441rem;
+  --sl-text-5xl: 2.441rem;
+  --sl-text-6xl: 3.75rem;
+  --sl-text-body: var(--sl-text-base);
+  --sl-text-body-sm: var(--sl-text-xs);
+  --sl-text-code: var(--sl-text-sm);
+  --sl-text-code-sm: var(--sl-text-xs);
+  --sl-text-h1: var(--sl-text-3xl);
+  --sl-text-h2: var(--sl-text-2xl);
+  --sl-text-h3: var(--sl-text-xl);
+  --sl-text-h4: var(--sl-text-lg);
+  --sl-text-h5: var(--sl-text-base);
+  --sl-line-height: 1.65;
+  --sl-line-height-headings: 1.15;
+
+  /* Layout */
+  --sl-nav-height: 3.5rem;
+  --sl-nav-pad-x: 1rem;
+  --sl-sidebar-width: 17.5rem;
+  --sl-content-width: 42rem;
+}
+@media (min-width: 50em) {
+  :root {
+    --sl-nav-height: 4rem;
+    --sl-nav-pad-x: 1.5rem;
+    --sl-text-h1: var(--sl-text-4xl);
+    --sl-text-h2: var(--sl-text-3xl);
+    --sl-text-h3: var(--sl-text-2xl);
+    --sl-text-h4: var(--sl-text-xl);
+  }
+}
+:root[data-theme="light"] {
+  --sl-color-gray-6: var(--paper-3);
+  --sl-color-gray-7: var(--paper-2);
+}
+
+/* 2. What the variables can't reach. */
+
+/* No gloss: square corners and no shadows, everywhere. */
+*,
+::before,
+::after {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+html,
+body {
+  overflow-x: clip;
+}
+body {
+  font-stretch: var(--stretch-body);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+::selection {
+  background: var(--accent-wash);
+  color: var(--ink);
+}
+
+/* Three weights: 400 text, 500 headings, 600 strong and the current page. */
+h1,
+h2,
+h3,
+.sl-markdown-content :is(h2, h3),
+.sl-link-card .title,
+.pagination-links .link-title {
+  font-weight: 500;
+  font-stretch: var(--stretch-display);
+  letter-spacing: -0.02em;
+}
+.sl-markdown-content h4 {
+  font-weight: 500;
+}
+.sl-markdown-content :is(h2, h3, h4) {
+  text-wrap: balance;
+}
+.sl-markdown-content :is(strong, b),
+.starlight-aside__title {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* Page title (PageTitle override): title, then the description. Starlight's
+   content panel border closes it with the hairline. */
+.sbx-page-title h1 {
+  margin-top: 1rem;
+  font-size: var(--sl-text-h1);
+  line-height: var(--sl-line-height-headings);
+  color: var(--ink);
+  text-wrap: balance;
+  overflow-wrap: break-word;
+}
+.sbx-page-title p {
+  margin-top: 0.75rem;
+  max-width: 52ch;
+  font-size: var(--sl-text-lg);
+  color: var(--ink-2);
+}
+
+/* Prose */
+.sl-markdown-content a:not(.sl-link-card, .sl-link-button, :where(.not-content *)) {
+  color: var(--ink);
+  text-decoration: underline dotted;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.16em;
+}
+.sl-markdown-content a:not(.sl-link-card, .sl-link-button, :where(.not-content *)):hover {
+  color: var(--accent);
+}
+.sl-markdown-content :not(pre) > code {
+  color: var(--ink);
+  padding: 0.1em 0.35em;
+  overflow-wrap: anywhere;
+}
+.sl-markdown-content ul:not(:where(.not-content *)) > li {
+  list-style-type: "- ";
+}
+.sl-markdown-content li::marker {
+  color: var(--muted);
+}
+
+/* Tables: hairlines, quiet heads, the first column set like a name. */
+.sl-markdown-content th {
+  background: transparent;
+  color: var(--muted);
+  font-weight: 400;
+  font-size: var(--sl-text-sm);
+  border-bottom: 1px solid var(--rule-2);
+}
+.sl-markdown-content :is(th, td) {
+  border-color: var(--rule);
+}
+.sl-markdown-content td {
+  color: var(--ink-2);
+}
+.sl-markdown-content td:first-child {
+  color: var(--ink);
+  font-stretch: var(--stretch-display);
+}
+.sl-markdown-content td code {
+  color: var(--accent);
+}
+/* Cells wrap rather than scroll the table sideways: a table that scrolls is
+   a region axe wants focusable (scrollable-region-focusable). The design
+   system's one-line first column would overflow the 1Password
+   troubleshooting table, so names wrap too; on phones, anywhere. */
+@media (max-width: 50em) {
+  .sl-markdown-content td {
+    overflow-wrap: anywhere;
+  }
+}
+/* A linked name in the first column (the CLI reference) stays whole. */
+.sl-markdown-content td:first-child a,
+.sl-markdown-content td:first-child a code {
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
+/* On wide screens a cell's code keeps its natural width, so a column of tool
+   names isn't squeezed to a few letters a line. */
+@media (min-width: 50em) {
+  .sl-markdown-content td code {
+    overflow-wrap: normal;
+  }
+}
+
+/* Headings sit nearer what they head than what precedes them. */
+.sl-markdown-content .sl-heading-wrapper:is(.level-h2, .level-h3):not(:first-child) {
+  margin-top: 2em;
+}
+
+/* Code frames: a terminal block shows its title bar only when it has a
+   title; untitled, the bar would be an empty stripe. */
+.expressive-code .frame.is-terminal:not(.has-title) .header {
+  display: none;
+}
+.expressive-code .frame.is-terminal:not(.has-title) pre {
+  border-top: var(--ec-brdWd) solid var(--ec-brdCol);
+}
+
+/* Asides: told apart by glyph, word and border, not by colour alone. */
+.starlight-aside {
+  border: 1px solid var(--rule);
+  background: var(--paper-2);
+}
+.starlight-aside__content {
+  color: var(--ink-2);
+}
+.starlight-aside__icon {
+  display: none;
+}
+.starlight-aside__title::before {
+  margin-inline-end: 0.5ch;
+  font-stretch: var(--stretch-body);
+}
+.starlight-aside--note .starlight-aside__title::before {
+  content: "[i]" / "";
+  color: var(--ink-2);
+}
+.starlight-aside--tip {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+}
+.starlight-aside--tip .starlight-aside__title::before {
+  content: "[+]" / "";
+  color: var(--accent);
+}
+.starlight-aside--caution {
+  border: 1px dashed var(--warn);
+}
+.starlight-aside--caution .starlight-aside__title::before {
+  content: "[!]" / "";
+  color: var(--warn);
+}
+.starlight-aside--danger {
+  border: 2px solid var(--error);
+}
+.starlight-aside--danger .starlight-aside__title::before {
+  content: "[x]" / "";
+  color: var(--error);
+}
+
+/* Sidebar: plain group labels; the current page in inverse video
+   (Starlight paints it with text-accent and text-invert). */
+.sidebar-content .group-label .large {
+  font-size: var(--sl-text-sm);
+  font-weight: 400;
+  color: var(--muted);
+}
+.sidebar-content a {
+  color: var(--ink-2);
+}
+.sidebar-content a:hover {
+  color: var(--ink);
+  text-decoration: underline dotted;
+}
+.sidebar-content a[aria-current="page"] {
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+/* Table of contents: "On this page" quiet; the current heading marked by
+   a small accent block, the cursor of the mark. Entries use the narrow
+   width, so headings like `sbx-tools allow-mcp-hosts` stay on one line. */
+:is(starlight-toc, mobile-starlight-toc) h2 {
+  font-size: var(--sl-text-sm);
+  font-weight: 400;
+  color: var(--muted);
+}
+:is(starlight-toc, mobile-starlight-toc) a {
+  position: relative;
+  font-stretch: var(--stretch-art);
+}
+starlight-toc a[aria-current="true"] {
+  color: var(--ink);
+}
+starlight-toc a[aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: 50%;
+  width: 6px;
+  height: 1em;
+  translate: 0 -50%;
+  background: var(--accent);
+}
+
+/* Header controls. The search box and the theme select take a muted edge
+   (3:1 or better in both themes). */
+site-search button[data-open-modal] {
+  min-height: 2.5rem;
+  background: var(--paper-2);
+  border: 1px solid var(--muted);
+}
+/* The Ctrl K hint is visible text outside the button's aria-label
+   ("Search"), which fails WCAG 2.5.3 (axe label-content-name-mismatch).
+   aria-keyshortcuts still announces it, and the shortcut still works. */
+site-search button[data-open-modal] > kbd {
+  display: none !important;
+}
+starlight-theme-select select {
+  border: 1px solid var(--muted);
+  padding-block: 0.25rem;
+}
+
+/* Tabs */
+starlight-tabs [role="tab"] {
+  color: var(--muted);
+}
+starlight-tabs [role="tab"]:hover {
+  color: var(--ink);
+}
+starlight-tabs [role="tab"][aria-selected="true"] {
+  color: var(--ink);
+  border-color: var(--accent);
+}
+
+/* Link cards and pagination: rule-2 boxes that turn accent on hover. */
+.sl-link-card,
+.pagination-links a {
+  border-color: var(--rule-2);
+}
+.sl-link-card:hover,
+.pagination-links a:hover {
+  border-color: var(--accent);
+}
+.sl-link-card:hover .title,
+.pagination-links a:hover .link-title {
+  color: var(--accent);
+}
+.pagination-links .link-title {
+  color: var(--ink);
+}
+
+/* Steps: square numerals on paper-3, joined by a hairline. */
+.sl-steps > li::before {
+  background: var(--paper-3);
+  border: 1px solid var(--rule-2);
+  color: var(--ink);
+  font-size: var(--sl-text-sm);
+  font-weight: 500;
+}
+.sl-steps > li::after {
+  background: var(--rule-2);
+}
+
+/* Badges */
+.sl-badge {
+  border-color: var(--rule-2);
+}
+
+/* Pressed: links and buttons answer the press, not only the hover. */
+a:active,
+button:active {
+  opacity: 0.72;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
