@@ -317,8 +317,8 @@ only adds the kits.
 ### Hand tasks between sandboxes
 
 `sbx-tools mcp` is an MCP server that runs on the host. Register it with
-`sbx` once, and an agent in one sandbox can hand a task to omp or agy in
-another sandbox and get the answer back:
+`sbx` once, and an agent in one sandbox can hand a task to another coding
+agent in another sandbox and get the answer back:
 
 ```console
 $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
@@ -328,8 +328,12 @@ $ sbx mcp load sbx-tools --sandbox omp-myproject
 
 Which agents:
 
-- **Doing the task:** `omp` or `agy` only. `delegate` rejects any other
-  agent.
+- **Doing the task:** `omp`, `agy`, or any agent sbx runs: `claude`,
+  `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`, `kiro`,
+  `opencode`. Each runs headless with tool use approved (the sandbox is the
+  boundary). `delegate` refuses `shell`, which has no agent. Tested end to
+  end: omp, agy, claude and copilot answered; for the others the command was
+  checked in a sandbox, without a sign-in.
 - **Asking:** any agent in an sbx sandbox that loads MCP servers from sbx's
   MCP gateway. omp and agy do (the templates add it); tested end to end with
   omp asking. Docker's [MCP gateway docs](https://docs.docker.com/ai/sandboxes/mcp-gateway/)
@@ -351,10 +355,24 @@ which has no MCP servers, so it can't delegate further. The tools never run
 a host command and only touch sandboxes the server started. Add `--rex` to
 watch each run in a Rex pane.
 
-The delegated agent needs its own sign-in: approve the `anthropic` binding
-once with `sbx run omp`, or sign in to agy once with `sbx run agy`. When one
-model's quota runs out, pass another in `model` (for agy, a name from
-`agy models`).
+The delegated agent needs its own sign-in, set up once on the host:
+
+| Agent | Sign in once |
+| --- | --- |
+| omp | Approve the `anthropic` binding with `sbx run omp` |
+| agy | Sign in to Google with `sbx run agy` |
+| claude | `/login` in `sbx run claude`, or `sbx secret set anthropic` (API key) |
+| codex | `sbx secret set openai --oauth`, or `sbx secret set openai` (API key) |
+| copilot | `sbx secret set github --command 'gh auth token'` |
+| cursor, droid | `sbx secret set cursor` / `sbx secret set droid`, or sign in with `sbx run <agent>` |
+| devin | Sign in with `sbx run devin` |
+| docker-agent, opencode | An API key per model provider, such as `sbx secret set anthropic` |
+| kiro | Per delegated sandbox: `sbx exec -it dlg-kiro-<folder> kiro-cli login --use-device-flow` |
+
+A failed run returns the agent's error and the line for that agent. When
+one model's quota runs out, pass another in `model` (for agy, a name from
+`agy models`; for opencode and docker-agent, `provider/model`). Details:
+[Delegation](https://sbxtools.dev/docs/guides/delegation/).
 
 ### 1Password for agents
 

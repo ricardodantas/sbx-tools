@@ -1,7 +1,8 @@
 //! `sbx-tools mcp`: a stdio MCP server that runs on the host, registered
 //! with sbx's MCP gateway (`sbx mcp add sbx-tools --command sbx-tools --args mcp`).
-//! An agent in one sandbox uses it to hand a task to omp or agy in another
-//! sandbox and read the answer. Design: docs/plan.md, D11.
+//! An agent in one sandbox uses it to hand a task to another coding agent
+//! (omp, agy or one of sbx's built-in agents) in another sandbox and read the
+//! answer. Design: docs/plan.md, D11 and Phase 10.
 //!
 //! The tools are narrow on purpose: the caller picks the agent, the task, and
 //! optionally a workspace under a root allowed when the server was
@@ -9,8 +10,7 @@
 //! a path outside those roots, and host sign-ins are never handed over.
 
 use crate::mcp_common::{self, Handler, text};
-use crate::run::{self, RunArgs, sanitize_name, sbx_bin};
-use crate::stage::TEMPLATES;
+use crate::run::{self, RunArgs, sandbox_exists, sanitize_name, sbx_bin};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -74,20 +74,226 @@ pub fn serve(opts: Options) -> Result<()> {
     mcp_common::serve(server)
 }
 
-const INSTRUCTIONS: &str = "Hand a task to omp or agy running in its own Docker sandbox and get its answer: call delegate, then call delegation_result until it returns the answer (a run takes minutes; each call waits up to 40 seconds). Each delegated agent has its own sandbox, keeps it between calls for the same workspace, and only sees the workspace it was given.";
+/// How a delegated sandbox is made.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Create {
+    /// The way `sbx-tools run` makes it (`run::prepare`): host config staged,
+    /// the mise kit added. omp and agy (templates) and claude.
+    SbxTools,
+    /// Plain `sbx create AGENT`: sbx's built-in agent as sbx ships it.
+    Builtin,
+}
+
+/// Where the task goes on the agent's command line.
+#[derive(Clone, Copy, Debug)]
+enum Task {
+    /// These arguments, then the task as the next argument. `--` ends the
+    /// options, so a task that starts with a dash stays a prompt.
+    After(&'static [&'static str]),
+    /// One argument: this prefix and the task (`--prompt=TASK`).
+    Joined(&'static str),
+}
+
+/// One agent the server can hand a task to: how it runs headless in
+/// `sbx exec`, with tool use approved (the sandbox is the permission
+/// boundary). Each command was checked in a sandbox of that agent; see
+/// docs/plan.md, Phase 10.
+struct Agent {
+    name: &'static str,
+    create: Create,
+    /// The binary and its non-interactive, auto-approve flags.
+    command: &'static [&'static str],
+    task: Task,
+    /// Flags after the task.
+    after: &'static [&'static str],
+    /// How to sign in, for the error a failed run returns. `{sandbox}` is
+    /// replaced with the sandbox name.
+    sign_in: &'static str,
+}
+
+/// Every agent `delegate` accepts, in the order the schema lists them.
+/// `shell`, sbx's sandbox with no agent, is left out on purpose.
+const AGENTS: [Agent; 11] = [
+    Agent {
+        name: "omp",
+        create: Create::SbxTools,
+        command: &["sbx-launch", "omp"],
+        task: Task::After(&["-p"]),
+        after: &[],
+        sign_in: "approve the `anthropic` binding once with `sbx run omp`; sandboxes of that template share the sign-in",
+    },
+    Agent {
+        name: "agy",
+        create: Create::SbxTools,
+        command: &["sbx-launch", "agy"],
+        task: Task::After(&["-p"]),
+        after: &["--dangerously-skip-permissions"],
+        sign_in: "sign in to Google once with `sbx run agy`; sandboxes of that template share the sign-in",
+    },
+    Agent {
+        name: "claude",
+        create: Create::SbxTools,
+        command: &["claude", "-p", "--dangerously-skip-permissions"],
+        task: Task::After(&["--"]),
+        after: &[],
+        sign_in: "sign in once with /login in `sbx run claude`, or store an API key with `sbx secret set anthropic`",
+    },
+    Agent {
+        name: "codex",
+        create: Create::Builtin,
+        command: &[
+            "codex",
+            "exec",
+            "--dangerously-bypass-approvals-and-sandbox",
+            // Scratch folders are not git repositories.
+            "--skip-git-repo-check",
+        ],
+        task: Task::After(&["--"]),
+        after: &[],
+        sign_in: "sign in on the host with `sbx secret set openai --oauth`, or store an API key with `sbx secret set openai`",
+    },
+    Agent {
+        name: "copilot",
+        create: Create::Builtin,
+        command: &["copilot", "--yolo", "--no-ask-user", "-s"],
+        task: Task::Joined("--prompt="),
+        after: &[],
+        sign_in: "store a GitHub token with Copilot access: `sbx secret set github --command 'gh auth token'`",
+    },
+    Agent {
+        name: "cursor",
+        create: Create::Builtin,
+        command: &[
+            "cursor-agent",
+            "-p",
+            "--force",
+            "--trust",
+            "--output-format",
+            "text",
+        ],
+        task: Task::After(&["--"]),
+        after: &[],
+        sign_in: "store an API key with `sbx secret set cursor`, or sign in once with `sbx run cursor` (sbx keeps it on the host)",
+    },
+    Agent {
+        name: "devin",
+        create: Create::Builtin,
+        command: &[
+            "devin",
+            "--permission-mode",
+            "dangerous",
+            "--respect-workspace-trust=false",
+        ],
+        task: Task::After(&["-p", "--"]),
+        after: &[],
+        sign_in: "sign in once with `sbx run devin` (sbx keeps it on the host), or store a key with `sbx secret set devin`",
+    },
+    Agent {
+        name: "docker-agent",
+        create: Create::Builtin,
+        // `default` is docker-agent's built-in coding agent; the first
+        // positional is the agent file, so a task needs one named.
+        command: &[
+            "docker-agent",
+            "run",
+            "default",
+            "--exec",
+            "--yolo",
+            "--last",
+        ],
+        task: Task::After(&["--"]),
+        after: &[],
+        sign_in: "store an API key for a model provider with `sbx secret set openai` (or anthropic, google, xai, nebius, mistral, openrouter) and pass `model` as provider/model",
+    },
+    Agent {
+        name: "droid",
+        create: Create::Builtin,
+        command: &["droid", "exec", "--skip-permissions-unsafe"],
+        task: Task::After(&["--"]),
+        after: &[],
+        sign_in: "store a Factory API key with `sbx secret set droid`, or sign in once with `sbx run droid` (sbx keeps it on the host)",
+    },
+    Agent {
+        name: "kiro",
+        create: Create::Builtin,
+        command: &[
+            "kiro-cli",
+            "chat",
+            "--no-interactive",
+            "--trust-all-tools",
+            "--trust-workspace",
+        ],
+        task: Task::After(&["--"]),
+        after: &[],
+        // Kiro keeps its sign-in inside the sandbox, so each one signs in.
+        sign_in: "kiro signs in per sandbox: run `sbx exec -it {sandbox} kiro-cli login --use-device-flow` once",
+    },
+    Agent {
+        name: "opencode",
+        create: Create::Builtin,
+        command: &["opencode", "run", "--auto"],
+        task: Task::After(&["--"]),
+        after: &[],
+        sign_in: "store an API key for a model provider with `sbx secret set anthropic` (or openai, google, xai, groq, aws, openrouter; a `github` secret covers GitHub Copilot) and pass `model` as provider/model",
+    },
+];
+
+fn agent_names() -> Vec<&'static str> {
+    AGENTS.iter().map(|a| a.name).collect()
+}
+
+fn agent_spec(name: &str) -> Result<&'static Agent> {
+    if let Some(a) = AGENTS.iter().find(|a| a.name == name) {
+        return Ok(a);
+    }
+    if name == "shell" {
+        bail!(
+            "shell is sbx's sandbox with no agent, so it can't take a task; use one of {}",
+            agent_names().join(", ")
+        );
+    }
+    bail!("agent must be one of {}", agent_names().join(", "))
+}
+
+impl Agent {
+    /// What runs after `sbx exec -w WS NAME`: the task is always a single
+    /// argument and no shell reads it. `model` was checked by `valid_model`,
+    /// so it can't turn into a flag.
+    fn exec_args(&self, model: Option<&str>, task: &str) -> Vec<String> {
+        let mut args: Vec<String> = self.command.iter().map(|s| s.to_string()).collect();
+        if let Some(m) = model {
+            args.extend(["--model".to_string(), m.to_string()]);
+        }
+        match self.task {
+            Task::After(before) => {
+                args.extend(before.iter().map(|s| s.to_string()));
+                args.push(task.to_string());
+            }
+            Task::Joined(prefix) => args.push(format!("{prefix}{task}")),
+        }
+        args.extend(self.after.iter().map(|s| s.to_string()));
+        args
+    }
+
+    fn sign_in(&self, sandbox: &str) -> String {
+        self.sign_in.replace("{sandbox}", sandbox)
+    }
+}
+
+const INSTRUCTIONS: &str = "Hand a task to another coding agent (omp, agy, claude, codex, copilot, cursor, devin, docker-agent, droid, kiro or opencode) running in its own Docker sandbox and get its answer: call delegate, then call delegation_result until it returns the answer (a run takes minutes; each call waits up to 40 seconds). Each delegated agent has its own sandbox, keeps it between calls for the same workspace, and only sees the workspace it was given. A delegated agent needs a sign-in the user set up on the host; if it has none, the error says how.";
 
 fn tools() -> Value {
     json!([
         {
             "name": "delegate",
-            "description": "Start a task with another coding agent (omp or agy) in its own sandbox. Returns at once with the run's name; get the answer with delegation_result. The agent starts with the user's host config for that agent. The same agent and workspace reuse one sandbox, so later tasks can build on earlier work; one task runs per sandbox at a time.",
+            "description": "Start a task with another coding agent in its own sandbox. Returns at once with the run's name; get the answer with delegation_result. omp, agy and claude start with the user's host config for that agent; the others start as sbx ships them. The same agent and workspace reuse one sandbox, so later tasks can build on earlier work; one task runs per sandbox at a time.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "agent": {"type": "string", "enum": TEMPLATES, "description": "Which agent runs the task"},
+                    "agent": {"type": "string", "enum": agent_names(), "description": "Which agent runs the task"},
                     "task": {"type": "string", "description": "The full instructions; the agent sees nothing else from this conversation"},
                     "workspace": {"type": "string", "description": "Host folder to work in. Must be inside a folder allowed when this server was registered. Omit for an empty scratch folder."},
-                    "model": {"type": "string", "description": "Model for this task, passed to the agent's --model (for agy, its `agy models` names). Omit to use the agent's default."},
+                    "model": {"type": "string", "description": "Model for this task, passed to the agent's --model: a name that agent knows (for agy, from `agy models`; for opencode and docker-agent, provider/model such as anthropic/claude-sonnet-5). Omit to use the agent's default."},
                     "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MIN, "description": "Give up after this long (default 20)"}
                 },
                 "required": ["agent", "task"]
@@ -221,10 +427,7 @@ impl Server {
     }
 
     fn delegate(self: &Arc<Self>, args: &Value) -> Result<Value> {
-        let agent = args["agent"].as_str().unwrap_or_default();
-        if !TEMPLATES.contains(&agent) {
-            bail!("agent must be one of {TEMPLATES:?}");
-        }
+        let agent = agent_spec(args["agent"].as_str().unwrap_or_default())?.name;
         let task = args["task"]
             .as_str()
             .filter(|t| !t.trim().is_empty())
@@ -328,31 +531,46 @@ impl Server {
         name: &str,
         minutes: u64,
     ) -> Result<Value> {
-        let r = RunArgs {
-            name: Some(name.to_string()),
-            paths: vec![ws.display().to_string()],
-            // No MCP servers in a delegated sandbox: it can't attach this
-            // server and start more sandboxes.
-            create_flags: vec!["--static-mcp".into(), "none".into()],
-            output_to_stderr: true,
-            ..Default::default()
-        };
-        run::prepare(agent, &r)?;
+        let spec = agent_spec(agent)?;
+        // No MCP servers in a delegated sandbox: it can't attach this
+        // server and start more sandboxes.
+        let no_mcp = ["--static-mcp".to_string(), "none".to_string()];
+        match spec.create {
+            Create::SbxTools => {
+                let r = RunArgs {
+                    name: Some(name.to_string()),
+                    paths: vec![ws.display().to_string()],
+                    create_flags: no_mcp.to_vec(),
+                    output_to_stderr: true,
+                    ..Default::default()
+                };
+                run::prepare(agent, &r)?;
+            }
+            Create::Builtin if !sandbox_exists(name) => {
+                // stdout is the MCP channel: sbx's progress goes to stderr.
+                let ok = Command::new(sbx_bin())
+                    .args(["create", "--name", name])
+                    .args(no_mcp)
+                    .arg(agent)
+                    .arg(ws)
+                    .stdin(Stdio::null())
+                    .stdout(std::io::stderr())
+                    .status()
+                    .context("cannot run sbx create")?
+                    .success();
+                if !ok {
+                    bail!("sbx create {agent} failed for sandbox {name}");
+                }
+            }
+            Create::Builtin => {}
+        }
 
         let log = state_dir()?.join(format!("{name}.log"));
         let mut cmd = Command::new(sbx_bin());
         cmd.args(["exec", "-w"])
             .arg(ws)
             .arg(name)
-            .args(["sbx-launch", agent]);
-        if let Some(m) = model {
-            cmd.args(["--model", m]);
-        }
-        cmd.args(["-p", task]);
-        if agent == "agy" {
-            // The sandbox is the permission boundary.
-            cmd.arg("--dangerously-skip-permissions");
-        }
+            .args(spec.exec_args(model, task));
         let (status, output) =
             run_with_timeout(cmd, Duration::from_secs(minutes * 60), &log, self.rex)?;
         let mut answer = output.trim().to_string();
@@ -377,8 +595,8 @@ impl Server {
             Some(code) => text(
                 format!(
                     "{agent} exited with code {code} in sandbox {name}. Its output:\n{answer}\n\
-                     If it needs a sign-in, the user can sign in once with `sbx run {agent}`; \
-                     sandboxes of that template share the sign-in."
+                     If it needs a sign-in, the user can {}.",
+                    spec.sign_in(name)
                 ),
                 true,
             ),
@@ -554,13 +772,223 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// What `sbx exec -w WS NAME` runs, as one string per argv element.
+    fn exec_args(agent: &str, model: Option<&str>, task: &str) -> Vec<String> {
+        agent_spec(agent).unwrap().exec_args(model, task)
+    }
+
+    // The expected argv of each agent was checked in a sandbox of that agent
+    // (sbx 0.56): the binary, its headless mode and that `--` (or `--prompt=`)
+    // keeps a task that starts with a dash a prompt. docs/plan.md, Phase 10.
     #[test]
-    fn rejects_unknown_agents_and_empty_tasks() {
-        let s = server(vec![]);
-        assert!(
-            s.delegate(&json!({"agent": "claude", "task": "x"}))
-                .is_err()
+    fn each_agent_runs_headless_with_the_task_as_one_argument() {
+        let task = "-x fix it; rm -rf / && echo $HOME";
+        let cases: [(&str, &[&str]); 11] = [
+            ("omp", &["sbx-launch", "omp", "-p", task]),
+            (
+                "agy",
+                &[
+                    "sbx-launch",
+                    "agy",
+                    "-p",
+                    task,
+                    "--dangerously-skip-permissions",
+                ],
+            ),
+            (
+                "claude",
+                &["claude", "-p", "--dangerously-skip-permissions", "--", task],
+            ),
+            (
+                "codex",
+                &[
+                    "codex",
+                    "exec",
+                    "--dangerously-bypass-approvals-and-sandbox",
+                    "--skip-git-repo-check",
+                    "--",
+                    task,
+                ],
+            ),
+            (
+                "copilot",
+                &[
+                    "copilot",
+                    "--yolo",
+                    "--no-ask-user",
+                    "-s",
+                    "--prompt=-x fix it; rm -rf / && echo $HOME",
+                ],
+            ),
+            (
+                "cursor",
+                &[
+                    "cursor-agent",
+                    "-p",
+                    "--force",
+                    "--trust",
+                    "--output-format",
+                    "text",
+                    "--",
+                    task,
+                ],
+            ),
+            (
+                "devin",
+                &[
+                    "devin",
+                    "--permission-mode",
+                    "dangerous",
+                    "--respect-workspace-trust=false",
+                    "-p",
+                    "--",
+                    task,
+                ],
+            ),
+            (
+                "docker-agent",
+                &[
+                    "docker-agent",
+                    "run",
+                    "default",
+                    "--exec",
+                    "--yolo",
+                    "--last",
+                    "--",
+                    task,
+                ],
+            ),
+            (
+                "droid",
+                &["droid", "exec", "--skip-permissions-unsafe", "--", task],
+            ),
+            (
+                "kiro",
+                &[
+                    "kiro-cli",
+                    "chat",
+                    "--no-interactive",
+                    "--trust-all-tools",
+                    "--trust-workspace",
+                    "--",
+                    task,
+                ],
+            ),
+            ("opencode", &["opencode", "run", "--auto", "--", task]),
+        ];
+        for (agent, want) in cases {
+            assert_eq!(exec_args(agent, None, task), want, "{agent}");
+        }
+    }
+
+    #[test]
+    fn model_goes_before_the_task() {
+        assert_eq!(
+            exec_args("codex", Some("gpt-5"), "t"),
+            [
+                "codex",
+                "exec",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--skip-git-repo-check",
+                "--model",
+                "gpt-5",
+                "--",
+                "t"
+            ]
         );
+        assert_eq!(
+            exec_args("devin", Some("opus"), "t"),
+            [
+                "devin",
+                "--permission-mode",
+                "dangerous",
+                "--respect-workspace-trust=false",
+                "--model",
+                "opus",
+                "-p",
+                "--",
+                "t"
+            ]
+        );
+        assert_eq!(
+            exec_args("agy", Some("m"), "t"),
+            [
+                "sbx-launch",
+                "agy",
+                "--model",
+                "m",
+                "-p",
+                "t",
+                "--dangerously-skip-permissions"
+            ]
+        );
+    }
+
+    #[test]
+    fn schema_offers_every_agent_sbx_runs_but_shell() {
+        let names: Vec<&str> = AGENTS.iter().map(|a| a.name).collect();
+        assert_eq!(
+            names,
+            [
+                "omp",
+                "agy",
+                "claude",
+                "codex",
+                "copilot",
+                "cursor",
+                "devin",
+                "docker-agent",
+                "droid",
+                "kiro",
+                "opencode"
+            ]
+        );
+        assert_eq!(
+            tools()[0]["inputSchema"]["properties"]["agent"]["enum"],
+            json!(names)
+        );
+    }
+
+    /// A new sbx agent added to `init::BUILTIN_AGENTS` must get a row here
+    /// (or a reason to be refused, like shell).
+    #[test]
+    fn covers_the_templates_and_every_builtin_agent_but_shell() {
+        let mut want: Vec<&str> = crate::stage::TEMPLATES
+            .iter()
+            .chain(crate::init::BUILTIN_AGENTS.iter())
+            .copied()
+            .filter(|a| *a != "shell")
+            .collect();
+        let mut names = agent_names();
+        want.sort_unstable();
+        names.sort_unstable();
+        assert_eq!(names, want);
+    }
+
+    #[test]
+    fn refuses_shell_and_unknown_agents_with_the_list() {
+        let s = server(vec![]);
+        let shell = s
+            .delegate(&json!({"agent": "shell", "task": "x"}))
+            .unwrap_err()
+            .to_string();
+        assert!(shell.contains("no agent"), "{shell}");
+        let other = s
+            .delegate(&json!({"agent": "gemini", "task": "x"}))
+            .unwrap_err()
+            .to_string();
+        assert!(other.contains("omp, agy, claude, codex"), "{other}");
+    }
+
+    #[test]
+    fn sign_in_hint_names_the_sandbox_for_kiro() {
+        let hint = agent_spec("kiro").unwrap().sign_in("dlg-kiro-app");
+        assert!(hint.contains("sbx exec -it dlg-kiro-app kiro-cli login --use-device-flow"));
+    }
+
+    #[test]
+    fn rejects_bad_tasks_and_models() {
+        let s = server(vec![]);
         assert!(s.delegate(&json!({"agent": "omp", "task": " "})).is_err());
         assert!(
             s.delegate(&json!({"agent": "agy", "task": "x", "model": "--help"}))

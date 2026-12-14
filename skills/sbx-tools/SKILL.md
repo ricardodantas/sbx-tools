@@ -73,12 +73,14 @@ then start the caller with `--static-mcp sbx-tools` or
 The caller can be any agent whose sandbox loads sbx's MCP gateway (omp
 and agy do; Docker documents claude, codex, devin, kiro and opencode; only
 omp is tested as the caller). If `delegate` isn't among your tools, this
-agent can't delegate. The task always runs in `omp` or `agy`; `delegate`
-rejects any other agent.
+agent can't delegate. The task runs in `omp`, `agy`, or any agent sbx
+runs: `claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`,
+`droid`, `kiro`, `opencode` (headless, tool use approved). `shell` is
+refused.
 
 Inside the calling sandbox, the MCP tools:
 
-1. `delegate` {agent: omp|agy, task, workspace?, model?, timeout_minutes?}
+1. `delegate` {agent, task, workspace?, model?, timeout_minutes?}
    returns at once with a run name. The task text is all the other agent
    sees, so make it complete. `workspace` must sit inside an
    `--allow-root` folder; without it the agent gets a scratch folder.
@@ -90,9 +92,14 @@ Inside the calling sandbox, the MCP tools:
    sandboxes this server started.
 
 On a quota error ("Individual quota reached"), call `delegate` again with
-another `model` (for agy, a name from `agy models`). An "authentication
-required" answer means the delegated agent needs its sign-in (see
-Credentials).
+another `model` (for agy, a name from `agy models`; for opencode and
+docker-agent, `provider/model`). A failed run returns the agent's error and
+how that agent signs in (for example `sbx secret set openai --oauth` for
+codex, `sbx secret set github --command 'gh auth token'` for copilot,
+`sbx exec -it dlg-kiro-<folder> kiro-cli login --use-device-flow` for kiro);
+pass that line to the user, who runs it on the host. omp, agy, claude and
+copilot are tested end to end; the other agents' commands were checked in a
+sandbox without a sign-in.
 
 ## 1Password through a service account
 

@@ -11,12 +11,13 @@ what the agent then sends.
 ## Delegation (mcp)
 
 Set up in [Delegation](/docs/guides/delegation/). Any agent that loads sbx's
-MCP gateway can call these tools; the task always goes to omp or agy (see
+MCP gateway can call these tools; the task goes to omp, agy or one of
+sbx's built-in agents (see
 [Which agents](/docs/guides/delegation/#which-agents)).
 
 | Tool | What it does |
 | --- | --- |
-| `delegate` | Start a task with omp or agy in its own sandbox: `agent` (`omp` or `agy`; any other value is rejected), `task`, an optional `workspace` inside an `--allow-root` folder (or an empty scratch folder), `model` and `timeout_minutes` (default 20). Returns at once with the run's name |
+| `delegate` | Start a task with another coding agent in its own sandbox: `agent` (one of the values below; `shell` and anything else are refused), `task`, an optional `workspace` inside an `--allow-root` folder (or an empty scratch folder), `model` and `timeout_minutes` (default 20). Returns at once with the run's name |
 | `delegation_result` | Wait up to `wait_seconds` (default 25) for the agent's final answer; while it still works, return its latest output |
 | `list_delegations` | List the sandboxes this server started, with their agent and workspace |
 | `remove_delegation` | Remove a sandbox this server started |
@@ -32,10 +33,10 @@ fails, then tell me what it changed."
 
 | Argument | Default | Use it when |
 | --- | --- | --- |
-| `agent` | Required | `omp` or `agy`, whichever should do the work |
+| `agent` | Required | Whichever agent should do the work: `omp`, `agy`, `claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`, `kiro` or `opencode` |
 | `task` | Required | Always: it's all the other agent sees, so it must be complete |
 | `workspace` | An empty scratch folder per agent | The task needs a project. An absolute host folder inside an `--allow-root` folder |
-| `model` | The agent's default | One model's quota ran out, or the task needs a stronger or cheaper one. For agy, a name from `agy models` |
+| `model` | The agent's default | One model's quota ran out, or the task needs a stronger or cheaper one. A name that agent's `--model` takes: for agy, one from `agy models`; for opencode and docker-agent, `provider/model` |
 | `timeout_minutes` | `20` (1 to 120) | The task is long, such as a full test run or a refactor |
 
 ```json
@@ -45,6 +46,16 @@ fails, then tell me what it changed."
   "workspace": "/srv/dev/my-app",
   "model": "sonnet",
   "timeout_minutes": 45
+}
+```
+
+A question for another vendor's agent, with no project files:
+
+```json
+{
+  "agent": "codex",
+  "task": "Review this SQL migration for locking problems on a large Postgres table: ALTER TABLE orders ADD COLUMN note text DEFAULT '';",
+  "model": "gpt-5"
 }
 ```
 
@@ -70,7 +81,31 @@ Ask: "Check on the omp task." Agents usually call it on their own after
 While the agent works it returns `dlg-omp-my-app is still working (42s so
 far). Call delegation_result again.` with the end of its output. When it
 finishes, it returns the agent's answer. If the agent exits with an error
-(for example it isn't signed in), the answer says so and how to fix it.
+(for example it isn't signed in), the answer gives the end of its output
+and how that agent signs in, such as `sbx secret set openai --oauth` for
+codex.
+
+### What each agent runs
+
+`delegate` runs one of these in the sandbox with `sbx exec`, never through
+a shell; `TASK` is a single argument, and `--model M` goes before the task
+when `model` is set. omp, agy and claude get the sandbox `sbx-tools run`
+makes; the others get plain `sbx create <agent>`. Every one is created with
+`--static-mcp none`.
+
+| `agent` | Command |
+| --- | --- |
+| `omp` | `sbx-launch omp -p TASK` |
+| `agy` | `sbx-launch agy -p TASK --dangerously-skip-permissions` |
+| `claude` | `claude -p --dangerously-skip-permissions -- TASK` |
+| `codex` | `codex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check -- TASK` |
+| `copilot` | `copilot --yolo --no-ask-user -s --prompt=TASK` |
+| `cursor` | `cursor-agent -p --force --trust --output-format text -- TASK` |
+| `devin` | `devin --permission-mode dangerous --respect-workspace-trust=false -p -- TASK` |
+| `docker-agent` | `docker-agent run default --exec --yolo --last -- TASK` |
+| `droid` | `droid exec --skip-permissions-unsafe -- TASK` |
+| `kiro` | `kiro-cli chat --no-interactive --trust-all-tools --trust-workspace -- TASK` |
+| `opencode` | `opencode run --auto -- TASK` |
 
 ### list_delegations
 

@@ -279,7 +279,8 @@ $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
 ```
 
 The delegation MCP server (stdio). Use it when you want an agent in one
-sandbox to hand a task to omp or agy in a sandbox of its own. You don't run
+sandbox to hand a task to another coding agent (omp, agy, or any agent sbx
+runs but `shell`) in a sandbox of its own. You don't run
 it yourself: you register it with `sbx` once, and `sbx` starts it. Then
 give a sandbox the server, at creation or later:
 
