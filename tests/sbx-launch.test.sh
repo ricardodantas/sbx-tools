@@ -109,7 +109,8 @@ test_exports_agent_env_without_overriding() {
 test_registers_mcp_gateway_keeping_host_entries() {
   setup
   : > "$T/auth-files"
-  mkdir -p "$T/home/.omp/agent" "$T/home/.gemini/config"
+  mkdir -p "$T/home/.omp/agent"
+  printf '#!/bin/sh\n' > "$T/bin/omp"; cp "$T/bin/omp" "$T/bin/agy"; chmod +x "$T/bin/omp" "$T/bin/agy"
   echo '{"mcpServers":{"ctx":{"url":"https://x"}}}' > "$T/home/.omp/agent/mcp.json"
   MCP_GATEWAY_URL=http://gw/mcp launch true
   assert_eq "$(jq -r '.mcpServers["sbx-gateway"].url' "$T/home/.omp/agent/mcp.json")" http://gw/mcp

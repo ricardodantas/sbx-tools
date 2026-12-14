@@ -1,5 +1,5 @@
-//! `sbx-kits mcp`: a stdio MCP server that runs on the host, registered
-//! with sbx's MCP gateway (`sbx mcp add sbx-kits --command sbx-kits --args mcp`).
+//! `sbx-tools mcp`: a stdio MCP server that runs on the host, registered
+//! with sbx's MCP gateway (`sbx mcp add sbx-tools --command sbx-tools --args mcp`).
 //! An agent in one sandbox uses it to hand a task to omp or agy in another
 //! sandbox and read the answer. Design: docs/plan.md, D11.
 //!
@@ -144,7 +144,7 @@ fn initialize(params: &Value) -> Value {
     json!({
         "protocolVersion": version,
         "capabilities": {"tools": {}},
-        "serverInfo": {"name": "sbx-kits", "version": env!("CARGO_PKG_VERSION")},
+        "serverInfo": {"name": "sbx-tools", "version": env!("CARGO_PKG_VERSION")},
         "instructions": "Hand a task to omp or agy running in its own Docker sandbox and get its answer: call delegate, then call delegation_result until it returns the answer (a run takes minutes; each call waits up to 40 seconds). Each delegated agent has its own sandbox, keeps it between calls for the same workspace, and only sees the workspace it was given."
     })
 }
@@ -203,7 +203,7 @@ fn state_dir() -> Result<PathBuf> {
         Some(d) if !d.is_empty() => PathBuf::from(d),
         _ => home()?.join(".cache"),
     };
-    Ok(base.join("sbx-kits").join("delegations"))
+    Ok(base.join("sbx-tools").join("delegations"))
 }
 
 #[derive(Clone)]

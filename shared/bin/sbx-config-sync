@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# sbx-config-sync: copy the host agent config that the host wrapper staged
-# (bin/sbx-omp, bin/sbx-agy) into this sandbox's home. Runs inside the
+# sbx-config-sync: copy the host agent config that `sbx-tools stage` put in
+# /run/host-config into this sandbox's home. Runs inside the
 # sandbox, as the agent user, from sbx-launch before the agent starts, on
 # every launch, so a reattached sandbox picks up host changes.
 #

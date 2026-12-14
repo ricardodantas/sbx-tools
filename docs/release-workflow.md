@@ -87,15 +87,15 @@ the run only tests.
 
 A release:
 
-1. Builds `sbx-kits` for macOS (arm64, x86_64) and Linux (musl, arm64 and
+1. Builds `sbx-tools` for macOS (arm64, x86_64) and Linux (musl, arm64 and
    x86_64), with the binary at the root of each
-   `sbx-kits-<version>-<target>.tar.gz`.
+   `sbx-tools-<version>-<target>.tar.gz`.
 2. Creates the GitHub release `cli-v<version>` with the archives,
    `SHA256SUMS.txt` and build attestations.
-3. Writes `Formula/sbx-kits.rb` in
+3. Writes `Formula/sbx-tools.rb` in
    [`ricardodantas/homebrew-tap`](https://github.com/ricardodantas/homebrew-tap)
    from `scripts/brew-formula`.
-4. Publishes the crate `sbx-kits` to crates.io (skipped when that version is
+4. Publishes the crate `sbx-tools` to crates.io (skipped when that version is
    already there).
 
 Steps 3 and 4 need two repo secrets. Each job fails with a message when its
@@ -110,10 +110,10 @@ Nothing needs publishing for mise. Its github backend installs from the
 GitHub release and checks the checksum and attestation:
 `mise use -g 'github:ricardodantas/sbx[version_prefix=cli-v]'`
 (`version_prefix` makes it read only `cli-v*` tags, not the image tags). With
-the crate on crates.io, `mise use -g cargo:sbx-kits` works too; with
+the crate on crates.io, `mise use -g cargo:sbx-tools` works too; with
 `cargo-binstall` installed it downloads the same release binary, through
 `[package.metadata.binstall]` in `cli/Cargo.toml`. A short name
-(`mise use sbx-kits`) would need an entry in mise's registry.
+(`mise use sbx-tools`) would need an entry in mise's registry.
 
 ## CI (`ci.yml`)
 

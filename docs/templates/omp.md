@@ -1,157 +1,144 @@
 # Template: `omp`
 
 A workload kit that runs [Oh My Pi](https://github.com/can1357/oh-my-pi)
-(`omp`) as the sandbox agent. `claude` and `agy` are installed beside it, so
-omp can start them as sub-agents. Your host config for all three comes in
-through [config sync](../config-sync.md).
+(`omp`) as the sandbox agent, with the Antigravity CLI (`agy`) installed
+beside it. Your host omp and agy config comes in through
+[config sync](../config-sync.md).
+
+Claude Code is not in this template. omp calls Anthropic's API itself and
+runs its own subagents, and dropping Claude Code saved about 150 MB (plan,
+phase 2.5). A Claude subscription reaches omp through the credential sbx
+stores (see [Anthropic access](#anthropic-access)).
 
 ```console
-$ sbx-omp                                   # wrapper: stage config, then run
-$ sbx-omp --kit ghcr.io/ricardodantas/sbx-mise:1
-$ sbx run ghcr.io/ricardodantas/sbx-omp:1   # no wrapper: works, but no host config
+$ eval "$(sbx-tools shell-init)"             # once, in your shell rc
+$ sbx run omp                               # stage config, create or re-attach, run
+$ sbx run omp --no-mise -- --model sonnet   # no mise kit; args after -- go to omp
+$ sbx run ghcr.io/ricardodantas/sbx/omp:1   # plain sbx: works, but no host config
 ```
+
+`sbx run omp` is `sbx-tools run omp`; its options are in
+[config-sync.md](../config-sync.md#host-side-sbx-tools-run-ompagy). It adds
+the [`mise` kit](../kits/mise.md) unless you pass `--no-mise`.
 
 ## Files
 
 ```text
 templates/omp/
-  omp.yaml          descriptor: kind workload
-  omp.dockerfile    base + one overlay stage with the three binaries
-shared/
-  sbx-config-sync   copied into the image at build time
-  sbx-launch        entrypoint: sync config, then exec the agent
+  omp.yaml              descriptor: kind workload
+  omp.dockerfile        shared base + one layer per agent
+  bin/                  sbx-launch, sbx-config-sync (copies of shared/bin/)
+  etc/sbx/auth-files    sign-ins sbx-launch keeps in the auth store
 ```
 
-The kit build context is the kit folder, so `shared/` has to reach it some
-other way. Phase 2 tries buildx named contexts (`--build-context
-shared=./shared`) first. If the kit frontend doesn't pass them through, the
-workflow copies `shared/` into the kit folder before building, and
-`.gitignore` keeps the copy out of git.
+`sbx kit validate` and a local `sbx run ./templates/omp` build from the kit
+folder, so `scripts/sync-shared` copies the shared pieces in: `shared/bin/*`
+into `bin/`, `shared/base.dockerfile` into the marked block of
+`omp.dockerfile`, and `shared/policy/*.txt` into the marked block of
+`omp.yaml`. Edit `shared/`, then run `scripts/sync-shared`;
+`scripts/sync-shared --check` (part of `scripts/test`) fails when a copy
+drifts.
 
 ## Image
 
-```dockerfile
-# templates/omp/omp.dockerfile (sketch)
-FROM <base>@sha256:... AS fetch
-ARG TARGETARCH OMP_VERSION CLAUDE_VERSION AGY_VERSION
-RUN set -eux; \
-    case "$TARGETARCH" in amd64) a=x64 ;; arm64) a=arm64 ;; esac; \
-    mkdir -p /out/usr/local/bin; \
-    # omp: GitHub release asset omp-linux-<arch>, checked against SHA256SUMS.txt
-    url="https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}"; \
-    cd /tmp; \
-    curl -fsSLO "$url/omp-linux-${a}" -O "$url/SHA256SUMS.txt"; \
-    grep " omp-linux-${a}\$" SHA256SUMS.txt | sha256sum -c -; \
-    install -m0755 "omp-linux-${a}" /out/usr/local/bin/omp; \
-    # claude: the native binary, the same way Docker's claude kit fetches it
-    curl -fsSLo /out/usr/local/bin/claude \
-      "https://downloads.claude.ai/claude-code-releases/${CLAUDE_VERSION}/linux-${a}/claude"; \
-    chmod 0755 /out/usr/local/bin/claude; \
-    # agy: release binary for linux-<arch> (source and checksum confirmed in phase 2)
-    ...; \
-    rm -rf /tmp/*
-COPY --chmod=0755 shared/sbx-config-sync shared/sbx-launch /out/usr/local/bin/
+- **Base:** `debian:trixie-slim`, pinned by digest, plus `bash`,
+  `ca-certificates`, `curl`, `git`, `jq`, `less`, `libatomic1`, `procps` and
+  `sudo`, and an `agent` user (uid 1000). Shared with the `agy` template.
+- **omp 19.6.1:** the `omp-linux-<x64|arm64>` release asset from
+  `can1357/oh-my-pi`, checked against a SHA-256 pinned per architecture.
+- **agy 1.5.30:** `agy_cli_linux_<x64|arm64>.tar.gz` from
+  `google-antigravity/antigravity-cli`, checked the same way; the
+  `antigravity` binary is installed as `agy`.
+- Downloads happen in a `fetch` stage that is thrown away. The final stage
+  copies agy, then omp, each in its own layer, then `bin/` and `etc/`.
+  Neither binary is stripped (omp is a Bun single-file build; stripping
+  breaks it).
+- `etc/` is copied without `--chmod`: buildkit applies that mode to the
+  parent folders it creates too, which made `/etc/sbx` unreadable.
 
-FROM <base>@sha256:...
-COPY --from=fetch /out /
-USER agent
-WORKDIR /home/agent/workspace
-ENV BASH_ENV=/etc/profile.d/sbx.sh
-ENTRYPOINT ["sbx-launch", "omp"]
-```
+To bump an agent, change its `*_VERSION` and both `*_SHA256_*` args in
+`omp.dockerfile`, and the matching entry in `provides:` in `omp.yaml`.
 
-Size notes, on top of [image-size.md](../image-size.md):
+Size: 290 MB (amd64) and 278 MB (arm64) compressed, budget 320 MB. See
+[image-size.md](../image-size.md#budgets).
 
-- One extra layer over the shared base, holding three binaries and two
-  scripts.
-- No Node runtime. Docker's claude kit adds Node and the Agent SDK only for
-  the `agent-sessions` session list. Leave that out at first; add it only if
-  the desktop app's session list is wanted.
-- The download stage is thrown away, so `curl` and the checksum files never
-  reach the final image.
+## Descriptor
 
-## Descriptor (sketch)
+`omp.yaml` declares:
 
-```yaml
-# syntax=docker/sandbox-kit:3
-schemaVersion: "3"
-kind: workload
-displayName: Oh My Pi
-description: omp agent with claude and agy, using your host config
-sourceUrl: https://github.com/ricardodantas/sbx
-version: "${{ kit.args.version }}"
-provides:
-  - "omp@${{ kit.args.ompVersion }}"
-  - "claude@${{ kit.args.claudeVersion }}"
-  - "agy@${{ kit.args.agyVersion }}"
+- `provides: ["omp@19.6.1", "agy@1.5.30"]`, and one arg, `version` (build
+  arg `KIT_VERSION`), set by the release workflow.
+- `sbx@1`.
+- `network-policy@1`: the lists in [Network](#network).
+- `credential@1` for service `anthropic`, optional (see below).
+- `host-mount@1` at `/home/agent/.sbx-auth`, mode `0700`: the auth store
+  that keeps sign-ins across sandboxes of this template and after `sbx rm`.
+- `lifecycle@1` `install` hooks, as root: make `~/.sbx-auth` and
+  `~/.omp/agent` owned by `agent` (the runtime creates the mount
+  root-owned), and write `/etc/sbx/agent.env`.
+- `agent-context@2` (optional): `SANDBOX.md` in `~/.omp/agent`, telling omp
+  it is in a sandbox, how to ask for a blocked host, and that `agy` is
+  installed.
 
-args:
-  version:       { default: "1.0.0" }
-  ompVersion:    { default: "19.6.1", pattern: '^[0-9]+\.[0-9]+\.[0-9]+$', buildArg: OMP_VERSION }
-  claudeVersion: { default: "<pinned>", pattern: '^[0-9]+\.[0-9]+\.[0-9]+$', buildArg: CLAUDE_VERSION }
-  agyVersion:    { default: "<pinned>", buildArg: AGY_VERSION }
+The entrypoint is `sbx-launch omp`; what it does is in
+[config-sync.md](../config-sync.md#sbx-launch).
 
-capabilities:
-  - type: com.docker.sandbox/sbx@1
-  - type: com.docker.sandbox/network-policy@1      # see "Network" below
-  - type: com.docker.sandbox/credential@1          # anthropic: copied from Docker's claude kit
-  - type: com.docker.sandbox/credential@1          # one optional entry per omp API-key provider
-  - type: com.docker.sandbox/host-mount@1
-    config: { path: /home/agent/.sbx-auth, mode: "0700" }
-  - type: com.docker.sandbox/lifecycle@1
-    config:
-      install: []      # seed ~/.claude.json and ~/.claude/settings.json, as Docker's claude kit does
-      interactive: []  # omp's TUI needs no extra args
-  - type: com.docker.sandbox/agent-context@2
-    optional: true     # AGENTS.md note: what is installed, how to start claude and agy
-```
+## Anthropic access
 
-`provides` names `claude`. That makes sbx refuse to compose this template with
-Docker's `claude-mixin`, which would put a second `claude` on `PATH`. That
-refusal is what we want.
+The `credential@1` block lets sbx's proxy hold your Claude subscription
+(OAuth) or Anthropic API key on the host and swap it in on requests to
+Anthropic. The sandbox only sees a placeholder.
 
-## Claude inside omp
+The install hook reads `SBX_CRED_ANTHROPIC_MODE` and writes
+`/etc/sbx/agent.env`, which `sbx-launch` exports before omp starts:
 
-Docker's claude kit does three things in its `lifecycle@1` `install` hooks
-that `claude` needs to start without prompts. The omp template copies them:
+| Binding on the host | `/etc/sbx/agent.env` |
+| --- | --- |
+| OAuth (subscription) | `ANTHROPIC_OAUTH_TOKEN=sk-ant-oat01-proxy-managed` |
+| API key | `ANTHROPIC_API_KEY=proxy-managed` |
+| none | no key; sign in with `/login anthropic` inside omp |
 
-1. Write `~/.claude.json` with onboarding done, bypass mode accepted, and the
-   workspace trusted.
-2. Write `~/.claude/settings.json` with `permissions.defaultMode:
-   bypassPermissions`, plus `apiKeyHelper` when the `anthropic` credential is
-   bound, so the proxy-managed key or OAuth token is used.
-3. Register the sbx MCP gateway when `MCP_GATEWAY_URL` is set.
+Store the credential once with `sbx setup` or `sbx secret set`. sbx asks
+you to approve the `anthropic` binding the first time you run
+`sbx run omp` interactively; until then it prints "no binding authorizes
+anthropic".
 
-`sbx-config-sync` then merges the host's Claude settings and MCP servers on
-top, following the rules in [config-sync.md](../config-sync.md).
+Sign-ins made inside omp (`/login`) are kept in the auth store through
+`@omp` in `etc/sbx/auth-files`, which moves them with `omp auth export` and
+`omp auth import`. agy's Google sign-in is kept the same way.
 
 ## Network
 
-The policy is the union of:
+The allow list is the union of three files in `shared/policy/`, generated
+into `omp.yaml` by `scripts/sync-shared`:
 
-- **Claude**, copied from Docker's kit: `api.anthropic.com`,
-  `platform.claude.com`, `downloads.claude.ai`, `claude.com`,
-  `mcp-proxy.anthropic.com`, `bridge.claudeusercontent.com`.
-- **agy**: `accounts.google.com`, `oauth2.googleapis.com`,
+- **`omp.txt`**: `api.openai.com`, `auth.openai.com`, `chatgpt.com`,
+  `openrouter.ai`, `generativelanguage.googleapis.com`, `api.deepseek.com`,
+  `api.z.ai`, `api.githubcopilot.com`, `github.com`, `api.github.com`,
+  `gateway.ai.cloudflare.com`, `omp.sh`, and GitHub release downloads
+  (`objects.githubusercontent.com`, `release-assets.githubusercontent.com`)
+  for the native add-ons omp fetches on first use.
+- **`anthropic.txt`**: `api.anthropic.com`, `platform.claude.com`,
+  `console.anthropic.com`, `claude.ai`, `mcp-proxy.anthropic.com`.
+- **`agy.txt`**: `accounts.google.com`, `oauth2.googleapis.com`,
   `www.googleapis.com`, `cloudcode-pa.googleapis.com`,
-  `aiplatform.googleapis.com`, `antigravity.google.com`.
-- **omp providers**: `api.openai.com`, `auth.openai.com`, `openrouter.ai`,
-  `generativelanguage.googleapis.com`, `api.deepseek.com`, `api.z.ai`,
-  `api.githubcopilot.com`, `gateway.ai.cloudflare.com`, `omp.sh`.
+  `aiplatform.googleapis.com`, `antigravity.google.com` (read from the agy
+  binary).
 
-These lists come from `sandbox-dev`'s kit (agy's hosts were read from its
-binary). They live in `shared/policy/` so both templates use the same lists.
-Anything else, such as a remote MCP server, is allowed per sandbox by the
-wrapper, or by hand with `sbx policy allow network "<host>:443"`. A per-sandbox
-rule can narrow an organization's policy but never widen it.
+All on port 443. `sbx-tools run` also allows the hosts of the remote MCP
+servers in your synced config, for that sandbox only. Anything else:
+`sbx policy allow network "<host>:443"`. A per-sandbox rule can narrow an
+organization's policy but never widen it.
 
-## Done when
+The host lists started from the retired `sandbox-dev` repo's kit.
 
-- `sbx-omp` in a project opens omp with the host's MCP servers, skills, models
-  and settings, and prints a sync report.
-- From omp, a Claude sub-agent and an agy sub-agent both answer a prompt.
-- No host token file exists in the sandbox unless `--with-credentials` was
-  passed.
-- After `sbx rm` and a new `sbx-omp`, omp, agy and Claude are still logged in
-  (auth folder).
-- The image is under its budget.
+## Checked
+
+From the plan (phases 2.5 and 2.6), in a real sandbox:
+
+- `sbx run omp` starts omp with the synced MCP servers, with host paths
+  rewritten, and `agy --version` works inside.
+- node comes from the mise kit, and `omp auth export` / `import` work.
+- With no `--with-credentials`, remote MCP servers answer `401`: their
+  tokens stayed on the host.
+- The image is under its budget on both platforms.

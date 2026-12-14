@@ -9,7 +9,7 @@ agent config you already set up on your machine.
 | [`mise`](docs/kits/mise.md) | kit (mixin) | Adds [mise](https://mise.jdx.dev) and a small baked toolchain (node, pnpm, bun, python, uv, go, gh, ripgrep, fd, fzf, just) to any sandbox. Writes a `.mise.toml` into projects that have none, and installs what the project asks for. Extra tools install on first use into a cache shared across sandboxes. |
 | [`omp`](docs/templates/omp.md) | template (workload) | Runs [Oh My Pi](https://github.com/can1357/oh-my-pi) as the agent, with `agy` installed too. Brings in your host omp and agy config (MCP servers, skills, agents, settings), and uses the Claude subscription or Anthropic key stored in `sbx`. |
 | [`agy`](docs/templates/agy.md) | template (workload) | Runs the Google Antigravity CLI as the agent, with your host agy config brought in the same way. |
-| `sbx-kits` | CLI | Starts the templates with your host config (`sbx run omp`), and writes `sbxenv.yaml` files for projects. |
+| `sbx-tools` | CLI | Starts the templates with your host config (`sbx run omp`), and writes `sbxenv.yaml` files for projects. |
 
 Here a *template* is a **workload kit** (it decides which agent starts) and a
 *kit* is a **mixin** (an overlay you add with `--kit`). Neither is
@@ -29,23 +29,23 @@ Here a *template* is a **workload kit** (it decides which agent starts) and a
 You need the `sbx` CLI (v0.56 or later; the kits use the v3 kit format) on
 macOS with Apple silicon or Linux with KVM.
 
-Install the `sbx-kits` CLI any of these ways:
+Install the `sbx-tools` CLI any of these ways:
 
 ```console
 # Homebrew (macOS, Linux)
-$ brew install ricardodantas/tap/sbx-kits
+$ brew install ricardodantas/tap/sbx-tools
 
 # mise, from the GitHub release
 $ mise use -g 'github:ricardodantas/sbx[version_prefix=cli-v]'
 
 # Cargo: a prebuilt binary with cargo-binstall, or build from source
-$ cargo binstall sbx-kits
-$ cargo install sbx-kits
+$ cargo binstall sbx-tools
+$ cargo install sbx-tools
 ```
 
 With mise, `version_prefix` makes it read only the CLI's releases (`cli-v*`),
 not the image releases in the same repo; it checks the checksum and the build
-attestation. `mise use -g cargo:sbx-kits` also works (it uses
+attestation. `mise use -g cargo:sbx-tools` also works (it uses
 `cargo-binstall` when installed). Binaries are also on the
 [releases page](https://github.com/ricardodantas/sbx/releases), with a
 `SHA256SUMS.txt`.
@@ -62,7 +62,7 @@ To make `sbx run omp` and `sbx run agy` work, add this to your shell rc
 unchanged:
 
 ```sh
-eval "$(sbx-kits shell-init)"
+eval "$(sbx-tools shell-init)"
 ```
 
 ## Use
@@ -96,13 +96,13 @@ interactive `sbx run omp` asks. Or sign in inside omp with `/login anthropic`.
 
 ### Project environments (`sbxenv.yaml`)
 
-`sbx-kits init` writes an
+`sbx-tools init` writes an
 [environment file](https://docs.docker.com/ai/sandboxes/configuration/environment-files/)
 for the project. Run it with no flags to pick the agent and kits, or pass
 them:
 
 ```console
-$ sbx-kits init --agent omp --kit mise --yes
+$ sbx-tools init --agent omp --kit mise --yes
 $ sbx env run
 ```
 
@@ -110,6 +110,27 @@ For `omp` and `agy`, the file copies your host config into `.sbx/host-config`
 before each start (the folder ignores itself in git) and allows the remote
 MCP servers in it. For a built-in agent (`claude`, `codex`, ...) it only adds
 the kits.
+
+### Hand tasks between sandboxes
+
+`sbx-tools mcp` is an MCP server that runs on the host. Register it with
+`sbx` once, and an agent in one sandbox can hand a task to omp or agy in
+another sandbox and get the answer back:
+
+```console
+$ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
+$ sbx run omp --static-mcp sbx-tools      # or load it into a running sandbox:
+$ sbx mcp load sbx-tools --sandbox omp-myproject
+```
+
+The agent gets four tools: `delegate` (agent, task, and a workspace inside an
+`--allow-root` folder, or an empty scratch folder), `delegation_result`,
+`list_delegations` and `remove_delegation`. Each agent and workspace pair
+gets its own sandbox (`dlg-<agent>-<folder>`), which has no MCP servers, so
+it can't delegate further. The tools never run a host command and only
+touch sandboxes the server started. Add `--rex` to watch each run in a Rex
+pane. The delegated agent needs its own sign-in: approve the `anthropic`
+binding once with `sbx run omp`, or sign in to agy once with `sbx run agy`.
 
 ## Repo layout
 
@@ -119,7 +140,7 @@ templates/omp/      the omp workload kit
 templates/agy/      the agy workload kit
 shared/             base Dockerfile, network allow lists and in-sandbox
                     scripts, copied into each template by scripts/sync-shared
-cli/                the sbx-kits CLI (Rust)
+cli/                the sbx-tools CLI (Rust)
 scripts/            test, image-size, sync-shared, brew-formula
 tests/              shell test suites
 docs/               the plan and design docs

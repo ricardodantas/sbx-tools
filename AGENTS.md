@@ -5,21 +5,31 @@ templates, `omp` and `agy`, published to GHCR. **Public repo.**
 
 ## Status and source of truth
 
-The repo is in the planning stage. [docs/plan.md](docs/plan.md) is the source
-of truth for scope, layout, open decisions (D1 to D8) and phases. Before
-building anything, read the plan and the design doc for the part you touch:
+Built: the `mise` kit, the `omp` and `agy` templates, the `sbx-tools` CLI
+(`cli/`), CI and automatic releases. [docs/plan.md](docs/plan.md) holds the
+decisions (D1 to D11) and each phase's result; the code wins over any doc.
+Before changing something, read the design doc for the part you touch:
 
 - a kit or template: [docs/kits/mise.md](docs/kits/mise.md),
   [docs/templates/omp.md](docs/templates/omp.md),
   [docs/templates/agy.md](docs/templates/agy.md)
-- anything that moves host config or credentials into a sandbox:
-  [docs/config-sync.md](docs/config-sync.md)
+- anything that moves host config or credentials into a sandbox (allowlist
+  in `cli/src/stage.rs`, `shared/bin/`): [docs/config-sync.md](docs/config-sync.md)
+- the CLI (`cli/`): `scripts/test` builds it and runs its Rust and shell
+  tests; `tests/sbx-tools*.test.sh` run the built binary (`SBX_TOOLS`), with a
+  fake `sbx` where they need one
+- the MCP delegation server (`cli/src/mcp.rs`): plan D11 and Phase 6. sbx's
+  MCP gateway drops a tool call after about 50 seconds, so every tool returns
+  fast; long work runs in the background and the caller polls
 - any Dockerfile or base image change: [docs/image-size.md](docs/image-size.md)
 - CI, tags, versions, releases: [docs/release-workflow.md](docs/release-workflow.md)
 
-When work lands, update the plan in the same change: mark the phase done,
-record phase 0 findings, replace size budgets with measured ones. A doc that
-describes something not built yet says so.
+`shared/` is the source for `templates/*/bin/` and the generated blocks in
+the template files; edit it, then run `scripts/sync-shared`.
+
+When behaviour changes, update the matching doc in the same change. Record
+new findings in the plan as phase results, and keep image budgets in step
+with `scripts/image-size`.
 
 Words: a **template** is a workload kit (one per sandbox, owns the
 entrypoint); a **kit** is a mixin kit (added with `--kit`). Neither is
@@ -60,7 +70,8 @@ reason.
 
 - Keep committed files free of personal data: host home paths, usernames,
   emails, tokens, account IDs, private hostnames. Host-specific values come
-  from the environment at run time (`$HOME`, `SBX_HOST_HOME`).
+  from the environment at run time (`$HOME`; the staged `.sbx-meta` carries
+  the host home path into the sandbox).
 - Config sync copies an allowlist. Secrets and agent state (token files, OAuth
   caches, SQLite databases, sessions, history) stay on the host unless the
   user passes `--with-credentials`. Add new paths to the allowlist; the

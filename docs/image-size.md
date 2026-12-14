@@ -16,7 +16,7 @@ and how CI enforces them.
    The base is the smallest one that meets the `sbx@1` floor (bash, an
    `agent` user with uid 1000, git, CA certificates). Choosing it is phase 0,
    step 1.
-3. **Single binaries, downloaded directly.** `omp`, `agy` and `claude` ship as
+3. **Single binaries, downloaded directly.** `omp` and `agy` ship as
    one native binary each. Download the release asset for `TARGETARCH`,
    check it against the published checksum, and copy it in. No Node, npm,
    Homebrew or mise just to install an agent.
@@ -46,9 +46,9 @@ and how CI enforces them.
     binary) before things that change often (agent version pins), so a
     version bump only replaces the small top layer for anyone who already
     pulled.
-11. **No duplicate copies.** One `claude` binary per image. Docker's claude
-    kit notes the npm SDK ships a second native binary; use
-    `--omit=optional` if the SDK is ever added.
+11. **No duplicate copies.** One copy of each agent binary per image. If an
+    npm SDK is ever added, use `--omit=optional`: some ship a second native
+    binary.
 12. **Pin by digest.** Base images are pinned as `name@sha256:...` so a size
     change is always a reviewed change.
 

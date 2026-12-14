@@ -1,7 +1,7 @@
 # syntax=docker/sandbox-kit:3
 #
 # sbx mise kit: mise plus a small baked toolchain, as a mixin.
-#   sbx run claude --kit ghcr.io/ricardodantas/sbx-mise:1
+#   sbx run claude --kit ghcr.io/ricardodantas/sbx/mise:1
 # Design: docs/kits/mise.md
 schemaVersion: "3"
 kind: mixin

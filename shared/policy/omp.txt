@@ -1,5 +1,5 @@
 # Oh My Pi: the model providers it supports out of the box (Anthropic is in
-# claude.txt). Anything else: sbx policy allow network "<host>:443".
+# anthropic.txt). Anything else: sbx policy allow network "<host>:443".
 api.openai.com:443
 auth.openai.com:443
 chatgpt.com:443

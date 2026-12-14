@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Tests for bin/sbx-kits (host wrapper).
+# Tests for bin/sbx-tools (host wrapper).
 source "$(dirname "$0")/lib.sh"
-# SBX_KITS picks the binary under test (scripts/test sets it).
-SCRIPT="${SBX_KITS:-$ROOT/cli/target/debug/sbx-kits}"
+# SBX_TOOLS picks the binary under test (scripts/test sets it).
+SCRIPT="${SBX_TOOLS:-$ROOT/cli/target/debug/sbx-tools}"
 
 # A fake host home with config for all three agents, secrets included.
 fake_home() {
@@ -75,9 +75,9 @@ test_run_creates_then_attaches() {
   fake_home; fake_sbx
   kits run omp -e FOO=1 -- --model x
   c="$T/calls"
-  assert_contains "$c" "create --name omp-my-project -e FOO=1 --kit ghcr.io/ricardodantas/sbx/mise:1 ghcr.io/ricardodantas/sbx/omp:1 . $T/cache/sbx-kits/omp-my-project/config:/run/host-config:ro $T/cache/sbx-kits/omp-my-project/auth:/run/host-auth:ro"
+  assert_contains "$c" "create --name omp-my-project -e FOO=1 --kit ghcr.io/ricardodantas/sbx/mise:1 ghcr.io/ricardodantas/sbx/omp:1 . $T/cache/sbx-tools/omp-my-project/config:/run/host-config:ro $T/cache/sbx-tools/omp-my-project/auth:/run/host-auth:ro"
   assert_contains "$c" "run --name omp-my-project -- --model x"
-  assert_file "$T/cache/sbx-kits/omp-my-project/config/.omp/agent/config.yml"
+  assert_file "$T/cache/sbx-tools/omp-my-project/config/.omp/agent/config.yml"
 }
 
 test_run_allows_remote_mcp_hosts_for_the_sandbox() {
@@ -105,20 +105,20 @@ test_run_paths_flags_and_options() {
 test_run_without_credentials_leaves_auth_empty() {
   fake_home; fake_sbx
   kits run agy
-  assert_eq "$(ls -A "$T/cache/sbx-kits/agy-my-project/auth" | wc -l | tr -d ' ')" 0
+  assert_eq "$(ls -A "$T/cache/sbx-tools/agy-my-project/auth" | wc -l | tr -d ' ')" 0
 }
 
 test_run_with_credentials_stages_tokens() {
   fake_home; fake_sbx
   kits run agy --with-credentials
-  a="$T/cache/sbx-kits/agy-my-project/auth"
+  a="$T/cache/sbx-tools/agy-my-project/auth"
   assert_eq "$(cat "$a/.gemini/antigravity-cli/antigravity-oauth-token")" tok
 }
 
 test_run_no_sync_stages_nothing() {
   fake_home; fake_sbx
   kits run agy --no-sync
-  assert_eq "$(ls -A "$T/cache/sbx-kits/agy-my-project/config" | wc -l | tr -d ' ')" 0
+  assert_eq "$(ls -A "$T/cache/sbx-tools/agy-my-project/config" | wc -l | tr -d ' ')" 0
 }
 
 test_unknown_template_fails() {
@@ -129,9 +129,9 @@ test_unknown_template_fails() {
 test_shell_init_routes_only_omp_and_agy() {
   fake_home
   mkdir -p "$T/bin"
-  printf '#!/bin/sh\necho "kits $*"\n' > "$T/bin/sbx-kits"
+  printf '#!/bin/sh\necho "kits $*"\n' > "$T/bin/sbx-tools"
   printf '#!/bin/sh\necho "real $*"\n' > "$T/bin/sbx"
-  chmod +x "$T/bin/sbx-kits" "$T/bin/sbx"
+  chmod +x "$T/bin/sbx-tools" "$T/bin/sbx"
   out="$(PATH="$T/bin:$PATH" bash -c "$("$SCRIPT" shell-init)"'
     sbx run omp . -- -c; sbx run claude; sbx ls')"
   assert_eq "$out" "$(printf 'kits run omp . -- -c\nreal run claude\nreal ls')"

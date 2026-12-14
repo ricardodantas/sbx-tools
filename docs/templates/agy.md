@@ -2,49 +2,79 @@
 
 A workload kit that runs the Google Antigravity CLI (`agy`) as the sandbox
 agent, with your host agy config brought in by
-[config sync](../config-sync.md). It is the `omp` template with one agent
-instead of three, built from the same pieces.
+[config sync](../config-sync.md). It is the [`omp` template](omp.md) with
+one agent instead of two, built from the same shared pieces.
 
 ```console
-$ sbx-agy
-$ sbx-agy --kit ghcr.io/ricardodantas/sbx-mise:1
+$ eval "$(sbx-tools shell-init)"             # once, in your shell rc
+$ sbx run agy                               # stage config, create or re-attach, run
+$ sbx run agy --no-mise
+$ sbx run ghcr.io/ricardodantas/sbx/agy:1   # plain sbx: works, but no host config
 ```
+
+`sbx run agy` is `sbx-tools run agy`; its options are in
+[config-sync.md](../config-sync.md#host-side-sbx-tools-run-ompagy).
+
+## Files
+
+```text
+templates/agy/
+  agy.yaml              descriptor: kind workload
+  agy.dockerfile        shared base + the agy layer
+  bin/                  sbx-launch, sbx-config-sync (copies of shared/bin/)
+  etc/sbx/auth-files    sign-ins sbx-launch keeps in the auth store
+```
+
+`scripts/sync-shared` fills `bin/` and the marked blocks in both files, as
+for [`omp`](omp.md#files).
 
 ## Differences from `omp`
 
 | | `omp` | `agy` |
 | --- | --- | --- |
 | Entrypoint | `sbx-launch omp` | `sbx-launch agy` |
-| Binaries in the overlay | `omp`, `claude`, `agy` | `agy` |
-| Config synced | omp, Claude, agy | agy |
-| Credentials | `anthropic` + omp providers; agy sign-in in the auth folder | agy sign-in in the auth folder |
-| Network policy | Claude + agy + omp provider lists | agy list only |
-| Size budget | 450 MB | 250 MB |
+| Binaries | `omp` 19.6.1, `agy` 1.5.30 | `agy` 1.5.30 |
+| Config synced | omp, agy | agy |
+| Credentials | `anthropic` `credential@1`; omp and agy sign-ins in the auth store | agy sign-in in the auth store |
+| Auth files | `@omp` + agy's two token files | agy's two token files |
+| Network policy | `omp.txt` + `anthropic.txt` + `agy.txt` | `agy.txt` only |
+| Agent context | `SANDBOX.md` in `~/.omp/agent` | `SANDBOX.md` in `~/.gemini` |
+| Size (amd64 / arm64), budget | 290 / 278 MB, 320 MB | 154 / 145 MB, 250 MB |
 
-Everything else (base image digest, `sbx-config-sync`, `sbx-launch`, the
-`/home/agent/.sbx-auth` host mount, the wrapper flags) is shared, so a fix in
-one template reaches the other.
+Everything else is shared: the base image digest, `sbx-config-sync`,
+`sbx-launch`, the `/home/agent/.sbx-auth` host mount and the `sbx-tools`
+flags. A fix in `shared/` reaches both templates.
+
+The descriptor's install hook, run as root, makes `~/.sbx-auth` and
+`~/.gemini` owned by `agent`. agy is installed from
+`agy_cli_linux_<x64|arm64>.tar.gz` (`google-antigravity/antigravity-cli`),
+checked against a SHA-256 pinned per architecture. To bump it, change
+`AGY_VERSION` and both `AGY_SHA256_*` args in `agy.dockerfile` and the
+entry in `provides:` in `agy.yaml`, in both templates.
 
 Not carrying `claude` keeps this image small (decision D4 in the
-[plan](../plan.md#decisions-to-confirm)). If agy ever needs to call Claude,
-add it as a mixin rather than baking it in.
+[plan](../plan.md#decisions-to-confirm)).
+
+## Network
+
+`shared/policy/agy.txt`, on port 443: `accounts.google.com`,
+`oauth2.googleapis.com`, `www.googleapis.com`,
+`cloudcode-pa.googleapis.com`, `aiplatform.googleapis.com`,
+`antigravity.google.com`. `sbx-tools run` adds the hosts of remote MCP
+servers in your synced config, for that sandbox only.
 
 ## Signing in
 
 agy uses Google OAuth. Inside the sandbox, run `agy` once and finish the
-sign-in. The token goes in the auth folder, so other `agy` sandboxes on the
-machine reuse it, and it survives `sbx rm`. Phase 0, step 5 checks that agy
-keeps writing its token through the symlink; [config-sync.md](../config-sync.md#credentials)
-describes the fallback if it doesn't.
+sign-in. `sbx-launch` copies the token files listed in
+`etc/sbx/auth-files` (`.gemini/antigravity-cli/antigravity-oauth-token`
+and `mcp_oauth_tokens.json`) to the auth store, so other `agy` sandboxes on
+the machine reuse the sign-in, and it survives `sbx rm`. To reuse your host
+sign-in instead, pass `--with-credentials`; see
+[config-sync.md](../config-sync.md#credentials).
 
-The OAuth flow opens a browser URL. Confirm in phase 3 whether agy prints the
-URL for copy and paste, or needs the sbx `open-url@1` capability to open it
-on the host.
+## Checked
 
-## Done when
-
-- `sbx-agy` opens agy with the host's MCP servers, skills, agents, hooks and
-  settings.
-- No host agy token is in the sandbox unless `--with-credentials` was passed.
-- After `sbx rm` and a new `sbx-agy`, agy is still signed in.
-- The image is under its budget.
+From the plan (phase 3), in a real sandbox: `sbx run agy` starts agy with
+the synced config and host paths rewritten, and a sign-in saved in one
+sandbox was restored in a second one.

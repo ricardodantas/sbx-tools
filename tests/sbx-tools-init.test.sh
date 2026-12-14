@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Tests for `sbx-kits init` (writes sbxenv.yaml). Runs without a terminal,
+# Tests for `sbx-tools init` (writes sbxenv.yaml). Runs without a terminal,
 # so init takes its answers from flags.
 source "$(dirname "$0")/lib.sh"
-SCRIPT="${SBX_KITS:-$ROOT/cli/target/debug/sbx-kits}"
+SCRIPT="${SBX_TOOLS:-$ROOT/cli/target/debug/sbx-tools}"
 
 init() { (cd "$T/proj" && env -u SBX_OMP_KIT -u SBX_AGY_KIT -u SBX_MISE_KIT "$SCRIPT" init "$@" </dev/null); }
 
@@ -14,7 +14,7 @@ test_template_agent_gets_config_sync() {
   assert_contains "$f" 'agent: "omp"'
   assert_contains "$f" '- "ghcr.io/ricardodantas/sbx/omp:1"'
   assert_contains "$f" '- "ghcr.io/ricardodantas/sbx/mise:1"'
-  assert_contains "$f" 'command: sbx-kits stage omp .sbx/host-config'
+  assert_contains "$f" 'command: sbx-tools stage omp .sbx/host-config'
   assert_contains "$f" 'target: /run/host-config'
   assert_contains "$T/proj/.sbx/.gitignore" '*'
   [ -d "$T/proj/.sbx/host-config" ] || fail "no staging folder"

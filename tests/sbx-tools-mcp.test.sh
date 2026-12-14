@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Tests for `sbx-kits mcp`, the host-side delegation server, over stdio
+# Tests for `sbx-tools mcp`, the host-side delegation server, over stdio
 # with a fake sbx.
 source "$(dirname "$0")/lib.sh"
-SCRIPT="${SBX_KITS:-$ROOT/cli/target/debug/sbx-kits}"
+SCRIPT="${SBX_TOOLS:-$ROOT/cli/target/debug/sbx-tools}"
 
 setup() {
   mkdir -p "$T/home/.omp/agent" "$T/roots/allowed/proj" "$T/roots/other"
@@ -41,7 +41,7 @@ test_lists_four_tools() {
   setup
   mcp "$init" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' > "$T/out"
   assert_eq "$(jq -s '.[1].result.tools | map(.name) | join(",")' -r "$T/out")" "delegate,delegation_result,list_delegations,remove_delegation"
-  assert_eq "$(jq -s -r '.[0].result.serverInfo.name' "$T/out")" sbx-kits
+  assert_eq "$(jq -s -r '.[0].result.serverInfo.name' "$T/out")" sbx-tools
 }
 
 test_delegate_runs_agent_in_its_own_sandbox() {
@@ -52,8 +52,8 @@ test_delegate_runs_agent_in_its_own_sandbox() {
   assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
   assert_contains "$T/out" "ANSWER: exec -w $ws dlg-omp-proj sbx-launch omp -p say hi"
   assert_contains "$T/calls" "create --name dlg-omp-proj --static-mcp none --kit mise-kit omp-kit $ws "
-  assert_file "$T/cache/sbx-kits/dlg-omp-proj/config/.omp/agent/config.yml"
-  assert_eq "$(ls -A "$T/cache/sbx-kits/dlg-omp-proj/auth" | wc -l | tr -d ' ')" 0
+  assert_file "$T/cache/sbx-tools/dlg-omp-proj/config/.omp/agent/config.yml"
+  assert_eq "$(ls -A "$T/cache/sbx-tools/dlg-omp-proj/auth" | wc -l | tr -d ' ')" 0
 }
 
 test_delegate_without_workspace_uses_scratch() {
@@ -90,7 +90,7 @@ test_result_reports_progress_while_running() {
   mcp "$init" "$(call 2 delegate '{"agent":"agy","task":"t"}')" \
       "$(call 3 delegation_result '{"name":"dlg-agy-agy","wait_seconds":0}')" "$(result 4 dlg-agy-agy)" > "$T/out"
   assert_contains "$T/out" "is still working"
-  assert_eq "$(jq -s -r 'map(select(.id==4))[0].result.content[0].text' "$T/out")" "ANSWER: exec -w $(cd "$T/cache/sbx-kits/delegations/scratch/agy" && pwd -P) dlg-agy-agy sbx-launch agy -p t --dangerously-skip-permissions"
+  assert_eq "$(jq -s -r 'map(select(.id==4))[0].result.content[0].text' "$T/out")" "ANSWER: exec -w $(cd "$T/cache/sbx-tools/delegations/scratch/agy" && pwd -P) dlg-agy-agy sbx-launch agy -p t --dangerously-skip-permissions"
 }
 
 test_result_for_unknown_run_is_an_error() {

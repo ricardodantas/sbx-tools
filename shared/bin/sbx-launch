@@ -132,7 +132,7 @@ fi
 # reach them. An entry of the same name from the host config wins.
 add_gateway() {
   local file="$1" entry="$2" tmp
-  [ -d "$(dirname "$file")" ] || return 0
+  mkdir -p "$(dirname "$file")" || return 0
   [ -s "$file" ] || echo '{}' > "$file"
   tmp="$(mktemp)"
   if jq --argjson e "$entry" '.mcpServers = ({"sbx-gateway": $e} + (.mcpServers // {}))' "$file" > "$tmp"; then
@@ -144,8 +144,11 @@ add_gateway() {
 }
 if [ -n "${MCP_GATEWAY_URL:-}" ] && command -v jq >/dev/null 2>&1; then
   url="$(jq -cn --arg u "$MCP_GATEWAY_URL" '$u')"
-  add_gateway "$HOME/.omp/agent/mcp.json" "{\"type\":\"http\",\"url\":$url}"
-  add_gateway "$HOME/.gemini/config/mcp_config.json" "{\"serverUrl\":$url}"
+  # Only for agents installed here; agy has no config folder until first use.
+  command -v omp >/dev/null 2>&1 \
+    && add_gateway "$HOME/.omp/agent/mcp.json" "{\"type\":\"http\",\"url\":$url}"
+  command -v agy >/dev/null 2>&1 \
+    && add_gateway "$HOME/.gemini/config/mcp_config.json" "{\"serverUrl\":$url}"
 fi
 
 if [ -z "$(entries)" ]; then

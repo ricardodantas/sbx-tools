@@ -1,4 +1,4 @@
-//! sbx-kits: run the omp and agy Docker Sandboxes templates with your host
+//! sbx-tools: run the omp and agy Docker Sandboxes templates with your host
 //! agent config, and write `sbxenv.yaml` files. See the repo README.
 
 mod init;
@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
-    name = "sbx-kits",
+    name = "sbx-tools",
     version,
     about = "Run the omp and agy sbx templates with your host agent config"
 )]
@@ -73,11 +73,11 @@ enum Cmd {
         #[arg(default_value = ".")]
         dir: PathBuf,
     },
-    /// Print a shell function that makes `sbx run omp|agy` call sbx-kits.
+    /// Print a shell function that makes `sbx run omp|agy` call sbx-tools.
     ShellInit,
     /// MCP server (stdio) that lets an agent hand tasks to omp or agy in
     /// another sandbox. Register it on the host:
-    /// sbx mcp add sbx-kits --command sbx-kits --args mcp,--allow-root,$HOME/dev
+    /// sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
     Mcp {
         /// Host folder a delegated sandbox may use as its workspace
         /// (repeatable). Without one, delegations get a scratch folder.
@@ -90,14 +90,14 @@ enum Cmd {
 }
 
 pub fn log(msg: &str) {
-    eprintln!("sbx-kits: {msg}");
+    eprintln!("sbx-tools: {msg}");
 }
 
-const SHELL_INIT: &str = r#"# sbx-kits: `sbx run omp` and `sbx run agy` start the sbx-kits templates
+const SHELL_INIT: &str = r#"# sbx-tools: `sbx run omp` and `sbx run agy` start the sbx-tools templates
 # with your host config; every other sbx command is unchanged.
 sbx() {
   case "${1-} ${2-}" in
-    "run omp"|"run agy") shift; command sbx-kits run "$@" ;;
+    "run omp"|"run agy") shift; command sbx-tools run "$@" ;;
     *) command sbx "$@" ;;
   esac
 }

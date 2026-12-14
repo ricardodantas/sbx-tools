@@ -1,4 +1,4 @@
-//! `sbx-kits run omp|agy`: stage host config, create the sandbox once,
+//! `sbx-tools run omp|agy`: stage host config, create the sandbox once,
 //! allow its remote MCP hosts, then hand the terminal to `sbx run`.
 
 use crate::stage::{self, agents_for};
@@ -49,7 +49,7 @@ fn cache_dir() -> Result<PathBuf> {
         Some(d) if !d.is_empty() => PathBuf::from(d),
         _ => stage::home()?.join(".cache"),
     };
-    Ok(base.join("sbx-kits"))
+    Ok(base.join("sbx-tools"))
 }
 
 /// Flags of `sbx create` that take a value as the next argument.
@@ -194,8 +194,8 @@ pub fn allow_mcp_hosts(config: &Path, name: &str, dry_run: bool) -> Result<()> {
 }
 
 /// Stage config, create the sandbox unless it exists, and allow its MCP
-/// hosts. Returns the sandbox name.
-pub fn prepare(template: &str, r: &RunArgs) -> Result<String> {
+/// hosts. Returns the sandbox name and whether it already existed.
+pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
     agents_for(template)?;
     let ws = r.paths[0].split(':').next().unwrap_or(".");
     let ws_abs = Path::new(ws)
@@ -255,12 +255,18 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<String> {
     }
 
     allow_mcp_hosts(&config, &name, r.dry_run)?;
-    Ok(name)
+    Ok((name, exists))
 }
 
 pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
     let r = parse(args)?;
-    let name = prepare(template, &r)?;
+    let (name, existed) = prepare(template, &r)?;
+    if existed && !r.dry_run && (r.no_mise || !r.create_flags.is_empty() || r.paths.len() > 1) {
+        crate::log(&format!(
+            "{name} exists, so --no-mise, sbx create flags and extra workspaces were ignored; \
+             to change them: sbx rm {name}"
+        ));
+    }
     let sbx = sbx_bin();
 
     let mut cmd = vec![sbx.clone(), "run".into(), "--name".into(), name];
