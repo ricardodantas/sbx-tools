@@ -65,9 +65,7 @@ function subcommands(enumName) {
 }
 // clap adds `help` (`sbx-tools help run`); `run` can't take --help itself.
 const commands = new Set([...subcommands("Cmd"), "help"]);
-// `op-mcp` is the hidden stub left for old registrations (removed in 1.17.0):
-// pages may name it, in migration notes, but no subcommand of it.
-const subOf = { mcp: new Set(subcommands("McpAction")), "op-mcp": new Set() };
+const subOf = { mcp: new Set(subcommands("McpAction")) };
 
 /**
  * Every flag clap derives in main.rs, plus the ones run.rs parses by hand.

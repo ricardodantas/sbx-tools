@@ -24,7 +24,7 @@ $ cd my-project
 $ sbx run claude     # Claude Code, with your MCP servers
 $ sbx run omp        # Oh My Pi, with your skills, agents and settings
 $ sbx run agy        # Google Antigravity, signed in once for every project
-$ sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1   # any sbx agent, plus a ready toolchain
+$ sbx-tools run codex # any other sbx agent, plus the mise kit and your 1Password token
 $ sbx-tools init     # keep the project's sandbox setup in sbxenv.yaml
 ```
 

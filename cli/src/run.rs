@@ -1,4 +1,4 @@
-//! `sbx-tools run omp|agy|claude`: stage host config, create the sandbox
+//! `sbx-tools run AGENT`: stage host config (omp, agy, claude), create the sandbox
 //! once, allow its remote MCP hosts, then hand the terminal to `sbx run`.
 //! `claude` is sbx's built-in agent; its MCP servers are merged in with
 //! `sbx exec` before the terminal is handed over.
@@ -22,17 +22,36 @@ pub fn sbx_bin() -> String {
     std::env::var("SBX_BIN").unwrap_or_else(|_| "sbx".into())
 }
 
+/// The kit `sbx create` gets for TEMPLATE: this repo's published image for
+/// omp, agy and mise, else sbx's own agent of that name. `SBX_<NAME>_KIT`
+/// (upper case, `-` as `_`) overrides either.
 pub fn kit_ref(template: &str) -> String {
-    if template == "claude" {
-        return std::env::var("SBX_CLAUDE_KIT").unwrap_or_else(|_| "claude".into());
+    let var = format!("SBX_{}_KIT", template.to_uppercase().replace('-', "_"));
+    std::env::var(var).unwrap_or_else(|_| match template {
+        "omp" | "agy" | "mise" => {
+            format!("ghcr.io/ricardodantas/sbx-tools/{template}:{KITS_VERSION}")
+        }
+        builtin => builtin.into(),
+    })
+}
+
+/// The agents `sbx-tools run` starts: this repo's templates, then sbx's own.
+fn check_agent(template: &str) -> Result<()> {
+    if stage::TEMPLATES.contains(&template) || crate::init::BUILTIN_AGENTS.contains(&template) {
+        return Ok(());
     }
-    let (var, image) = match template {
-        "omp" => ("SBX_OMP_KIT", "omp"),
-        "agy" => ("SBX_AGY_KIT", "agy"),
-        _ => ("SBX_MISE_KIT", "mise"),
-    };
-    std::env::var(var)
-        .unwrap_or_else(|_| format!("ghcr.io/ricardodantas/sbx-tools/{image}:{KITS_VERSION}"))
+    bail!(
+        "unknown agent '{template}' (expected {} or one of sbx's: {})",
+        stage::TEMPLATES.join(", "),
+        crate::init::BUILTIN_AGENTS.join(", ")
+    )
+}
+
+/// Whether `sbx-tools run` stages host config for TEMPLATE. sbx's other
+/// agents start as sbx makes them, with the mise kit and the 1Password
+/// token but no staged config.
+fn syncs_config(template: &str) -> bool {
+    agents_for(template).is_ok()
 }
 
 pub fn mise_kit_ref() -> String {
@@ -424,7 +443,11 @@ fn same_folder(recorded: &str, ws: &Path) -> bool {
 /// Stage config, create the sandbox unless it exists, and allow its MCP
 /// hosts. Returns the sandbox name and whether it already existed.
 pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
-    agents_for(template)?;
+    check_agent(template)?;
+    let syncs = syncs_config(template);
+    if r.with_credentials && !syncs {
+        bail!("--with-credentials works with omp, agy and claude only, not {template}");
+    }
     let ws = r.paths[0].split(':').next().unwrap_or(".");
     let ws_abs = Path::new(ws)
         .canonicalize()
@@ -450,7 +473,11 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
     // attach to, a sandbox made for another folder.
     let exists = reusable_sandbox(&name, &ws_abs)?;
 
-    let (config, auth) = stage_dirs(template, &name, r)?;
+    let staging = if syncs {
+        Some(stage_dirs(template, &name, r)?)
+    } else {
+        None
+    };
 
     let sbx = sbx_bin();
     if !exists || r.dry_run {
@@ -468,8 +495,10 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
         }
         cmd.push(kit_ref(template));
         cmd.extend(r.paths.iter().cloned());
-        cmd.push(format!("{}:/run/host-config:ro", config.display()));
-        cmd.push(format!("{}:/run/host-auth:ro", auth.display()));
+        if let Some((config, auth)) = &staging {
+            cmd.push(format!("{}:/run/host-config:ro", config.display()));
+            cmd.push(format!("{}:/run/host-auth:ro", auth.display()));
+        }
         if !run_cmd_to(r.dry_run, &cmd, false, r.output_to_stderr)? {
             bail!("sbx create failed");
         }
@@ -480,12 +509,14 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
         ));
     }
 
-    let staged: &[&Path] = if r.with_credentials {
-        &[&config, &auth]
-    } else {
-        &[&config]
-    };
-    allow_hosts(staged, &name, r.dry_run)?;
+    if let Some((config, auth)) = &staging {
+        let staged: &[&Path] = if r.with_credentials {
+            &[config, auth]
+        } else {
+            &[config]
+        };
+        allow_hosts(staged, &name, r.dry_run)?;
+    }
     Ok((name, exists))
 }
 
@@ -541,6 +572,37 @@ pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_sbx_agent_runs_and_others_do_not() {
+        for a in [
+            "omp",
+            "agy",
+            "claude",
+            "codex",
+            "copilot",
+            "shell",
+            "docker-agent",
+        ] {
+            assert!(check_agent(a).is_ok(), "{a}");
+        }
+        let e = check_agent("nope").unwrap_err().to_string();
+        assert!(
+            e.contains("unknown agent 'nope'") && e.contains("opencode"),
+            "{e}"
+        );
+        assert!(syncs_config("claude") && !syncs_config("codex") && !syncs_config("shell"));
+    }
+
+    #[test]
+    fn builtin_agents_use_sbx_s_own_kit() {
+        // SAFETY: tests that read SBX_*_KIT set only names no other test reads.
+        unsafe { std::env::remove_var("SBX_CODEX_KIT") };
+        assert_eq!(kit_ref("codex"), "codex");
+        unsafe { std::env::set_var("SBX_DOCKER_AGENT_KIT", "./my-kit") };
+        assert_eq!(kit_ref("docker-agent"), "./my-kit");
+        unsafe { std::env::remove_var("SBX_DOCKER_AGENT_KIT") };
+    }
 
     #[test]
     fn names() {

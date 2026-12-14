@@ -190,10 +190,8 @@ runs it each time it starts the server:
 `sbx-tools setup` registers the stale ones again, with the same arguments,
 and the install script, mise and Homebrew's reminder all run it after an
 upgrade. It only changes `sbx-tools mcp` registrations whose full path
-isn't the sbx-tools you just installed, and says what it changed. A
-registration of the removed 1Password server, `sbx-tools op-mcp`, gets a
-line with the `sbx mcp rm NAME` that removes it. To check or do it by
-hand:
+isn't the sbx-tools you just installed, and says what it changed. To
+check or do it by hand:
 
 ```console
 $ sbx-tools mcp refresh --dry-run   # what would change

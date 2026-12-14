@@ -4,12 +4,13 @@ description: Give any sandboxed agent a ready toolchain that follows the project
 ---
 
 The `mise` kit is a mixin that adds [mise](https://mise.jdx.dev) and a small
-baked toolchain to any sandbox. `sbx run omp`, `sbx run agy` and
-`sbx run claude` add it by default; for other agents, add it with `--kit`.
+baked toolchain to any sandbox. `sbx-tools run AGENT` (and `sbx run omp`,
+`agy` or `claude` after setup) adds it by default; for a plain `sbx run`,
+add it with `--kit`.
 
 | Option | Use it when | Without it |
 | --- | --- | --- |
-| `--kit ghcr.io/ricardodantas/sbx-tools/mise:1` | The agent isn't started by sbx-tools (`codex`, `opencode`, plain `sbx run`) | Only omp, agy and claude through sbx-tools get the kit |
+| `--kit ghcr.io/ricardodantas/sbx-tools/mise:1` | The agent isn't started by sbx-tools (plain `sbx run codex`) | Only sandboxes `sbx-tools run` makes get the kit |
 | `--no-mise` | You use `sbx run omp`, `agy` or `claude` and don't want the kit | The kit is added |
 | `--kit-arg mise.writeProjectConfig=false` | You don't want a `.mise.toml` added to projects that have none | A `.mise.toml` is written where no mise config exists |
 | `SBX_MISE_KIT=REF` | You want another version of the kit with `sbx run omp`, `agy` or `claude` | `ghcr.io/ricardodantas/sbx-tools/mise:1` |

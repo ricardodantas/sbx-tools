@@ -22,9 +22,6 @@ token, and with it every secret the service account can reach, until you
 revoke it. A dedicated service account limited to one vault keeps that
 small.
 
-Upgrading from the `sbx-tools op-mcp` server? See
-[Migrating from op-mcp](#migrating-from-op-mcp).
-
 ## Make a service account for agents
 
 Put the secrets agents may use in a vault of their own, say `Agents`. Then
@@ -176,30 +173,3 @@ commands make several requests.
 For long sessions, resolve secrets once instead of on every command: wrap
 a long-running process (a dev server, a watch loop, a shell) in
 `op run --env-file ...` so everything it starts inherits the values.
-
-## Migrating from op-mcp
-
-Before 1.17.0, sbx-tools had a host-side MCP server, `sbx-tools op-mcp`,
-that never handed a value to the agent, so the agent couldn't use a secret
-with a CLI. 1.17.0 removed it.
-
-1. Remove its registration (`1password` unless you named it otherwise;
-   `sbx mcp ls` lists them):
-
-   ```console
-   $ sbx mcp rm 1password
-   ```
-
-   [`sbx-tools mcp refresh`](/docs/reference/cli/#sbx-tools-mcp-refresh),
-   which `sbx-tools setup` runs, names every registration that still runs
-   `sbx-tools op-mcp`, but never removes one. Left in place, it fails to
-   start, with a note.
-2. Use the service account token directly, as above. The one you made for
-   op-mcp works; check its vaults and write access now that the agent can
-   read the token, or create a read-only one.
-3. `op://` references agents wrote into project config keep working with
-   `op run` and `op inject`, on the host or in the sandbox.
-
-The design history is in
-[docs/1password-mcp-plan.md](https://github.com/ricardodantas/sbx-tools/blob/main/docs/1password-mcp-plan.md)
-on GitHub.

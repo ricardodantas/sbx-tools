@@ -19,13 +19,6 @@ can read the token, and with it every secret the service account can reach,
 until you revoke it. A dedicated service account limited to one vault keeps
 that small.
 
-Before 1.17.0, sbx-tools had a host-side MCP server, `sbx-tools op-mcp`,
-that never handed a value to the agent. That also meant the agent couldn't
-use a secret with a CLI. It is gone: see
-[Migrating from op-mcp](#migrating-from-op-mcp-before-1160). The design
-history is in [1password-mcp-plan.md](1password-mcp-plan.md) (D-OP14 says
-why it changed).
-
 ## 1. Make a vault and a service account for agents
 
 Put the secrets agents may use in a vault of their own, say `Agents`. Then
@@ -172,21 +165,3 @@ commands make several requests.
 For long sessions, resolve secrets once instead of on every command: wrap a
 long-running process (a dev server, a watch loop, a shell) in
 `op run --env-file ...` so its children inherit the values.
-
-## Migrating from op-mcp (before 1.17.0)
-
-1. Remove the server from sbx (`1password` unless you registered it under
-   another name; `sbx mcp ls` lists them):
-
-   ```console
-   $ sbx mcp rm 1password
-   ```
-
-   `sbx-tools mcp refresh` and `sbx-tools setup` name every registration
-   that still runs `sbx-tools op-mcp`; they never remove one themselves. A
-   registration left in place fails to start, with a note.
-2. Use the service account token directly, as above. The one you made for
-   op-mcp works; think again about its vaults and write access now that the
-   agent can read the token, or create a read-only one.
-3. References agents wrote into project config (`op://...`) keep working
-   with `op run` and `op inject`, on the host or in the sandbox.

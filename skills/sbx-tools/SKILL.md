@@ -1,6 +1,6 @@
 ---
 name: sbx-tools
-description: Run AI coding agents (omp, agy, claude) in Docker Sandboxes with sbx-tools. Use when the user wants to start or re-attach to an `sbx run omp` / `sbx run agy` / `sbx run claude` sandbox, bring their MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or use 1Password secrets with `op` inside a sandbox through a service account token (OP_SERVICE_ACCOUNT_TOKEN).
+description: Run AI coding agents (omp, agy, claude, or any other sbx agent such as codex) in Docker Sandboxes with sbx-tools. Use when the user wants to start or re-attach to an `sbx run omp` / `sbx run agy` / `sbx run claude` sandbox, bring their MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or use 1Password secrets with `op` inside a sandbox through a service account token (OP_SERVICE_ACCOUNT_TOKEN).
 ---
 
 # sbx-tools
@@ -20,9 +20,7 @@ command here **on the host**, unless the step says you are inside a sandbox.
    rc, adds `ghcr.io/ricardodantas/sbx-tools/` to sbx's `kit.allowedSources`
    (an empty list `[]` it leaves alone and prints the command to run),
    registers again any `sbx-tools mcp` server that sbx starts from an old
-   version's path (`--no-mcp-refresh` skips that; a registration of the
-   removed `sbx-tools op-mcp` only gets a note: remove it with
-   `sbx mcp rm NAME` when the user agrees) and installs this skill
+   version's path (`--no-mcp-refresh` skips that) and installs this skill
    (`--no-skill` skips that); re-running it changes nothing. The hook loads in a new shell, so in the current one call
    `sbx-tools run …` directly.
 
@@ -39,6 +37,10 @@ credentials stay on the host without `--with-credentials`, as do keys in
 omp/agy config files); a `claude-<folder>` sandbox made by
 plain `sbx run claude` needs `sbx rm` once.
 
+- Any other sbx agent (codex, copilot, cursor, devin, docker-agent, droid,
+  kiro, opencode, shell): `sbx-tools run codex`. It gets the mise kit and
+  the 1Password token but no host config (`--with-credentials` is refused);
+  plain `sbx run codex` stays sbx's own command.
 - Agent arguments go after `--`: `sbx run omp -- --model sonnet`.
 - Options before `--`: `--name NAME`, `--no-mise` (leave out the mise kit),
   `--no-sync` (copy no host config), `--no-op-token` (don't pass
@@ -149,9 +151,7 @@ a sign-in.
 ## 1Password in the sandbox
 
 Agents run the real `op` inside the sandbox, signed in as a 1Password
-service account through `OP_SERVICE_ACCOUNT_TOKEN`. The `sbx-tools op-mcp`
-server and its `op_*` tools were removed in 1.17.0; don't look for them.
-Full guide: `docs/1password.md` in the sbx-tools repo.
+service account through `OP_SERVICE_ACCOUNT_TOKEN`. Full guide: `docs/1password.md` in the sbx-tools repo.
 
 On the host (the user does this; never handle the token yourself):
 

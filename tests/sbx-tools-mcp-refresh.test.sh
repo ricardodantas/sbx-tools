@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 # Tests for `sbx-tools mcp refresh` and the setup step that runs it: sbx
 # registrations of `sbx-tools mcp` that run an old binary are registered
-# again, with the same arguments; `sbx-tools op-mcp` ones (removed in
-# 1.17.0) get a note and are left in place; nothing else is touched.
+# again, with the same arguments; nothing else is touched.
 source "$(dirname "$0")/lib.sh"
 SCRIPT="${SBX_TOOLS:-$ROOT/cli/target/debug/sbx-tools}"
-TOKEN_REF='op://Private/sbx agents/credential'
 ROOTS='/h/dev, shared'
 
 setup() {
@@ -63,26 +61,6 @@ test_reregisters_an_old_binary_with_the_same_args() {
   # The server's own flags are never printed.
   assert_not_contains "$T/out" "$ROOTS"
   assert_not_contains "$T/sbx-calls" "mcp rm"
-}
-
-# op-mcp was removed in 1.17.0: its registrations, old binary or current,
-# are never registered again or removed; the output says how to remove them.
-test_op_mcp_registrations_get_a_note_and_stay() {
-  setup
-  old="$(old_binary)"
-  reg 1password local "$old" op-mcp --token-ref "$TOKEN_REF" --vault Agents
-  reg op-current local "$T/bin/sbx-tools" op-mcp
-  reg op-by-name local sbx-tools op-mcp
-  sbxt mcp refresh > "$T/out"
-  assert_eq "$(adds)" ""
-  assert_not_contains "$T/sbx-calls" "mcp rm"
-  for n in 1password op-current op-by-name; do
-    assert_contains "$T/out" "$n: runs sbx-tools op-mcp, which was removed in 1.17.0"
-    assert_contains "$T/out" "Remove it with: sbx mcp rm $n"
-  done
-  assert_contains "$T/out" "https://sbxtools.dev/docs/guides/1password/"
-  assert_not_contains "$T/out" "sbx mcp load"
-  assert_not_contains "$T/out" "$TOKEN_REF"
 }
 
 test_reregisters_a_binary_that_is_gone() {
@@ -182,14 +160,11 @@ test_setup_registers_old_binaries_again() {
   old="$(old_binary)"
   reg delegate local "$old" mcp --allow-root "$ROOTS"
   reg sbx-tools local sbx-tools mcp
-  reg 1password local "$old" op-mcp --token-ref "$TOKEN_REF"
   run_setup > "$T/out"
   assert_eq "$(adds)" "mcp add delegate --command $T/bin/sbx-tools --args mcp,--allow-root,\"$ROOTS\""
   assert_contains "$T/out" "mcp: delegate: registered again"
   assert_contains "$T/out" "mcp: sbx-tools: registered by name (sbx-tools)"
-  assert_contains "$T/out" "mcp: 1password: runs sbx-tools op-mcp, which was removed in 1.17.0"
   assert_contains "$T/out" "keeps the old version until you load it again"
-  assert_not_contains "$T/out" "$TOKEN_REF"
   assert_not_contains "$T/out" "$ROOTS"
   assert_not_contains "$T/sbx-calls" "mcp rm"
 }
