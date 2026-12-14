@@ -24,18 +24,26 @@ fake_home() {
 }
 
 # A fake sbx that logs each call; `inspect` succeeds when $T/exists is
-# there and prints it (sbx's JSON, with the sandbox's workspace).
+# there and prints it (sbx's JSON, with the sandbox's workspace). `create`
+# writes the OP_SERVICE_ACCOUNT_TOKEN it inherited to $T/create-token.
 fake_sbx() {
   cat > "$T/sbx" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" >> "$T/calls"
 [ "\$1" = inspect ] && { [ -f "$T/exists" ] || exit 1; cat "$T/exists"; exit 0; }
+[ "\$1" = create ] && printf '%s' "\${OP_SERVICE_ACCOUNT_TOKEN-unset}" > "$T/create-token"
 exit 0
 SH
   chmod +x "$T/sbx"
 }
 
-kits() { (cd "$T/ws/My Project" && HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" "$SCRIPT" "$@"); }
+# OP_TOKEN: the OP_SERVICE_ACCOUNT_TOKEN sbx-tools runs with (unset when
+# empty, whatever the environment running the tests has).
+OP_TOKEN=
+kits() {
+  (cd "$T/ws/My Project" && env -u OP_SERVICE_ACCOUNT_TOKEN ${OP_TOKEN:+OP_SERVICE_ACCOUNT_TOKEN="$OP_TOKEN"} \
+    HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" "$SCRIPT" "$@")
+}
 
 test_stage_omp_copies_allowlist_only() {
   fake_home
@@ -328,6 +336,87 @@ test_run_refuses_a_cache_folder_link() {
   ln -s "$T/elsewhere-cache" "$T/cache/sbx-tools"
   if kits run omp 2>/dev/null; then fail "used a linked cache folder"; fi
   assert_eq "$(ls -A "$T/elsewhere-cache" | wc -l | tr -d ' ')" 0
+}
+
+# A dummy 1Password service account token: never a real one.
+DUMMY_TOKEN='ops_DUMMY-TOKEN-0123456789'
+
+# The token goes in as a bare -e KEY: sbx reads the value from the
+# environment it inherits, so it is on no command line and in no output.
+test_run_passes_op_token_by_name_only() {
+  fake_home; fake_sbx
+  OP_TOKEN="$DUMMY_TOKEN" kits run omp -e FOO=1 > "$T/out" 2> "$T/err"
+  assert_contains "$T/calls" "create --name omp-my-project -e FOO=1 -e OP_SERVICE_ACCOUNT_TOKEN --kit "
+  assert_eq "$(grep -c OP_SERVICE_ACCOUNT_TOKEN "$T/calls")" 1
+  assert_eq "$(cat "$T/create-token")" "$DUMMY_TOKEN"
+  assert_contains "$T/err" "sbx-tools: passing OP_SERVICE_ACCOUNT_TOKEN into the sandbox (--no-op-token to skip)"
+  assert_not_contains "$T/out" OP_SERVICE_ACCOUNT_TOKEN
+  ! grep -rqF -- DUMMY-TOKEN "$T/calls" "$T/out" "$T/err" "$T/cache" || fail "the token value leaked"
+}
+
+test_run_dry_run_shows_the_token_flag_without_the_value() {
+  fake_home; fake_sbx
+  OP_TOKEN="$DUMMY_TOKEN" kits run omp --dry-run > "$T/out" 2> "$T/err"
+  assert_contains "$T/out" "'-e' 'OP_SERVICE_ACCOUNT_TOKEN' '--kit'"
+  ! grep -qF -- DUMMY-TOKEN "$T/out" "$T/err" || fail "the token value leaked"
+}
+
+test_run_without_op_token_passes_none() {
+  fake_home; fake_sbx
+  kits run omp 2> "$T/err"
+  assert_not_contains "$T/calls" OP_SERVICE_ACCOUNT_TOKEN
+  assert_not_contains "$T/err" OP_SERVICE_ACCOUNT_TOKEN
+  assert_eq "$(cat "$T/create-token")" unset
+}
+
+test_run_with_empty_op_token_passes_none() {
+  fake_home; fake_sbx
+  (cd "$T/ws/My Project" && OP_SERVICE_ACCOUNT_TOKEN='' HOME="$T/home" XDG_CACHE_HOME="$T/cache" \
+    SBX_BIN="$T/sbx" "$SCRIPT" run omp 2> "$T/err")
+  assert_not_contains "$T/calls" OP_SERVICE_ACCOUNT_TOKEN
+  assert_not_contains "$T/err" OP_SERVICE_ACCOUNT_TOKEN
+}
+
+test_run_no_op_token_skips_it() {
+  fake_home; fake_sbx
+  OP_TOKEN="$DUMMY_TOKEN" kits run omp --no-op-token 2> "$T/err"
+  assert_not_contains "$T/calls" OP_SERVICE_ACCOUNT_TOKEN
+  assert_not_contains "$T/calls" no-op-token
+  assert_not_contains "$T/err" OP_SERVICE_ACCOUNT_TOKEN
+}
+
+test_run_keeps_an_op_token_the_user_passes() {
+  fake_home; fake_sbx
+  OP_TOKEN="$DUMMY_TOKEN" kits run omp -e OP_SERVICE_ACCOUNT_TOKEN=other 2> "$T/err"
+  assert_contains "$T/calls" "create --name omp-my-project -e OP_SERVICE_ACCOUNT_TOKEN=other --kit "
+  assert_eq "$(grep -o OP_SERVICE_ACCOUNT_TOKEN "$T/calls" | wc -l | tr -d ' ')" 1
+  assert_not_contains "$T/err" "passing OP_SERVICE_ACCOUNT_TOKEN"
+}
+
+test_run_existing_sandbox_keeps_its_op_token() {
+  fake_home; fake_sbx; exists "$T/ws/My Project"
+  OP_TOKEN="$DUMMY_TOKEN" kits run omp 2> "$T/err"
+  assert_not_contains "$T/calls" create
+  assert_contains "$T/err" "omp-my-project exists, so it keeps the OP_SERVICE_ACCOUNT_TOKEN it was created with"
+  assert_not_contains "$T/err" DUMMY-TOKEN
+}
+
+# Old sbx registrations still start `sbx-tools op-mcp ...`: it must parse
+# whatever they pass and fail with a note that says what to do.
+test_op_mcp_is_gone_with_a_note() {
+  local args rc
+  for args in "" "--token-ref op://Private/sbx/credential --vault Agents" "add --vault Agents" "--help"; do
+    rc=0
+    # shellcheck disable=SC2086 # split on purpose: an old registration's arguments
+    "$SCRIPT" op-mcp $args > "$T/out" 2> "$T/err" || rc=$?
+    assert_eq "$rc" 1 "exit code of op-mcp $args"
+    assert_contains "$T/err" "sbx-tools op-mcp was removed in 1.17.0"
+    assert_contains "$T/err" "https://sbxtools.dev/docs/guides/1password/"
+    assert_contains "$T/err" "sbx mcp rm NAME"
+    assert_eq "$(wc -c < "$T/out" | tr -d ' ')" 0 "stdout of op-mcp $args"
+  done
+  "$SCRIPT" --help > "$T/help"
+  assert_not_contains "$T/help" op-mcp
 }
 
 run_tests

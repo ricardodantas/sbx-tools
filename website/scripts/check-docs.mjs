@@ -5,8 +5,8 @@
 //   node scripts/check-docs.mjs [--root DIR] [--docs DIR]
 //
 // DIR for --root is the repo root (default: ..); --docs is the folder of
-// docs pages (default: src/content/docs). Reads cli/src/main.rs, run.rs,
-// mcp.rs and op_mcp.rs and README.md in the repo, and src/styles/*.css here.
+// docs pages (default: src/content/docs). Reads cli/src/main.rs, run.rs and
+// mcp.rs and README.md in the repo, and src/styles/*.css here.
 // Prints each problem with the page it is in. No dependencies.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, dirname, join, relative } from "node:path";
@@ -41,7 +41,7 @@ const fail = (where, msg) => failures.push(`${where}: ${msg}`);
 
 const mainRs = read(join(root, "cli/src/main.rs"));
 const runRs = read(join(root, "cli/src/run.rs"));
-const toolSources = ["cli/src/mcp.rs", "cli/src/op_mcp.rs"].map((f) => read(join(root, f))).join("\n");
+const mcpRs = read(join(root, "cli/src/mcp.rs"));
 const readme = read(join(root, "README.md"));
 
 const kebab = (s) => s.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/_/g, "-").toLowerCase();
@@ -65,7 +65,9 @@ function subcommands(enumName) {
 }
 // clap adds `help` (`sbx-tools help run`); `run` can't take --help itself.
 const commands = new Set([...subcommands("Cmd"), "help"]);
-const subOf = { mcp: new Set(subcommands("McpAction")), "op-mcp": new Set(subcommands("OpMcpAction")) };
+// `op-mcp` is the hidden stub left for old registrations (removed in 1.17.0):
+// pages may name it, in migration notes, but no subcommand of it.
+const subOf = { mcp: new Set(subcommands("McpAction")), "op-mcp": new Set() };
 
 /**
  * Every flag clap derives in main.rs, plus the ones run.rs parses by hand.
@@ -83,8 +85,10 @@ const runFlags = new Set([...runRs.matchAll(/^\s*"(--[a-z-]+)" =>/gm)].map((m) =
 for (const f of runFlags) flags.add(f);
 if (runFlags.size < 4) throw new Error("check-docs: found too few run flags in cli/src/run.rs; did its parser change?");
 
-const tools = new Set([...toolSources.matchAll(/"name": "([a-z_]+)"/g)].map((m) => m[1]));
-if (tools.size < 10) throw new Error("check-docs: found too few MCP tools; did mcp.rs or op_mcp.rs change?");
+const tools = new Set([...mcpRs.matchAll(/"name": "([a-z_]+)"/g)].map((m) => m[1]));
+if (tools.size < 4) throw new Error("check-docs: found too few MCP tools; did mcp.rs change?");
+// op_* are the 1Password server's tools, removed in 1.17.0: a page that
+// still names one fails here.
 const toolLike = /^(op_[a-z_]+|delegate|delegation_result|list_delegations|remove_delegation)$/;
 
 // --- The pages ---------------------------------------------------------------
@@ -147,7 +151,7 @@ for (const page of pages) {
   }
   // (b) every MCP tool name in code exists
   for (const span of code.inline) {
-    if (toolLike.test(span) && !tools.has(span)) fail(where, `MCP tool \`${span}\` is not in cli/src/mcp.rs or op_mcp.rs`);
+    if (toolLike.test(span) && !tools.has(span)) fail(where, `MCP tool \`${span}\` is not in cli/src/mcp.rs`);
   }
   // (c) install commands are the README's
   for (const line of code.fenced) {

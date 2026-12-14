@@ -299,8 +299,9 @@ h3,
 }
 /* Cells wrap rather than scroll the table sideways: a table that scrolls is
    a region axe wants focusable (scrollable-region-focusable). The design
-   system's one-line first column would overflow the 1Password
-   troubleshooting table, so names wrap too; on phones, anywhere. */
+   system's one-line first column would overflow a table whose first
+   column holds long error messages, so names wrap too; on phones,
+   anywhere. */
 @media (max-width: 50em) {
   .sl-markdown-content td {
     overflow-wrap: anywhere;

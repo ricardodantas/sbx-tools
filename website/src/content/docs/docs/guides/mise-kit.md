@@ -84,6 +84,7 @@ versions.
 **On demand**, installed the first time you run one of their commands:
 `ruby`, `rust`, `terraform`, `opentofu`, `tflint`, `gcloud`, `supabase`,
 `sentry-cli`, `sops`, `helm`, `hcloud`, `rtk`, `vhs`, `oxipng`, `zoxide`,
+`op` (the 1Password CLI; see [1Password in the sandbox](/docs/guides/1password/)),
 `varlock`, `gplay` and `bunny`. They install into a cache shared by every
 sandbox that uses the kit and kept after `sbx rm`, so each one downloads
 once per machine. Edit the list in `~/.config/mise/conf.d/sbx-extras.toml`
@@ -124,8 +125,8 @@ $ mise install
 ## Network
 
 The kit allows the hosts mise and the usual registries need (GitHub,
-nodejs.org, npm, PyPI, go.dev, crates.io, rubygems.org, HashiCorp releases
-and a few more). A tool that downloads from another host needs a rule,
+nodejs.org, npm, PyPI, go.dev, crates.io, rubygems.org, HashiCorp releases,
+the 1Password CLI's downloads and the hosts `op` talks to, and a few more). A tool that downloads from another host needs a rule,
 run on the host:
 
 ```console

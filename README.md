@@ -33,9 +33,9 @@ sandboxed agent works like the one on your machine:
   Google Antigravity), plus sbx's own Claude Code with your MCP servers.
 - **Agents work together.** An agent in one sandbox can hand a task to
   another agent in its own sandbox and get the answer back.
-- **1Password without revealing secrets.** Agents find secrets by name
-  and store new ones through a service account; no secret value and no
-  token ever reaches them.
+- **1Password in the sandbox.** Agents run `op` with a service account
+  token that `sbx-tools run` passes in, so CLIs such as `hcloud` get the
+  keys they need.
 - **Projects remember their setup.** `sbx-tools init` writes an
   `sbxenv.yaml` with the agent and kits for the project.
 
@@ -99,7 +99,7 @@ sandbox. Other ways to install are [below](#install).
 | [`mise`](docs/kits/mise.md) | kit (mixin) | Adds [mise](https://mise.jdx.dev) and a small baked toolchain (node, pnpm, bun, python, uv, go, gh, ripgrep, fd, fzf, just) to any sandbox. Writes a `.mise.toml` into projects that have none, and installs what the project asks for. Extra tools install on first use into a cache shared across sandboxes. |
 | [`omp`](docs/templates/omp.md) | template (workload) | Runs [Oh My Pi](https://github.com/can1357/oh-my-pi) as the agent, with `agy` installed too. Brings in your host omp and agy config (MCP servers, skills, agents, settings), and uses the Claude subscription or Anthropic key stored in `sbx`. |
 | [`agy`](docs/templates/agy.md) | template (workload) | Runs the Google Antigravity CLI as the agent, with your host agy config brought in the same way. |
-| `sbx-tools` | CLI | Starts `claude`, `omp` and `agy` with your host config, sets up your shell and `sbx` in one step, writes `sbxenv.yaml` files, and runs two host-side MCP servers: one lets agents hand tasks to each other, one gives them 1Password through a service account. |
+| `sbx-tools` | CLI | Starts `claude`, `omp` and `agy` with your host config, sets up your shell and `sbx` in one step, writes `sbxenv.yaml` files, passes a 1Password service account token in, and runs a host-side MCP server that lets agents hand tasks to each other. |
 
 Here a *template* is a **workload kit** (it decides which agent starts) and a
 *kit* is a **mixin** (an overlay you add with `--kit`). Neither is
@@ -212,12 +212,13 @@ instead:
    $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardodantas/sbx-tools/"]'
    ```
 
-3. **Keep MCP registrations current.** After an upgrade, an sbx-tools MCP
-   server (delegation or 1Password) that `sbx` starts by a full path to an
-   old version, such as mise's folder for that version, is registered again
-   to run the new one, with the same arguments; nothing else is touched.
-   `--no-mcp-refresh` skips this step. By hand: `sbx-tools mcp refresh`
-   (`--dry-run` to preview).
+3. **Keep MCP registrations current.** After an upgrade, the delegation
+   server that `sbx` starts by a full path to an old version, such as
+   mise's folder for that version, is registered again to run the new one,
+   with the same arguments; nothing else is touched. A registration of the
+   1Password server removed in 1.17.0 (`sbx-tools op-mcp`) is named with
+   the command that removes it. `--no-mcp-refresh` skips this step. By
+   hand: `sbx-tools mcp refresh` (`--dry-run` to preview).
 
 4. **Install the agent skill** ([below](#agent-skill)) with the skills CLI,
    for the coding agents it finds on your machine. It needs `npx` (Node.js);
@@ -393,8 +394,8 @@ create it again. Names starting with `dlg-` can't be allowed.
 The task runs with that sandbox's agent (from `sbx ls`), workspace, config,
 sign-ins and MCP servers; `sbx exec` starts it if it is stopped. The
 server never creates, stops or removes it. Because the sandbox keeps its
-MCP servers, the task can reach them, including 1Password or `sbx-tools`
-itself (a loop). The server can't tell which sandbox calls it, so don't
+MCP servers, the task can reach them, including `sbx-tools` itself (a
+loop). The server can't tell which sandbox calls it, so don't
 allow the sandbox you delegate from.
 
 **Check the registration.** `sbx mcp ls` lists `sbx-tools` as `ready`, and
@@ -408,8 +409,8 @@ allow the sandbox you delegate from.
 `--command sbx-tools`, sbx looks the name up on its own `PATH` each time it
 starts the server, so it finds the new binary (the `Resolved:` path in
 `sbx mcp inspect` is only what it meant at `add`). A registration by a full
-path into an old version's folder (mise keeps one per version), such as the
-one `op-mcp add` made, is registered again by `sbx-tools setup`, which the
+path into an old version's folder (mise keeps one per version) is
+registered again by `sbx-tools setup`, which the
 installers run after an upgrade; `sbx-tools mcp refresh` does it by hand.
 Sandboxes that have the server running keep the old version, and refuse a
 server registered again, until you run
@@ -435,48 +436,30 @@ one model's quota runs out, pass another in `model` (for agy, a name from
 `agy models`; for opencode and docker-agent, `provider/model`). Details:
 [Delegation](https://sbxtools.dev/docs/guides/delegation/).
 
-### 1Password for agents
+### 1Password in the sandbox
 
-`sbx-tools op-mcp` is an MCP server that runs on the host (macOS or Linux), signed in to
-1Password as a **service account** you create for agents. Agents in
-sandboxes find secrets and 1Password Environments by name and get `op://`
-references, which they write into the project's config for `op run` or
-`op inject` to resolve outside the sandbox. **No tool returns a secret
-value**, and errors are scrubbed of them. Agents can create and update
-items, vaults and Environments wherever the service account can write,
-including random values they never see; for a read-only server, give the
-service account read-only access in 1Password. The token never enters a sandbox, `op` never uses your own
-sessions, nothing can be deleted, and every call goes to an audit log
-without values.
+Agents run the 1Password CLI, `op`, inside the sandbox, signed in as a
+**service account** you create for them. Export its token in your shell
+and `sbx-tools run` passes it into each sandbox it creates, by name
+(`-e OP_SERVICE_ACCOUNT_TOKEN`), so the value is never on a command line;
+`--no-op-token` skips it. The mise kit installs `op` on first use and allows
+the 1Password hosts.
 
 ```console
-$ sbx-tools op-mcp add --token-ref "op://Private/sbx agents service account/credential" --vault Agents
-$ sbx run claude --static-mcp 1password
+$ op service-account create sbx-agents --vault Agents:read_items --expires-in 30d
+$ export OP_SERVICE_ACCOUNT_TOKEN="$(op read 'op://Private/sbx-agents/credential')"
+$ sbx-tools run claude
 ```
 
-`add` checks the token and vaults, then registers the server with sbx. The
-server takes the service account token from one of three places:
+In the sandbox, the agent runs tools with secrets resolved on the spot:
+`HCLOUD_TOKEN=op://Agents/Hetzner/credential op run -- hcloud server list`.
 
-- **A 1Password item** (recommended): `--token-ref "op://..."`, read with
-  your own `op` when sbx starts the server, as above.
-- **A file** only you can read (mode 0600): `--token-file
-  ~/.config/sbx-tools/op-token`, for when the unlock prompt per sandbox is
-  too often.
-- **`OP_SERVICE_ACCOUNT_TOKEN`**, when you pass neither flag (`sbx-tools
-  op-mcp add --vault Agents`). `add` checks it from your shell and registers
-  no token flag; the server then reads it from the sbx daemon's environment,
-  not your shell's, so the daemon must have been started with it set.
-
-In the sandbox, ask in plain words: "find the Stripe test key in 1Password and
-put its reference in `.env.op`", then run `op run --env-file .env.op -- npm
-test` on the host.
-
-A sandbox created without `--static-mcp` can add any registered server on
-its own, this one included, so read
-[who can use it](docs/1password-mcp.md#4-who-can-use-it) first. The
-[1Password guide](docs/1password-mcp.md) covers the service account,
-each token option, when to use each flag, writes, Environments (which need the 1Password CLI beta), prompts to try,
-examples and troubleshooting.
+**The agent can read the token**, and every secret the service account can
+reach, until you revoke it. Give agents a service account of their own,
+limited to one vault, read-only and with an expiry. The
+[1Password guide](docs/1password.md) covers the trade-off, sbx's
+custom secrets for keys the agent should never see, rate limits, and
+moving from the `sbx-tools op-mcp` server that 1.17.0 removed.
 
 ## Agent skill
 
@@ -523,8 +506,9 @@ reference). The files below are the design and contributor docs.
   [agy template](docs/templates/agy.md)
 - [Releases and CI](docs/release-workflow.md): automatic image and CLI
   releases (GHCR, GitHub, Homebrew tap, crates.io) and CI
-- [1Password for sandboxed agents](docs/1password-mcp.md) (`sbx-tools
-  op-mcp`) and its [design and test results](docs/1password-mcp-plan.md)
+- [1Password in the sandbox](docs/1password.md), and the
+  [design history](docs/1password-mcp-plan.md) of the `op-mcp` server it
+  replaced
 - [References](docs/references.md): the sbx docs and spec these rely on
 
 ## Releases

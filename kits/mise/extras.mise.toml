@@ -6,7 +6,8 @@
 # ~/.local/share/mise, a host mount sbx shares across sandboxes of this kit,
 # so each tool downloads once per machine and never grows the image.
 #
-# Tools with an explicit backend (github:, npm:) need `lazy_bins`.
+# Tools with an explicit backend (github:, npm:) need `lazy_bins`; registry
+# tools name their commands themselves (1password-cli's is `op`).
 # ruby compiles from source unless precompiled builds are available for the
 # platform, so it may need build tools added to the sandbox first.
 [tools]
@@ -25,6 +26,9 @@ rtk = { version = "latest", lazy = true }
 vhs = { version = "latest", lazy = true }
 oxipng = { version = "latest", lazy = true }
 zoxide = { version = "latest", lazy = true }
+# The 1Password CLI: signs in with OP_SERVICE_ACCOUNT_TOKEN, which
+# `sbx-tools run` passes into the sandbox (docs/1password.md).
+"1password-cli" = { version = "latest", lazy = true }
 "github:dmno-dev/varlock" = { version = "latest", lazy = true, lazy_bins = ["varlock"] }
 "github:PollyGlot/google-play-cli" = { version = "latest", lazy = true, lazy_bins = ["gplay"] }
 "npm:@bunny.net/cli" = { version = "latest", lazy = true, lazy_bins = ["bunny"] }

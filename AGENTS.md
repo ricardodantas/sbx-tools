@@ -22,7 +22,8 @@ Before changing something, read the design doc for the part you touch:
 - install and setup: `install.sh` only downloads, checks and calls
   `sbx-tools setup` (`cli/src/setup.rs`), which owns the shell rc,
   `kit.allowedSources`, MCP refresh (`cli/src/mcp_refresh.rs`: register
-  sbx-tools servers that run an old binary again) and skill
+  `sbx-tools mcp` servers that run an old binary again; name, never
+  remove, registrations of the removed `op-mcp`) and skill
   (`npx skills add`) steps; Homebrew's caveats and mise's `--postinstall`
   point at the same command. Tests: `tests/install.test.sh`,
   `tests/sbx-tools-setup.test.sh`
@@ -38,15 +39,15 @@ Before changing something, read the design doc for the part you touch:
   `--allow-sandbox` is only ever run in (`sbx exec`): never created,
   stopped or removed, and never written to the state file of sandboxes the
   server made
-- the 1Password server (`cli/src/op_mcp.rs`, sharing the stdio loop in
-  `cli/src/mcp_common.rs`): [docs/1password-mcp-plan.md](docs/1password-mcp-plan.md)
-  (decisions D-OP1 to D-OP13). **No tool may return a secret value**
-  (D-OP11): a new tool returns names and `op://` references only, and an
-  error that could carry a value goes through `hide`/`scrub`. The token
-  stays in that process; every `op` child gets a cleaned environment;
-  values never go on a command line or into the audit log.
-  `tests/sbx-tools-op-mcp.test.sh` checks all of it with a fake `op` that
-  holds values and echoes them in errors
+- 1Password: agents run `op` in the sandbox with the service account token
+  `sbx-tools run` passes in (`run::op_token_flags`, also used by the
+  delegation server): [docs/1password.md](docs/1password.md), plan D13 and
+  phase 13. The token goes to `sbx create` as a bare
+  `-e OP_SERVICE_ACCOUNT_TOKEN`, never as a value on a command line or in
+  any output; notes go to stderr. The `sbx-tools op-mcp` server was removed
+  in 1.17.0 (D-OP14 in [docs/1password-mcp-plan.md](docs/1password-mcp-plan.md),
+  which keeps D-OP1 to D-OP14 as history); a hidden `op-mcp` command stays
+  so old sbx registrations fail with a note
 - any Dockerfile or base image change: [docs/image-size.md](docs/image-size.md)
 - CI, tags, versions, releases: [docs/release-workflow.md](docs/release-workflow.md)
 - the website (`website/`, Astro and Tailwind, deployed to https://sbxtools.dev
@@ -59,7 +60,7 @@ Before changing something, read the design doc for the part you touch:
   theme from the sbx-tools design system in `website/src/styles/docs-tokens.css`
   and `docs.css`): plan D-W18 to D-W28. `scripts/check-docs.mjs` fails when a
   page names an `sbx-tools` command or flag that `cli/src/main.rs` or
-  `run.rs` lacks, or an MCP tool `mcp.rs` or `op_mcp.rs` lacks, or when the
+  `run.rs` lacks, or an MCP tool `mcp.rs` lacks, or when the
   CLI and MCP reference pages miss one. Update the pages in the same change
   as the CLI
 
@@ -154,5 +155,5 @@ Leave tags, GHCR pushes, the tap and crates.io to the workflows.
 - `ci.yml`: pull requests that change `kits/`, `templates/` or `shared/`.
 - `website.yml`: builds the site on pull requests and pushes that change
   `website/` or a file its checks read (`README.md`, `install.sh`,
-  `sbxenv.yaml`, `cli/src/main.rs`, `run.rs`, `mcp.rs`, `op_mcp.rs`), and
+  `sbxenv.yaml`, `cli/src/main.rs`, `run.rs`, `mcp.rs`), and
   deploys it to GitHub Pages from `main`. It releases nothing else.

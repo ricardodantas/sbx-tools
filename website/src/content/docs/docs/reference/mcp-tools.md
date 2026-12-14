@@ -1,9 +1,10 @@
 ---
 title: MCP tools
-description: Every tool the delegation and 1Password servers give sandboxed agents.
+description: Every tool the delegation server gives sandboxed agents.
 ---
 
-Both servers run on the host and reach sandboxes through sbx's MCP gateway.
+The delegation server runs on the host and reaches sandboxes through sbx's
+MCP gateway.
 Agents pick the tools themselves; you ask in plain words. For each tool
 below, "Ask" is a prompt that makes an agent call it, and "Arguments" is
 what the agent then sends.
@@ -73,7 +74,7 @@ registered with (`--allow-sandbox,omp-sbx`):
 That task runs in the sandbox's primary workspace with omp, the agent
 `sbx ls` shows for it. `sbx exec` starts the sandbox if it is stopped. The
 agent there keeps every MCP server loaded in that sandbox, which can include
-1Password or this server itself (a loop); see
+this server itself (a loop); see
 [the risks](/docs/guides/delegation/#what-a-task-in-your-sandbox-can-reach).
 
 It answers at once: `Started dlg-omp-my-app. Call delegation_result with
@@ -168,128 +169,8 @@ It returns `Removed dlg-omp-my-app.` It refuses a sandbox for a folder this
 server doesn't allow, one that is still working, and every sandbox allowed
 with `--allow-sandbox`: the server never removes the user's own sandboxes.
 
-## 1Password (op-mcp)
+## 1Password
 
-Set up in [1Password for agents](/docs/guides/1password/). **No tool returns
-a secret value**: not the lists, not the descriptions, not the write tools
-(they return references and names), and not errors.
-
-| Tool | What it does | Available |
-| --- | --- | --- |
-| `op_list_vaults` | List the vaults it may use, with IDs; `[write]` marks those the service account can write items in | always |
-| `op_list_items` | List items in a vault: title, ID, category, tags. No values | always |
-| `op_describe_item` | Show an item's fields: label, type, section and `op://` reference. No values | always |
-| `op_list_environments` | List the 1Password Environments it may use | always (needs the CLI beta) |
-| `op_describe_environment` | List an Environment's variable names. No values | always (needs the CLI beta) |
-| `op_create_vault` | Create a new vault; returns its name and ID | always (works if the service account has `--can-create-vaults`) |
-| `op_create_item` | Create an item; any field can be a random value the agent never sees | always (works where the service account can write items) |
-| `op_update_item` | Change one field of an item, or set it to a new random value | always (works where the service account can write items) |
-| `op_create_environment` | Create an Environment | always (needs the CLI beta; works if 1Password lets the service account) |
-| `op_set_environment_variable` | Add or change a variable, or set it to a random value | always (needs the CLI beta; works where the service account can write) |
-
-Every tool is always listed. What agents can write is what the service
-account can write, within `--vault` and `--environment`: 1Password decides
-each write, and a refusal comes back as "the service account can't write to
-vault X". Nothing can be deleted. For a read-only server, give the service
-account read-only access in 1Password.
-To use a secret, the agent writes its `op://` reference into config, and you
-resolve it outside the sandbox with `op run` or `op inject`.
-
-### Read tools
-
-| Tool | Ask | Arguments |
-| --- | --- | --- |
-| `op_list_vaults` | "Which 1Password vaults can you use?" | `{}` |
-| `op_list_items` | "List the API credentials in the Agents vault." | `{"vault": "Agents", "category": "API Credential"}` |
-| `op_describe_item` | "Find the Stripe test key in 1Password and put its reference in `.env.op`." | `{"vault": "Agents", "item": "Stripe test"}` |
-| `op_list_environments` | "Which 1Password Environments can you see?" | `{}` |
-| `op_describe_environment` | "Which variables does the my-app-staging Environment have?" | `{"environment": "my-app-staging"}` |
-
-- `op_list_items` takes `vault` (required), and `tag` or `category` to
-  narrow a long vault. Neither may start with `-`.
-- `op_describe_item` takes `vault` and `item`, each a name or ID. It
-  returns each field's `op://` reference, such as
-  `op://Agents/Stripe test/credential`. An item `op` finds in another
-  vault (an ID or link can point anywhere the service account sees) is
-  refused: "that item is not in vault Agents".
-- `op_describe_environment` takes `environment`, a name or ID.
-
-### Write tools
-
-Each value can be given, or generated with `generate: true`: 1Password
-stores a random 32-character value and the agent never sees it. Pass one
-of `value` and `generate`, not both. Fields are concealed unless the agent
-passes `"concealed": false`.
-
-`op_create_item`. Ask: "Create a my-app Postgres item in Agents with
-username app and a generated password, and put the references in
-`.env.op`." `category` is one of `api_credential`, `password`, `login`,
-`secure_note` or `database`; `fields` holds 1 to 50 fields; `tags` is
-optional. It returns the new fields' references.
-
-```json
-{
-  "vault": "Agents",
-  "title": "my-app Postgres",
-  "category": "database",
-  "fields": [
-    { "label": "username", "value": "app", "concealed": false },
-    { "label": "password", "generate": true }
-  ],
-  "tags": ["my-app"]
-}
-```
-
-`op_update_item`. Ask: "Rotate the my-app Postgres password to a new
-random value." `reference` names an existing field.
-
-```json
-{ "reference": "op://Agents/my-app Postgres/password", "generate": true }
-```
-
-It sends the whole item back to 1Password with that one field changed, so
-it reads the item's version again just before writing; if someone changed
-the item in between, nothing is written and the error says to call it
-again.
-
-`op_create_vault`. Ask: "Make a 1Password vault called my-app-preview
-and store a generated session secret in it." `name` is required and must
-not be a vault the service account already sees (by name or ID);
-`description` and `icon` (one of the keywords `op vault create --icon`
-takes, such as `gears` or `vault-door`) are optional. It returns
-`Created vault my-app-preview (ID).`, and the agent may then use
-`op_create_item` and `op_update_item` there. It works only if the service
-account was created with `--can-create-vaults`; otherwise it answers "this
-service account token has no permission to create vaults".
-
-```json
-{ "name": "my-app-preview", "description": "Preview secrets", "icon": "gears" }
-```
-
-`op_create_environment`. Ask: "Create a 1Password Environment called
-my-app-preview."
-
-```json
-{ "name": "my-app-preview" }
-```
-
-`op_set_environment_variable`. Ask: "Set SESSION_SECRET in
-my-app-preview to a random value."
-
-```json
-{ "environment": "my-app-preview", "name": "SESSION_SECRET", "generate": true }
-```
-
-A value to store (a field or a variable) that holds an `op://` reference
-must name an allowed vault: whoever resolves it later does so with their
-own access.
-
-When 1Password refuses a write, the error says "the service account can't
-write to vault X" (or Environment X), with 1Password's reason. The fix is
-a service account with write access there, not a different call or a flag:
-see [What agents can write](/docs/guides/1password/#what-agents-can-write).
-A vault or Environment outside `--vault` or `--environment` is refused
-before 1Password is asked.
-
-Each server (one per sandbox) runs `op` at most 30 times a minute; past
-that, a call answers "rate limited: ... retry in Ns".
+The 1Password server, `sbx-tools op-mcp`, and its tools were removed in
+1.17.0. Agents run the 1Password CLI, `op`, in the sandbox instead; see
+[1Password in the sandbox](/docs/guides/1password/).

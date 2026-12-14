@@ -67,16 +67,21 @@ Size: 267 MB (amd64) and 260 MB (arm64) compressed, budget 350 MB. See
 
 Bump a version in a PR; each kit release is reproducible.
 
-**On demand** (`extras.mise.toml`, 18 tools, all `version = "latest"`):
+**On demand** (`extras.mise.toml`, 19 tools, all `version = "latest"`):
 `ruby`, `rust`, `terraform`, `opentofu`, `tflint`, `gcloud`, `supabase`,
 `sentry-cli`, `sops`, `helm`, `hcloud`, `rtk`, `vhs`, `oxipng`, `zoxide`,
-and three with an explicit backend: `github:dmno-dev/varlock`
+`1password-cli` (`op`, for
+[1Password in the sandbox](../1password.md)), and three with an explicit
+backend: `github:dmno-dev/varlock`
 (`varlock`), `github:PollyGlot/google-play-cli` (`gplay`) and
 `npm:@bunny.net/cli` (`bunny`).
 
 Each is a mise [lazy tool](https://mise.jdx.dev/dev-tools/shims.html#lazy-tools):
 mise creates only a shim and installs the tool the first time one of its
-commands runs. Tools with an explicit backend need `lazy_bins`. `ruby` may
+commands runs. Tools with an explicit backend need `lazy_bins`; registry
+tools name their commands themselves (checked for `1password-cli` with
+mise 2026.12: the `op` shim appears without `lazy_bins`, and its first run
+installs through mise's vfox plugin). `ruby` may
 compile from source, which needs build tools the sandbox doesn't have.
 
 On first start, `mise-project-setup` copies the list to
@@ -142,6 +147,14 @@ agent-context note tells the agent to run `mise install` and wait.
     `proxy.golang.org`, `sum.golang.org`, `storage.googleapis.com`,
     `static.rust-lang.org`, `index.crates.io`, `static.crates.io`,
     `cache.ruby-lang.org`, `rubygems.org`, `releases.hashicorp.com`.
+  - 1Password: the CLI's version list and downloads,
+    `app-updates.agilebits.com` and `cache.agilebits.com`, and the hosts
+    `op` talks to, from 1Password's
+    [ports and domains](https://support.1password.com/ports-domains/):
+    `*.1password.com`, `*.1password.eu`, `*.1password.ca`,
+    `*.1passwordservices.com`, `*.1passwordusercontent.com`,
+    `*.1passwordusercontent.eu`, `*.1passwordusercontent.ca` (`*` matches
+    one label).
 - `host-mount@1` at `/home/agent/.local/share/mise`, mode `0755`.
 - `lifecycle@1`: the `install` and `startup` hooks above.
 - `agent-context@2` (optional): `MISE.md` in `/home/agent/.config/sbx`,

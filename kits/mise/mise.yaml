@@ -58,6 +58,18 @@ capabilities:
           - cache.ruby-lang.org:443
           - rubygems.org:443
           - releases.hashicorp.com:443
+          # 1Password: the CLI's version list and downloads (the 1password-cli
+          # tool), then the hosts `op` talks to
+          # (https://support.1password.com/ports-domains/)
+          - app-updates.agilebits.com:443
+          - cache.agilebits.com:443
+          - "*.1password.com:443"
+          - "*.1password.eu:443"
+          - "*.1password.ca:443"
+          - "*.1passwordservices.com:443"
+          - "*.1passwordusercontent.com:443"
+          - "*.1passwordusercontent.eu:443"
+          - "*.1passwordusercontent.ca:443"
 
   # On-demand tools and per-user installs. sbx backs this with a host folder
   # shared by sandboxes using this kit, kept after `sbx rm`.
@@ -106,7 +118,7 @@ capabilities:
         Tools in this sandbox are managed by mise (https://mise.jdx.dev).
 
         - Baked in: node, pnpm, bun, python, uv, go, gh, ripgrep, fd, fzf, just.
-        - Many more (rust, terraform, gcloud, helm, ...) install on first use:
+        - Many more (rust, terraform, gcloud, helm, op, ...) install on first use:
           just run the command.
         - Add a tool to the project with `mise use <tool>@<version>`.
         - If a command is missing right after the sandbox starts, the

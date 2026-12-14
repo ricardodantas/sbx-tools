@@ -14,6 +14,8 @@ setup() {
   # An executable $T/exec-hook stands in for what `sbx exec` runs;
   # $T/inspect-hook runs before each inspect. `ls --json` prints
   # $T/ls.json (see user_sandbox), else no sandboxes.
+  # `create` writes the OP_SERVICE_ACCOUNT_TOKEN it inherited to
+  # $T/create-token.
   cat > "$T/sbx" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" >> "$T/calls"
@@ -21,6 +23,7 @@ for a in "\$@"; do printf '[%s]' "\$a"; done >> "$T/argv"
 echo >> "$T/argv"
 [ "\$1" = exec ] && [ -x "$T/exec-hook" ] && exec "$T/exec-hook" "\$@"
 [ "\$1" = inspect ] && [ -x "$T/inspect-hook" ] && "$T/inspect-hook"
+[ "\$1" = create ] && printf '%s' "\${OP_SERVICE_ACCOUNT_TOKEN-unset}" > "$T/create-token"
 case "\$1" in
   inspect) [ -f "$T/sandboxes/\$2" ] || exit 1
     jq -cn --rawfile w "$T/sandboxes/\$2" '{workspace:\$w}' ;;
@@ -44,11 +47,16 @@ SH
 
 # Extra `sbx-tools mcp` flags; a test sets them for its own run.
 MCP_FLAGS=()
-# mcp JSON-LINES...: send requests, print the responses.
+# OP_TOKEN: the OP_SERVICE_ACCOUNT_TOKEN the server runs with (unset when
+# empty, whatever the environment running the tests has).
+OP_TOKEN=
+# mcp JSON-LINES...: send requests, print the responses; stderr goes to
+# $T/mcp-err.
 mcp() {
-  printf '%s\n' "$@" | HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" \
+  printf '%s\n' "$@" | env -u OP_SERVICE_ACCOUNT_TOKEN ${OP_TOKEN:+OP_SERVICE_ACCOUNT_TOKEN="$OP_TOKEN"} \
+    HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" \
     SBX_OMP_KIT=omp-kit SBX_MISE_KIT=mise-kit \
-    "$SCRIPT" mcp --allow-root "$T/roots/allowed" ${MCP_FLAGS[@]+"${MCP_FLAGS[@]}"} 2>/dev/null
+    "$SCRIPT" mcp --allow-root "$T/roots/allowed" ${MCP_FLAGS[@]+"${MCP_FLAGS[@]}"} 2>>"$T/mcp-err"
 }
 
 # user_sandbox NAME AGENT STATUS WORKSPACE...: what `sbx ls --json` shows for
@@ -719,6 +727,30 @@ test_allow_sandbox_refuses_names_of_its_own_sandboxes() {
     fi
   done
   assert_contains "$T/err" "not a sandbox name"
+}
+
+# The server passes its own OP_SERVICE_ACCOUNT_TOKEN into the sandboxes it
+# creates, as `sbx-tools run` does: by name, never the value.
+test_delegate_passes_the_servers_op_token_by_name() {
+  setup
+  local tok='ops_DUMMY-TOKEN-0123456789'
+  ws="$(cd "$T/roots/allowed/proj" && pwd -P)"
+  OP_TOKEN="$tok" mcp "$init" "$(call 2 delegate "$(with_ws omp t "$ws")")" "$(result 3 dlg-omp-proj)" > "$T/out"
+  assert_contains "$T/calls" "create --name dlg-omp-proj --static-mcp none -e OP_SERVICE_ACCOUNT_TOKEN --kit mise-kit omp-kit $ws "
+  assert_eq "$(cat "$T/create-token")" "$tok"
+  rm -f "$T/create-token"
+  OP_TOKEN="$tok" mcp "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" >> "$T/out"
+  assert_contains "$T/calls" "create --name dlg-codex-codex --static-mcp none -e OP_SERVICE_ACCOUNT_TOKEN codex "
+  assert_eq "$(cat "$T/create-token")" "$tok"
+  assert_contains "$T/mcp-err" "passing OP_SERVICE_ACCOUNT_TOKEN into the sandbox"
+  ! grep -qF -- DUMMY-TOKEN "$T/calls" "$T/out" "$T/mcp-err" || fail "the token value leaked"
+}
+
+test_delegate_without_op_token_passes_none() {
+  setup
+  mcp "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" > /dev/null
+  assert_not_contains "$T/calls" OP_SERVICE_ACCOUNT_TOKEN
+  assert_eq "$(cat "$T/create-token")" unset
 }
 
 run_tests

@@ -5,7 +5,6 @@ mod init;
 mod mcp;
 mod mcp_common;
 mod mcp_refresh;
-mod op_mcp;
 mod run;
 mod setup;
 mod stage;
@@ -31,7 +30,8 @@ enum Cmd {
     ///
     /// Options: --with-credentials (also hand your host sign-ins over),
     /// --no-sync (copy no host config), --no-mise (leave the mise kit out),
-    /// --name NAME, --dry-run. Every other flag goes to `sbx create`; plain
+    /// --no-op-token (don't pass OP_SERVICE_ACCOUNT_TOKEN in), --name NAME,
+    /// --dry-run. Every other flag goes to `sbx create`; plain
     /// arguments are workspace paths (PATH[:TARGET][:ro]); arguments after
     /// `--` go to the agent.
     #[command(disable_help_flag = true)]
@@ -114,27 +114,21 @@ enum Cmd {
         #[command(flatten)]
         serve: McpServeArgs,
     },
-    /// 1Password for sandboxed agents through a service account; agents
-    /// never see a secret value or the token. They can create and update
-    /// items wherever the service account can write; nothing can be
-    /// deleted. For a read-only server, give the service account read-only
-    /// access in 1Password. Register it with sbx:
-    /// sbx-tools op-mcp add --token-ref "op://Private/sbx agents/credential" --vault Agents
-    /// (`sbx-tools op-mcp` with no subcommand is the server sbx starts.)
-    #[command(name = "op-mcp", args_conflicts_with_subcommands = true)]
+    /// Removed in 1.17.0: agents run `op` in the sandbox instead. Kept,
+    /// hidden, so a registration that still starts it fails with a note.
+    #[command(name = "op-mcp", hide = true, disable_help_flag = true)]
     OpMcp {
-        #[command(subcommand)]
-        action: Option<OpMcpAction>,
-        #[command(flatten)]
-        serve: Box<OpServeArgs>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
+        _args: Vec<String>,
     },
 }
 
 #[derive(Subcommand)]
 enum McpAction {
-    /// After an upgrade, point sbx's registrations of sbx-tools servers
-    /// (`mcp` and `op-mcp`) that still run an old sbx-tools binary at this
-    /// one, keeping their arguments. `sbx-tools setup` runs it.
+    /// After an upgrade, point sbx's registrations of `sbx-tools mcp` that
+    /// still run an old sbx-tools binary at this one, keeping their
+    /// arguments, and name the `op-mcp` ones to remove. `sbx-tools setup`
+    /// runs it.
     Refresh {
         /// Only these registered servers (default: all)
         #[arg(value_name = "NAME")]
@@ -163,132 +157,10 @@ struct McpServeArgs {
     rex: bool,
 }
 
-#[derive(Subcommand)]
-enum OpMcpAction {
-    /// Register the 1Password server with sbx (`sbx mcp add`) after checking
-    /// that the token and vaults work. Agents can create and update items
-    /// wherever the service account can write (within --vault); nothing can
-    /// be deleted. For a read-only server, give the service account
-    /// read-only access in 1Password. The token comes from --token-ref, --token-file or, with neither,
-    /// OP_SERVICE_ACCOUNT_TOKEN (which the server then reads from sbx's
-    /// daemon environment, so the daemon must have been started with it).
-    Add(Box<OpAddArgs>),
-}
-
-#[derive(clap::Args)]
-struct OpServeArgs {
-    /// 1Password reference to the service account token, read with your
-    /// own `op` when the server starts
-    #[arg(long, value_name = "op://...", conflicts_with = "token_file")]
-    token_ref: Option<String>,
-    /// File holding the service account token (mode 0600)
-    #[arg(long, value_name = "PATH")]
-    token_file: Option<PathBuf>,
-    /// Vault agents may use, by name or ID, reads and writes (repeatable;
-    /// default: every vault the service account sees). Agents can create
-    /// and update items wherever the service account can write; nothing
-    /// can be deleted
-    #[arg(long = "vault", value_name = "NAME")]
-    vaults: Vec<String>,
-    /// Environment agents may use, by name or ID, reads and writes
-    /// (repeatable; default: every Environment the service account sees)
-    #[arg(long = "environment", value_name = "NAME")]
-    environments: Vec<String>,
-    /// The `op` to run, e.g. the 1Password CLI beta for Environments
-    #[arg(long, value_name = "PATH")]
-    op_bin: Option<PathBuf>,
-    /// Label for this server in the audit log
-    #[arg(long)]
-    name: Option<String>,
-    #[command(flatten)]
-    ignored: IgnoredWriteFlags,
-}
-
-/// The write flags before 1.13.0, hidden and ignored: writes now follow
-/// the service account's permissions. Registrations made earlier still
-/// pass them, so they must parse.
-#[derive(clap::Args)]
-struct IgnoredWriteFlags {
-    #[arg(long, hide = true)]
-    allow_write: bool,
-    #[arg(long = "write-vault", value_name = "NAME", hide = true)]
-    write_vaults: Vec<String>,
-    #[arg(long = "write-environment", value_name = "NAME", hide = true)]
-    write_environments: Vec<String>,
-    #[arg(long, hide = true)]
-    allow_create_environment: bool,
-}
-
-impl IgnoredWriteFlags {
-    /// Warn once on stderr about the ones given.
-    fn warn(&self) {
-        let given = [
-            self.allow_write,
-            !self.write_vaults.is_empty(),
-            !self.write_environments.is_empty(),
-            self.allow_create_environment,
-        ];
-        let names: Vec<&str> = op_mcp::IGNORED_WRITE_FLAGS
-            .iter()
-            .zip(given)
-            .filter_map(|(n, g)| g.then_some(*n))
-            .collect();
-        if let Some(note) = op_mcp::ignored_flags_note(&names) {
-            log(&note);
-        }
-    }
-}
-
-/// Add each of `extra` not in `list` yet, when `list` narrows at all: an
-/// old --write-vault (--write-environment) next to --vault (--environment)
-/// stays allowed, as it was.
-fn keep_allowed(list: &mut Vec<String>, extra: &[String]) {
-    if list.is_empty() {
-        return;
-    }
-    for x in extra {
-        if !list.contains(x) {
-            list.push(x.clone());
-        }
-    }
-}
-
-#[derive(clap::Args)]
-struct OpAddArgs {
-    /// 1Password reference to the service account token, for example
-    /// "op://Private/sbx agents/credential". Without this or --token-file,
-    /// the token comes from OP_SERVICE_ACCOUNT_TOKEN
-    #[arg(long, value_name = "op://...", conflicts_with = "token_file")]
-    token_ref: Option<String>,
-    /// File holding the service account token (mode 0600) instead
-    #[arg(long, value_name = "PATH")]
-    token_file: Option<PathBuf>,
-    /// Vault agents may use, reads and writes (repeatable; default: every
-    /// vault the service account sees)
-    #[arg(long = "vault", value_name = "NAME")]
-    vaults: Vec<String>,
-    /// Environment agents may use, reads and writes (repeatable; default:
-    /// all)
-    #[arg(long = "environment", value_name = "NAME")]
-    environments: Vec<String>,
-    /// The `op` to run, e.g. the 1Password CLI beta (needed for Environments)
-    #[arg(long, value_name = "PATH")]
-    op_bin: Option<PathBuf>,
-    /// Name to register under, used with --static-mcp and sbx mcp load
-    #[arg(long, default_value = "1password")]
-    name: String,
-    /// Register again over an existing server of that name
-    #[arg(long)]
-    replace: bool,
-    /// Skip the check that the token and vaults work
-    #[arg(long)]
-    no_check: bool,
-    /// Print the sbx commands instead of running them
-    #[arg(long)]
-    dry_run: bool,
-    #[command(flatten)]
-    ignored: IgnoredWriteFlags,
-}
+/// What `sbx-tools op-mcp` says since 1.17.0.
+const OP_MCP_REMOVED: &str = "sbx-tools op-mcp was removed in 1.17.0. Agents now run op inside the \
+sandbox with OP_SERVICE_ACCOUNT_TOKEN: see https://sbxtools.dev/docs/guides/1password/ . \
+Remove this MCP registration with: sbx mcp rm NAME (sbx mcp ls lists the names)";
 
 pub fn log(msg: &str) {
     eprintln!("sbx-tools: {msg}");
@@ -359,42 +231,9 @@ fn real_main() -> Result<()> {
             allow_sandboxes: s.allow_sandboxes,
             rex: s.rex,
         }),
-        Cmd::OpMcp {
-            action: Some(OpMcpAction::Add(a)),
-            ..
-        } => {
-            let a = *a;
-            a.ignored.warn();
-            let (mut vaults, mut environments) = (a.vaults, a.environments);
-            keep_allowed(&mut vaults, &a.ignored.write_vaults);
-            keep_allowed(&mut environments, &a.ignored.write_environments);
-            op_mcp::add(op_mcp::AddOptions {
-                server: op_mcp::Options {
-                    token_ref: a.token_ref,
-                    token_file: a.token_file,
-                    vaults,
-                    environments,
-                    op_bin: a.op_bin,
-                    name: Some(a.name),
-                },
-                replace: a.replace,
-                check: !a.no_check,
-                dry_run: a.dry_run,
-            })
-        }
-        Cmd::OpMcp {
-            action: None,
-            serve: s,
-        } => {
-            s.ignored.warn();
-            op_mcp::serve(op_mcp::Options {
-                token_ref: s.token_ref,
-                token_file: s.token_file,
-                vaults: s.vaults,
-                environments: s.environments,
-                op_bin: s.op_bin,
-                name: s.name,
-            })
+        Cmd::OpMcp { .. } => {
+            log(OP_MCP_REMOVED);
+            std::process::exit(1);
         }
         Cmd::Setup {
             no_modify_rc,

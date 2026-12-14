@@ -146,11 +146,12 @@ existing settings. Each step has a flag that skips it; the
    $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardodantas/sbx-tools/"]'
    ```
 
-3. **Keeps MCP registrations current.** After an upgrade, an sbx-tools
-   MCP server (delegation or 1Password) that `sbx` starts by a full path to
-   an old version, such as mise's folder for that version, is registered
-   again to run the new one, with the same arguments. Nothing else is
-   touched; sandboxes that had it loaded need `sbx mcp load NAME --sandbox
+3. **Keeps MCP registrations current.** After an upgrade, the delegation
+   server that `sbx` starts by a full path to an old version, such as
+   mise's folder for that version, is registered again to run the new
+   one, with the same arguments. A registration of the 1Password server
+   removed in 1.17.0 gets a line with the command that removes it. Nothing
+   else is touched; sandboxes that had it loaded need `sbx mcp load NAME --sandbox
    SANDBOX` again. `--no-mcp-refresh` skips it. By hand:
    `sbx-tools mcp refresh`.
 

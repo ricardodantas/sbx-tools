@@ -85,7 +85,9 @@ these pages. Read the one for the part you change:
 - [mise kit](https://github.com/ricardodantas/sbx-tools/blob/main/docs/kits/mise.md),
   [omp template](https://github.com/ricardodantas/sbx-tools/blob/main/docs/templates/omp.md),
   [agy template](https://github.com/ricardodantas/sbx-tools/blob/main/docs/templates/agy.md)
-- [1Password design](https://github.com/ricardodantas/sbx-tools/blob/main/docs/1password-mcp-plan.md)
+- [1Password in the sandbox](https://github.com/ricardodantas/sbx-tools/blob/main/docs/1password.md),
+  and the [design history](https://github.com/ricardodantas/sbx-tools/blob/main/docs/1password-mcp-plan.md)
+  of the `op-mcp` server it replaced
 - [Releases and CI](https://github.com/ricardodantas/sbx-tools/blob/main/docs/release-workflow.md)
 - [Website plan](https://github.com/ricardodantas/sbx-tools/blob/main/docs/website-plan.md):
   this site, including these docs

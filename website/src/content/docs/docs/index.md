@@ -16,9 +16,9 @@ sandboxed agent works like the one on your machine:
 - **Agents work together.** An agent in one sandbox can hand a task to
   another agent (omp, agy, claude, codex, copilot and the rest of sbx's
   agents) in a sandbox of its own and get the answer back.
-- **1Password without revealing secrets.** Agents find secrets by name and
-  store new ones through a service account; no secret value and no token
-  ever reaches them.
+- **1Password in the sandbox.** Agents run `op` with a service account
+  token that `sbx-tools run` passes in, so CLIs such as `hcloud` get the
+  keys they need.
 - **Projects remember their setup.** `sbx-tools init` writes an
   `sbxenv.yaml` with the agent and kits for the project.
 

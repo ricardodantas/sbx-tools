@@ -1,6 +1,6 @@
-//! The stdio JSON-RPC loop shared by the host-side MCP servers
-//! (`sbx-tools mcp` and `sbx-tools op-mcp`). Hand-written on purpose: the
-//! servers need initialize, tools/list and tools/call, nothing more.
+//! The stdio JSON-RPC loop of the host-side MCP server (`sbx-tools mcp`),
+//! kept apart from its tools. Hand-written on purpose: the server needs
+//! initialize, tools/list and tools/call, nothing more.
 
 use anyhow::Result;
 use serde_json::{Value, json};

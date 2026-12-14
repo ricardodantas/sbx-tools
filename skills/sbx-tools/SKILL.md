@@ -1,6 +1,6 @@
 ---
 name: sbx-tools
-description: Run AI coding agents (omp, agy, claude) in Docker Sandboxes with sbx-tools. Use when the user wants to start or re-attach to an `sbx run omp` / `sbx run agy` / `sbx run claude` sandbox, bring their MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or let sandboxed agents find and store 1Password secrets without ever seeing a value (sbx-tools op-mcp, `op_describe_item`).
+description: Run AI coding agents (omp, agy, claude) in Docker Sandboxes with sbx-tools. Use when the user wants to start or re-attach to an `sbx run omp` / `sbx run agy` / `sbx run claude` sandbox, bring their MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or use 1Password secrets with `op` inside a sandbox through a service account token (OP_SERVICE_ACCOUNT_TOKEN).
 ---
 
 # sbx-tools
@@ -19,8 +19,10 @@ command here **on the host**, unless the step says you are inside a sandbox.
 2. `sbx-tools setup`. It adds `eval "$(sbx-tools shell-init)"` to the shell
    rc, adds `ghcr.io/ricardodantas/sbx-tools/` to sbx's `kit.allowedSources`
    (an empty list `[]` it leaves alone and prints the command to run),
-   registers again any sbx-tools MCP server that sbx starts from an old
-   version's path (`--no-mcp-refresh` skips that) and installs this skill
+   registers again any `sbx-tools mcp` server that sbx starts from an old
+   version's path (`--no-mcp-refresh` skips that; a registration of the
+   removed `sbx-tools op-mcp` only gets a note: remove it with
+   `sbx mcp rm NAME` when the user agrees) and installs this skill
    (`--no-skill` skips that); re-running it changes nothing. The hook loads in a new shell, so in the current one call
    `sbx-tools run …` directly.
 
@@ -39,7 +41,8 @@ plain `sbx run claude` needs `sbx rm` once.
 
 - Agent arguments go after `--`: `sbx run omp -- --model sonnet`.
 - Options before `--`: `--name NAME`, `--no-mise` (leave out the mise kit),
-  `--no-sync` (copy no host config), `--dry-run` (print the sbx commands),
+  `--no-sync` (copy no host config), `--no-op-token` (don't pass
+  `OP_SERVICE_ACCOUNT_TOKEN` in), `--dry-run` (print the sbx commands),
   folders to mount as `PATH[:TARGET][:ro]` (the first is the workspace,
   default `.`, so pass `.` before extra folders). Any other flag goes to
   `sbx create`.
@@ -119,7 +122,8 @@ Inside the calling sandbox, the MCP tools:
    `<agent>-<folder>`; renaming means `sbx rm` and creating it again;
    `dlg-` names can't be allowed). The sandbox's own agent, workspace (a
    `workspace` must be mounted in it), config, sign-ins and MCP servers
-   are used, so the task can reach 1Password or this server there. Never
+   are used, so the task can reach any MCP server loaded there, this one
+   included. Never
    name the sandbox you are running in. `remove_delegation` never removes
    it.
 2. `delegation_result` {name, wait_seconds ≤ 40}: poll until the answer
@@ -142,61 +146,55 @@ copilot are tested end to end; codex runs with its sbx sign-in and takes
 usage limit); the other agents' commands were checked in a sandbox without
 a sign-in.
 
-## 1Password through a service account
+## 1Password in the sandbox
 
-`sbx-tools op-mcp` gives sandboxed agents 1Password while the service
-account token stays on the host, and **never returns a secret value**:
-there is no tool for it and no flag to add one. Full guide: `docs/1password-mcp.md` in
-the sbx-tools repo. On the host, once (the user creates the service
-account and stores its token in 1Password):
+Agents run the real `op` inside the sandbox, signed in as a 1Password
+service account through `OP_SERVICE_ACCOUNT_TOKEN`. The `sbx-tools op-mcp`
+server and its `op_*` tools were removed in 1.17.0; don't look for them.
+Full guide: `docs/1password.md` in the sbx-tools repo.
 
-`sbx-tools op-mcp add --token-ref "op://Private/<item>/credential" --vault <vault>`
+On the host (the user does this; never handle the token yourself):
 
-It checks the token and vaults, then runs `sbx mcp add` (`--dry-run`
-prints that command). The token comes from a 1Password item
-(`--token-ref`, recommended; may ask the user to unlock 1Password once per
-sandbox) or a 0600 file (`--token-file PATH`, no prompts), or, with neither
-flag, `OP_SERVICE_ACCOUNT_TOKEN`: `add` checks it from the user's shell and
-registers no token flag, but the server reads it from the sbx daemon's
-environment, so it works only if the daemon was started with it set. Add
-`--op-bin <1Password CLI beta>` for Environments, and `--replace` to change
-an existing registration. Writes need no flag: agents can create and
-update items, vaults and Environments wherever the service account can
-write (within `--vault` and `--environment`), and nothing can be deleted.
-For a read-only server, the user gives the service account read-only access
-in 1Password (a new service account; 1Password can't change one). Then start the
-sandbox with `--static-mcp 1password` or `sbx mcp load 1password --sandbox
-<name>`. Warn the user that a sandbox created **without** `--static-mcp`
-can add any registered server itself (sbx's `mcp-add`), this one included.
+1. The user creates a service account limited to an agents vault,
+   read-only unless agents must write:
+   `op service-account create sbx-agents --vault Agents:read_items --expires-in 30d`,
+   and saves the token it prints in their own 1Password.
+2. The user exports `OP_SERVICE_ACCOUNT_TOKEN` in the shell, then runs
+   `sbx-tools run <agent>`: it adds `-e OP_SERVICE_ACCOUNT_TOKEN` (by name,
+   never the value) when the sandbox is **created**, and says so on stderr.
+   `--no-op-token` skips it. An existing sandbox keeps its old token (or
+   none): to change it, `sbx rm <name>` and run again. The delegation
+   server passes the token from sbx's daemon environment to the sandboxes
+   it creates.
+3. The mise kit installs `op` on first use and allows the 1Password hosts.
+   Without it, `op` and the hosts (`*.1password.com:443` and the others in
+   the guide) must be added by hand.
 
-Inside the sandbox: `op_list_vaults`, `op_list_items` {vault},
-`op_describe_item` {vault, item}, `op_list_environments`,
-`op_describe_environment` {environment} return names and `op://`
-references. To use a secret, write its reference into the project's
-config (for example `.env.op` with `NAME="op://vault/item/field"`) and
-tell the user to run the command outside the sandbox with
-`op run --env-file .env.op -- <command>` or `op inject`. Reference only
-the vaults `op_list_vaults` shows, and remind the user to check the
-references before resolving them with their own 1Password session (it can
-reach vaults the server doesn't allow), or to resolve them with the
-service account token. Never ask the user for a value, and never try to
-recover one. `op_create_vault` {name, description?, icon?} (always
-listed) makes a new vault and returns its name and ID; it refuses a name
-that is already a vault, and you may then create and update items in it.
-`op_list_vaults` marks [write] the vaults the service account can write
-items in. Writes (always listed): `op_create_item` {vault, title,
-category, fields: [{label, value | generate: true}]}, `op_update_item`
-{reference, value | generate}, `op_create_environment` {name},
-`op_set_environment_variable` {environment, name, value | generate}.
-`generate: true` stores a random value and never returns it. Nothing can
-be deleted. "the service account can't write to vault X" (or Environment
-X) means 1Password refused: tell the user the service account needs write
-access there, rather than working around it. "not allowed here" means the
-registration's `--vault` or `--environment` leaves it out. "that item is not in vault X" means the item ID or link
-points into another vault. "this service account token has no permission
-to create vaults": tell the user the service account needs
-`--can-create-vaults` (a new one; 1Password can't change it). "a vault
-called X already exists": pick another name, don't retry with variants of
-an existing vault's name. "rate limited ... retry in Ns" (30 `op` runs a
-minute per server): wait, don't loop. "the item changed in 1Password while
-it was being updated": nothing was written; call `op_update_item` again.
+Inside the sandbox:
+
+- Check with `test -n "$OP_SERVICE_ACCOUNT_TOKEN" && op whoami`. If the
+  token is missing, tell the user to export it on the host and recreate the
+  sandbox; don't ask them to paste it into the chat.
+- **Never print a secret value**: not to the terminal, a file, a commit, a
+  note or the chat. Never echo, log or copy `OP_SERVICE_ACCOUNT_TOKEN`.
+- Prefer `op run`, which resolves `op://` references only for the command
+  and masks them in its output:
+  `HCLOUD_TOKEN=op://Agents/Hetzner/credential op run -- hcloud server list`,
+  or `op run --env-file .env.op -- <command>` with `NAME=op://vault/item/field`
+  lines (references are safe to commit; values are not).
+- `op read op://vault/item/field` only piped straight into the tool that
+  needs it. Find items with `op item list --vault <vault>` and fields with
+  `op item get <item> --vault <vault> --format json`, reading field labels
+  and references, not values.
+- Writes (`op item create`, `op item edit`) work only where the service
+  account has `write_items`; a permission error means it doesn't. Tell the
+  user rather than working around it. Never delete items unless asked.
+- Rate limits: `(429) Too Many Requests` means an hourly per-token or daily
+  per-account limit is spent; it says when to retry. Don't loop or retry
+  sooner. Check with `op service-account ratelimit`. In long sessions,
+  resolve once: wrap the long-running process in `op run` instead of
+  calling `op` per command.
+- For a key the user wants you never to see, point them at
+  `sbx secret set-custom --host <api host> --env <VAR> --ref op://...` on
+  the host (experimental; HTTP headers only; it didn't swap the value in
+  an earlier test on sbx v0.56.0, so it needs checking first).

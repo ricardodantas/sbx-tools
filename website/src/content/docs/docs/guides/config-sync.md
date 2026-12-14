@@ -140,8 +140,7 @@ it.
   are; the agent reports them and skips them.
 - **sbx's MCP gateway** is added to omp and agy as `sbx-gateway`, so servers
   you register on the host with `sbx mcp add` reach them. This is how
-  [delegation](/docs/guides/delegation/) and
-  [1Password](/docs/guides/1password/) work.
+  [delegation](/docs/guides/delegation/) works.
 
 ## Credentials
 
