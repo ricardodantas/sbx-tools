@@ -1,0 +1,106 @@
+#!/usr/bin/env node
+// Checks the built site in dist/ (D-W15 to D-W17, step 3.3). Run after
+// `astro build`; `pnpm run build:ci` does.
+//
+//   node scripts/check-dist.mjs [--dist DIR]
+//
+// Fails when an HTML page lacks its Markdown twin or the <link rel="alternate">
+// to it, when llms.txt links a sbxtools.dev URL that isn't in dist/, when the
+// sitemap lists anything but HTML pages, when robots.txt doesn't name the
+// sitemap, when the font preload doesn't match the @font-face URL, or when a
+// host path leaks into the output.
+import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
+import { join, relative, resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SITE = "https://sbxtools.dev";
+const here = dirname(fileURLToPath(import.meta.url));
+const args = process.argv.slice(2);
+let dist = resolve(here, "..", "dist");
+if (args[0] === "--dist" && args[1]) dist = resolve(args[1]);
+else if (args.length) {
+  console.error("usage: check-dist.mjs [--dist DIR]");
+  process.exit(2);
+}
+if (!existsSync(dist)) {
+  console.error(`check-dist: ${dist} not found; run astro build first`);
+  process.exit(2);
+}
+
+const walk = (dir) =>
+  readdirSync(dir).flatMap((name) => {
+    const p = join(dir, name);
+    return statSync(p).isDirectory() ? walk(p) : [p];
+  });
+const files = walk(dist).map((p) => relative(dist, p));
+const read = (rel) => readFileSync(join(dist, rel), "utf8");
+const failures = [];
+const fail = (msg) => failures.push(msg);
+
+/** dist path for a site URL path: "/" → index.html, "/x/" → x/index.html, "/x.md" → x.md */
+const distPathOf = (urlPath) => {
+  const p = decodeURIComponent(urlPath.split(/[?#]/)[0]).replace(/^\//, "");
+  if (p === "" || p.endsWith("/")) return `${p}index.html`;
+  return files.includes(p) ? p : `${p}/index.html`;
+};
+
+// 1. every HTML page except the 404 has a Markdown twin and advertises it
+const htmlPages = files.filter((f) => f.endsWith(".html") && f !== "404.html");
+if (!htmlPages.length) fail("no HTML pages in dist/");
+for (const page of htmlPages) {
+  const twin = page === "index.html" ? "index.md" : page.replace(/\/index\.html$/, ".md").replace(/\.html$/, ".md");
+  if (!files.includes(twin)) fail(`${page}: no Markdown twin ${twin}`);
+  else if (!read(twin).trim().startsWith("# ")) fail(`${twin}: does not start with an H1`);
+  const alt = `<link rel="alternate" type="text/markdown" href="${SITE}/${twin}"`;
+  if (!read(page).includes(alt)) fail(`${page}: missing ${alt}>`);
+}
+
+// 2. llms.txt and llms-full.txt exist; every sbxtools.dev link in them is built
+for (const f of ["llms.txt", "llms-full.txt"]) if (!files.includes(f)) fail(`missing ${f}`);
+if (files.includes("llms.txt")) {
+  const llms = read("llms.txt");
+  if (!/^# \S/.test(llms)) fail("llms.txt: must start with an H1");
+  if (!/^> \S/m.test(llms)) fail("llms.txt: needs a > summary line");
+  const links = [...llms.matchAll(/https:\/\/sbxtools\.dev(\/[^\s)>"'`]*)?/g)].map((m) => m[1] || "/");
+  if (!links.length) fail("llms.txt: links no page");
+  for (const path of links) if (!files.includes(distPathOf(path))) fail(`llms.txt links ${SITE}${path}, which is not in dist/`);
+}
+
+// 3. the sitemap lists HTML pages only
+const sitemap = files.filter((f) => /^sitemap-\d+\.xml$/.test(f)).map(read).join("\n");
+const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+if (!locs.length) fail("sitemap lists no URLs");
+for (const loc of locs) {
+  if (/\.(md|txt|xml)$|\/404/.test(loc)) fail(`sitemap lists ${loc}, which is not an HTML page`);
+  else if (!files.includes(distPathOf(new URL(loc).pathname))) fail(`sitemap lists ${loc}, which is not in dist/`);
+}
+
+// 4. robots.txt allows crawling and names the sitemap
+if (!files.includes("robots.txt")) fail("missing robots.txt");
+else {
+  const robots = read("robots.txt");
+  if (!robots.includes(`Sitemap: ${SITE}/sitemap-index.xml`)) fail("robots.txt does not name the sitemap");
+  if (/^Disallow:\s*\/\s*$/m.test(robots)) fail("robots.txt blocks the whole site");
+}
+
+// 5. the font preload is the same file the @font-face loads (D-W5)
+const css = files.filter((f) => f.endsWith(".css")).map(read).join("\n");
+for (const page of htmlPages) {
+  const preload = /<link rel="preload" href="([^"]+\.woff2)"/.exec(read(page))?.[1];
+  if (!preload) fail(`${page}: no font preload`);
+  else if (!css.includes(`url(${preload})`)) fail(`${page}: preload ${preload} matches no @font-face url() in the CSS`);
+}
+
+// 6. no host paths in text output (the public-repo guardrails). /home/agent
+// is the sandbox's own home, shown in the config-sync diagram.
+for (const f of files.filter((f) => /\.(html|md|txt|xml|css|js)$/.test(f))) {
+  const m = /\/(Users|home)\/(?!agent\b)[A-Za-z]/.exec(read(f));
+  if (m) fail(`${f}: contains a host path (${m[0]}…)`);
+}
+
+if (failures.length) {
+  for (const f of failures) console.error(`check-dist: ${f}`);
+  console.error(`check-dist: ${failures.length} failed`);
+  process.exit(1);
+}
+console.log(`check-dist: ok (${htmlPages.length} page(s) with Markdown twins, ${locs.length} sitemap URL(s))`);

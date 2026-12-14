@@ -1,0 +1,6 @@
+# Everyone, search engines and AI crawlers alike, may read the whole site.
+# Agents: https://sbxtools.dev/llms.txt lists the Markdown versions of the pages.
+User-agent: *
+Allow: /
+
+Sitemap: https://sbxtools.dev/sitemap-index.xml

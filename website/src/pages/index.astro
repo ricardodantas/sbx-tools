@@ -1,0 +1,19 @@
+---
+import Base from "../layouts/Base.astro";
+import Hero from "../components/Hero.astro";
+import CommandIndex from "../components/CommandIndex.astro";
+import SandboxDiff from "../components/SandboxDiff.astro";
+import SecretsDiagram from "../components/SecretsDiagram.astro";
+import Delegation from "../components/Delegation.astro";
+import InstallBand from "../components/InstallBand.astro";
+import { pages } from "../data/site";
+---
+
+<Base page={pages.home}>
+  <Hero />
+  <CommandIndex />
+  <SandboxDiff />
+  <SecretsDiagram />
+  <Delegation />
+  <InstallBand />
+</Base>

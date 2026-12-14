@@ -1,0 +1,13 @@
+---
+// The sbx-tools mark: brackets in ink-2, the cursor in the accent. Decorative;
+// the wordmark beside it carries the name.
+interface Props {
+  size: number;
+}
+const { size } = Astro.props;
+---
+
+<svg viewBox="4 4 24 24" width={size} height={size} aria-hidden="true" class="flex-none">
+  <path d="M4 4H12V8H8V24H12V28H4Z M28 4H20V8H24V24H20V28H28Z" class="fill-ink-2"></path>
+  <rect x="13" y="14" width="6" height="10" class="fill-accent"></rect>
+</svg>

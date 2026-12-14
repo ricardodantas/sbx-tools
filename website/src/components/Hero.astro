@@ -1,0 +1,24 @@
+---
+import GlyphArt from "./GlyphArt.astro";
+import InstallTabs from "./InstallTabs.astro";
+import { hero } from "../data/site";
+---
+
+<section class="pt-xl pb-2xl">
+  <div class="wrap flex flex-col gap-xl">
+    <GlyphArt />
+    <div class="hero-grid">
+      <div class="flex min-w-0 flex-col gap-lg">
+        <h1 class="text-display-s max-w-[14ch]">{hero.headline}</h1>
+        <p class="lead text-ink-2 max-w-[44ch]">{hero.lead}</p>
+      </div>
+      <div class="flex min-w-0 flex-col gap-md">
+        <InstallTabs />
+        <div class="flex flex-wrap items-center gap-md">
+          <a class="btn btn--primary" href={hero.primary.href}>{hero.primary.label}</a>
+          <a class="btn btn--ghost" href={hero.secondary.href}>{hero.secondary.label}</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

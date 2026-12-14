@@ -1,0 +1,12 @@
+---
+// One line of typed art: segments coloured by tone. Used by the diagram.
+import type { Segment } from "../data/site";
+
+interface Props {
+  line: readonly Segment[];
+}
+const { line } = Astro.props;
+const toneClass = { plain: undefined, muted: "muted", accent: "arg", prompt: "prompt" } as const;
+---
+
+{line.map(([tone, text]) => (toneClass[tone] ? <span class={toneClass[tone]}>{text}</span> : text))}

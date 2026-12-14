@@ -1,0 +1,31 @@
+---
+import { installBand, sbxenvSample } from "../data/site";
+const { heading } = installBand;
+const p = installBand.sessionPrompt;
+const s = installBand.session;
+---
+
+<section id="install" class="bg-paper-2 border-y border-rule py-(--section-gap-s)">
+  <div class="wrap split items-start">
+    <div class="flex flex-col gap-lg">
+      <h2>{heading}</h2>
+      <p class="text-ink-2 max-w-[40ch]">{installBand.requirement}</p>
+      <div class="mt-md">
+        {
+          installBand.rows.map((row) => (
+            <div class="row row--single">
+              <code class="wrap-anywhere">
+                <span class="prompt">$ </span>
+                {row.base} <span class="arg">{row.arg}</span>
+              </code>
+            </div>
+          ))
+        }
+      </div>
+      <p class="muted text-sm max-w-[48ch]">{installBand.note}</p>
+    </div>
+    <figure class="well m-0 p-xl bg-paper" role="img" aria-label={installBand.sessionLabel}>
+      <pre class="typed" aria-hidden="true"><span class="prompt">{p}</span>{s.init.base} <span class="arg">{s.init.arg}</span>{"\n"}<span class="prompt">{p}</span>{s.cat}{"\n"}{sbxenvSample}{"\n"}<span class="prompt">{p}</span>{s.run}</pre>
+    </figure>
+  </div>
+</section>

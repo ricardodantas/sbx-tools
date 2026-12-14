@@ -1,0 +1,80 @@
+---
+// Four install routes as a radio group (D-W6): no script needed to switch.
+// Each panel's copy button is a <copy-command> (D-W7, D-W8).
+import { install } from "../data/site";
+---
+
+<fieldset class="well tabs">
+  <legend class="visually-hidden">Install with</legend>
+  {
+    install.routes.map((route, i) => (
+      <>
+        <input class="tab-input" type="radio" name="install" id={`install-${route.id}`} value={route.id} checked={i === 0} />
+        <label class="tab" for={`install-${route.id}`}>{route.id}</label>
+      </>
+    ))
+  }
+  {
+    install.routes.map((route) => (
+      <div class={`tab-panel tab-panel--${route.id}`}>
+        <copy-command>
+          <code class="flex-1 min-w-0 text-md leading-[1.6] wrap-anywhere pt-xs">
+            <span class="prompt" aria-hidden="true">$ </span><span data-command>{route.oneLine}</span>
+          </code>
+          <button class="icon-btn" type="button" aria-label={`Copy the ${route.id} install command`}>
+            <svg class="icon-copy fill-none stroke-current" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" stroke-width="1.5">
+              <rect x="8" y="8" width="12" height="12"></rect>
+              <path d="M16 8V4H4V16H8"></path>
+            </svg>
+            <svg class="icon-done fill-none stroke-current" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" stroke-width="1.5">
+              <path d="M5 12.5L10 17.5L19 7"></path>
+            </svg>
+          </button>
+          <p class="copy-status" data-status aria-live="polite"></p>
+        </copy-command>
+      </div>
+    ))
+  }
+</fieldset>
+
+<script>
+  // D-W7: copy without the "$ " prompt; if the clipboard is missing or
+  // refused, select the command so the visitor can copy it themselves.
+  const DONE_MS = 1500;
+
+  class CopyCommand extends HTMLElement {
+    connectedCallback(): void {
+      const button = this.querySelector("button");
+      const command = this.querySelector<HTMLElement>("[data-command]");
+      const status = this.querySelector<HTMLElement>("[data-status]");
+      if (!button || !command || !status) return;
+      let timer: number | undefined;
+
+      button.addEventListener("click", async () => {
+        window.clearTimeout(timer);
+        try {
+          if (!navigator.clipboard) throw new Error("no clipboard");
+          await navigator.clipboard.writeText(command.textContent ?? "");
+          button.dataset.copied = "";
+          delete status.dataset.visible;
+          status.textContent = "Copied";
+          timer = window.setTimeout(() => {
+            delete button.dataset.copied;
+            status.textContent = "";
+          }, DONE_MS);
+        } catch {
+          const range = document.createRange();
+          range.selectNodeContents(command);
+          const selection = window.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+          status.dataset.visible = "";
+          status.textContent = "Selected. Press Cmd+C or Ctrl+C.";
+        }
+      });
+      this.dataset.ready = "";
+    }
+  }
+
+  customElements.define("copy-command", CopyCommand);
+</script>
