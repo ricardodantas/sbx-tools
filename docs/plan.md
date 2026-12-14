@@ -475,7 +475,7 @@ leave green.
   | omp | `run::prepare` (template, host config, mise) | `sbx-launch omp [--model M] -p TASK` | approve `anthropic` with `sbx run omp` | answered (unchanged) |
   | agy | `run::prepare` | `sbx-launch agy [--model M] -p TASK --dangerously-skip-permissions` | Google sign-in with `sbx run agy` | answered in 6.3 (unchanged) |
   | claude | `run::prepare` (as `sbx-tools run claude`) | `claude -p --dangerously-skip-permissions [--model M] -- TASK` | `/login` in `sbx run claude`, or `sbx secret set anthropic` | answered |
-  | codex | `sbx create codex` | `codex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check [--model M] -- TASK` | `sbx secret set openai --oauth` or `sbx secret set openai` | checked; "Not logged in" end to end |
+  | codex | `sbx create codex` | `codex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check [--model M] -- TASK` | `sbx secret set openai --oauth` or `sbx secret set openai` | signed in, `model` passed; answer unconfirmed (usage limit) |
   | copilot | `sbx create copilot` | `copilot --yolo --no-ask-user -s [--model M] --prompt=TASK` | `sbx secret set github --command 'gh auth token'` | answered |
   | cursor | `sbx create cursor` | `cursor-agent -p --force --trust --output-format text [--model M] -- TASK` | `sbx secret set cursor`, or sign in with `sbx run cursor` | checked |
   | devin | `sbx create devin` | `devin --permission-mode dangerous --respect-workspace-trust=false [--model M] -p -- TASK` | sign in with `sbx run devin` (or `sbx secret set devin`) | checked |
@@ -525,11 +525,20 @@ leave green.
   hint. End to end, through the built binary over stdio with the real
   `sbx` (each `delegation_result` call returned within 40 s): claude
   answered "391" (17 x 23) and, with `model: haiku` in the same sandbox,
-  "Haiku 5.5"; copilot answered "391"; omp answered "399" (19 x 21); codex
-  returned "Not logged in" with its sign-in line. Not run end to end, as
+  "Haiku 5.5"; copilot answered "391"; omp answered "399" (19 x 21); codex,
+  not yet signed in, returned "Not logged in" with its sign-in line. Not run end to end, as
   each needs a sign-in the test host doesn't have: agy (done in 6.3),
   cursor, devin, docker-agent, droid, kiro, opencode. The callers are
   unchanged: omp is the only caller tested (6.3).
+  Codex rerun on 2026-12-14, after the user signed codex in through sbx
+  (release build of 1.9.0, scratch workspace, the 17 x 23 task): codex
+  started with the sbx sign-in through sbx's proxy (`provider: sandboxd`,
+  default model `gpt-6-luna`) and was refused by the account: "You've hit
+  your usage limit". So the sign-in, network policy and command line work,
+  but a full answer is still unconfirmed. `codex debug models` lists
+  `gpt-6-luna` and `gpt-5.6-luna` as selectable; with
+  `model: gpt-5.6-luna` codex's run header showed that model, so `model`
+  is passed, and the account gave the same refusal.
 
 ## Lessons carried over from `sandbox-dev`
 
