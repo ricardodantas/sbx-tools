@@ -332,7 +332,9 @@ Which agents:
   `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`, `kiro`,
   `opencode`. Each runs headless with tool use approved (the sandbox is the
   boundary). `delegate` refuses `shell`, which has no agent. Tested end to
-  end: omp, agy, claude and copilot answered; for the others the command was
+  end: omp, agy, claude and copilot answered. codex runs with its sbx
+  sign-in and takes `model`, but a full answer is unconfirmed (the test
+  account hit its Codex usage limit). For the others the command was
   checked in a sandbox, without a sign-in.
 - **Asking:** any agent in an sbx sandbox that loads MCP servers from sbx's
   MCP gateway. omp and agy do (the templates add it); tested end to end with

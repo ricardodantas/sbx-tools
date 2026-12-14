@@ -34,7 +34,7 @@ kiro, which keeps its sign-in inside the sandbox.
 | `omp` | Approve the `anthropic` binding with `sbx run omp` | End to end: answered |
 | `agy` | Sign in to Google with `sbx run agy` | End to end: answered (host sign-in copied in) |
 | `claude` | `/login` in `sbx run claude`, or an API key with `sbx secret set anthropic` | End to end: answered, also with `model` |
-| `codex` | `sbx secret set openai --oauth` (ChatGPT sign-in, runs on the host) or an API key with `sbx secret set openai` | Command checked in a sandbox; no sign-in here, so it returned "Not logged in" with the hint |
+| `codex` | `sbx secret set openai --oauth` (ChatGPT sign-in, runs on the host) or an API key with `sbx secret set openai` | Runs with the sbx sign-in through sbx's proxy, and `model` is passed (checked with `gpt-5.6-luna`). A full answer is unconfirmed: the test account hit its Codex usage limit |
 | `copilot` | A GitHub token with Copilot access: `sbx secret set github --command 'gh auth token'` | End to end: answered |
 | `cursor` | An API key with `sbx secret set cursor`, or sign in with `sbx run cursor` | Command checked in a sandbox; not signed in |
 | `devin` | Sign in with `sbx run devin` | Command checked in a sandbox; not signed in |

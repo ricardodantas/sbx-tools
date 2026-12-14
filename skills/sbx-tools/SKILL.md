@@ -98,8 +98,10 @@ how that agent signs in (for example `sbx secret set openai --oauth` for
 codex, `sbx secret set github --command 'gh auth token'` for copilot,
 `sbx exec -it dlg-kiro-<folder> kiro-cli login --use-device-flow` for kiro);
 pass that line to the user, who runs it on the host. omp, agy, claude and
-copilot are tested end to end; the other agents' commands were checked in a
-sandbox without a sign-in.
+copilot are tested end to end; codex runs with its sbx sign-in and takes
+`model`, but a full answer is unconfirmed (the test account hit its Codex
+usage limit); the other agents' commands were checked in a sandbox without
+a sign-in.
 
 ## 1Password through a service account
 
