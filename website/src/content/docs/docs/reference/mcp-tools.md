@@ -165,10 +165,12 @@ resolve it outside the sandbox with `op run` or `op inject`.
 | `op_describe_environment` | "Which variables does the my-app-staging Environment have?" | `{"environment": "my-app-staging"}` |
 
 - `op_list_items` takes `vault` (required), and `tag` or `category` to
-  narrow a long vault.
+  narrow a long vault. Neither may start with `-`.
 - `op_describe_item` takes `vault` and `item`, each a name or ID. It
   returns each field's `op://` reference, such as
-  `op://Agents/Stripe test/credential`.
+  `op://Agents/Stripe test/credential`. An item `op` finds in another
+  vault (an ID or link can point anywhere the service account sees) is
+  refused: "that item is not in vault Agents".
 - `op_describe_environment` takes `environment`, a name or ID.
 
 ### Write tools
@@ -204,6 +206,11 @@ random value." `reference` names an existing field.
 { "reference": "op://Agents/my-app Postgres/password", "generate": true }
 ```
 
+It sends the whole item back to 1Password with that one field changed, so
+it reads the item's version again just before writing; if someone changed
+the item in between, nothing is written and the error says to call it
+again.
+
 `op_create_environment`. Ask: "Create a 1Password Environment called
 my-app-preview."
 
@@ -218,6 +225,13 @@ my-app-preview to a random value."
 { "environment": "my-app-preview", "name": "SESSION_SECRET", "generate": true }
 ```
 
+A value to store (a field or a variable) that holds an `op://` reference
+must name an allowed vault: whoever resolves it later does so with their
+own access.
+
 When a write isn't allowed, the error says so. The fix is a flag on the
 server's registration, not a different call: see
 [`op-mcp add`](/docs/reference/cli/#sbx-tools-op-mcp-add).
+
+Each server (one per sandbox) runs `op` at most 30 times a minute; past
+that, a call answers "rate limited: ... retry in Ns".

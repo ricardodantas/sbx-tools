@@ -32,7 +32,7 @@ Design and test results: [1password-mcp-plan.md](1password-mcp-plan.md).
 | `op_list_environments` | Lists the 1Password Environments it may use | always (needs the CLI beta) |
 | `op_describe_environment` | Lists an Environment's variable names. No values | always (needs the CLI beta) |
 | `op_create_item` | Creates an item; any field can be a random value the agent never sees | `--write-vault` |
-| `op_update_item` | Changes one field, or sets it to a new random value | `--write-vault` |
+| `op_update_item` | Changes one field, or sets it to a new random value; refuses if the item changed meanwhile | `--write-vault` |
 | `op_create_environment` | Creates an Environment | `--allow-create-environment` |
 | `op_set_environment_variable` | Adds or changes a variable, or sets it to a random value | `--write-environment` (or an Environment it created) |
 
@@ -42,8 +42,9 @@ vault.
 
 **No tool returns a value.** Not the lists, not the descriptions, not the
 write tools (they return references and names), and not errors: when `op`
-fails, the server cuts every value that call handled, and the token, out
-of the message before the agent gets it. sbx-tools 1.6.0 had
+fails, the server cuts every value that call handled (for `op_update_item`,
+every string in the item, password history and one-time codes included),
+and the token, out of the message before the agent gets it. sbx-tools 1.6.0 had
 `op_read_secret` and `op_read_environment`; 1.7.0 removed them.
 
 ## Before you start
@@ -312,7 +313,27 @@ $ op run --env-file .env.op -- npm test
 
 or write a config file from a template with `op inject -i config.tpl -o
 config.yml`. The agent never had the key, so it can't print, log or commit
-it.
+it, as long as the output stays out of the agent's reach: write `op inject`
+output outside the project folder (the sandbox mounts that folder and can
+read anything written there), or delete it before the agent runs again.
+
+**Check what the agent wrote before you resolve it.** `op run` and `op
+inject` resolve every `op://` reference in the file with the access of
+whoever runs them. Signed in as you, that includes vaults this server
+doesn't allow, such as your Private vault: an agent (or a prompt injected
+into it) could write `op://Private/...` into `.env.op`, and your own `op`
+would resolve it. The server's vault list limits what agents can look up
+and store, not what your session resolves later. So either:
+
+- read the references in `.env.op` or the template before you run it
+  (they should name only the vaults you gave the server); or
+- resolve them with the same service account, so its grants are the limit:
+  `OP_SERVICE_ACCOUNT_TOKEN="$(op read "op://Private/sbx agents service account/credential")" op run --env-file .env.op -- npm test`.
+  CI with its own service account works the same way.
+
+Values the agent stores itself (item fields, Environment variables) are
+checked: a value that holds an `op://` reference to a vault outside the
+`--vault` list is refused.
 
 ### Store a new key without the agent seeing it
 
@@ -447,17 +468,34 @@ server takes `OP_SERVICE_ACCOUNT_TOKEN` from the sbx daemon's environment
   its processes' environments, or its files.
 - **Only the service account.** Every `op` the server runs gets a cleaned
   environment: the token, a private config folder
-  (`~/.cache/sbx-tools/op-mcp/run-<pid>`, removed when the server stops)
+  (`~/.cache/sbx-tools/op-mcp/run-<pid>`, removed when the server stops,
+  or at the next start if the server was killed)
   as `OP_CONFIG_DIR` and `HOME`, and nothing of your sessions or the
   desktop app integration. If the token isn't a service account, the
   server stops.
 - **No value comes back.** No tool returns one, and error text is
-  scrubbed of every value the call handled (given, generated, the item's
-  own) and of the token, then cut to 500 characters. The tests make a fake
-  `op` echo values in its errors to prove it.
+  scrubbed of every value the call handled (given, generated, every string
+  in the item, nested ones included) and of the whole token, then cut to
+  500 characters; a start of the token left at the cut is hidden too. The
+  tests make a fake `op` echo values and a long token in its errors to
+  prove it.
 - **Two limits on what it reaches:** what the service account was
-  granted, and the `--vault` / `--environment` lists. Lookups use the
-  vault's ID, so a vault name can't resolve elsewhere.
+  granted, and the `--vault` / `--environment` lists. Vault and
+  Environment names resolve to IDs when the server starts (a name it can't
+  find stops it), and lookups use the ID, so a name can't resolve
+  elsewhere. An item `op` finds in another vault (an item ID or link can
+  point anywhere the service account sees) is refused before it's shown
+  or changed, and so is a stored value that refers to a vault outside the
+  list.
+- **Updates don't overwrite other changes.** `op_update_item` sends the
+  whole item back to `op` with one field changed, so it reads the item's
+  version again just before writing and writes nothing if someone changed
+  the item in between.
+- **A request budget.** Every tool call runs `op`, and every `op` run
+  spends the service account's request quota, which other sandboxes and CI
+  may share. Each server (one per sandbox) runs `op` at most 30 times a
+  minute and then answers "rate limited ... retry in Ns". It reuses the
+  Environment list for 30 seconds.
 - **Values stay off command lines.** New items go to `op` on stdin,
   edited items through a named pipe, Environment variables on stdin.
 - **Writes are opt-in**, per vault or Environment, and nothing can be
@@ -488,6 +526,11 @@ only what the job needs.
 | "--vault X: the service account can't see a vault by that name or ID" | Check the name, or create a service account with that vault. |
 | "--write-vault X: the service account can't write items in X" | Create a service account with `--vault X:read_items,write_items`. |
 | "vault X is not allowed here" | Add it with `--vault`. |
+| "--environment X: the service account can't see an Environment by that name or ID" | Check the name, or give the service account that Environment. |
+| "that item is not in vault X" | The item ID or link points into another vault. Use an item from an allowed vault, or add its vault with `--vault`. |
+| "the value holds an op:// reference to vault X, which is not allowed here" | Store references to the allowed vaults only, or add the vault with `--vault`. |
+| "the item changed in 1Password while it was being updated" | Someone edited the item at the same moment. Nothing was written; ask again. |
+| "rate limited: ... retry in Ns" | The server's budget of 30 `op` runs a minute is spent. Wait that long. |
 | "writes to vault X are off" / "writes to Environment X are off" | Register again with `--write-vault X` / `--write-environment X` and `--replace`. |
 | "sbx already has an MCP server called 1password" | Add `--replace` to register it again, or `--name` to register another one. |
 | "need the 1Password CLI beta" | Install the beta and pass `--op-bin` with its path. |

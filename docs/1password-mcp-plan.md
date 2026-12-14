@@ -68,11 +68,11 @@ sbx already gives us the pieces (checked with sbx v0.56):
 | D-OP3 | Scope | The service account's own vault grants are the hard limit. `--vault NAME` (repeatable) narrows it further for one registration; with no `--vault`, every vault the service account sees is allowed. Vaults match by name or ID. Register several servers with different `--vault`s (`1password-web`, `1password-infra`) and attach each to the sandboxes that need it. |
 | D-OP4 | Writes | Off by default. `--allow-write` turns on `op_create_item` and `op_update_item`, only in vaults given with `--write-vault NAME` (repeatable), which must also be allowed by `--vault`. The service account needs `write_items` there too. No delete tool. |
 | D-OP5 | `op` in the sandbox (token inside) | No. It would put the token, and every value `op` resolves, where the agent can read them, which D-OP11 rules out. (The earlier idea, a mixin kit with `op` and the token staged into `/run/host-auth`, is dropped.) |
-| D-OP6 | Environments | Through the 1Password CLI beta (probe 0.4: 2.45.0-beta.02 has `op environment list/get/create/edit` and `op environment secret list/get/create/edit/delete`; `op environment read` is deprecated). `--op-bin PATH` points at a beta `op` if the one on `PATH` lacks `op environment`; the Environment tools then say "needs the 1Password CLI beta". Reading is on by default; `--environment NAME` (repeatable, name or ID) narrows which ones. Writes need `--allow-write` plus `--write-environment NAME` (repeatable) for setting variables, or `--allow-create-environment` to create new ones, which the server may then also write to. Variable values go to `op` as piped JSON (`... secret create NAME - `), never on the command line. |
+| D-OP6 | Environments | Through the 1Password CLI beta (probe 0.4: 2.45.0-beta.02 has `op environment list/get/create/edit` and `op environment secret list/get/create/edit/delete`; `op environment read` is deprecated). `--op-bin PATH` points at a beta `op` if the one on `PATH` lacks `op environment`; the Environment tools then say "needs the 1Password CLI beta". Reading is on by default; `--environment NAME` (repeatable, name or ID, resolved to IDs at start since phase 8) narrows which ones. Writes need `--allow-write` plus `--write-environment NAME` (repeatable) for setting variables, or `--allow-create-environment` to create new ones, which the server may then also write to. Variable values go to `op` as piped JSON (`... secret create NAME - `), never on the command line. |
 | D-OP7 | Secrets the agent never needs to see | `generate: true` on a field or variable makes the server generate a 32-character random value (letters and digits, from the OS random source) and return only where it went (an `op://` reference, or the Environment and variable name), so the agent can wire it into config (`op run`, `.env` with references) without reading it. Generated on the server rather than with `op --generate-password`, which only fills the password field of Login and Password items. |
 | D-OP8 | Audit | Every tool call appends one JSON line to `~/.cache/sbx-tools/op-mcp/audit.log` (mode 0600): time, server name, tool, vault, item, field or reference, result (ok / denied / error). Never a secret value. |
 | D-OP10 | Which sandboxes reach the server (found in 4.2) | sbx decides, and the server can't check: sbx passes a stdio server no sandbox identity (no variable, no `_meta`, `clientInfo` is `docker-sbx`). A sandbox created with `--static-mcp` gets exactly that set (plus `sbx mcp load`); one created without it, the default, gets sbx's dynamic `mcp-find`/`mcp-add` tools and its agent can add **any** registered server, this one included (tested: a default `shell` sandbox found and added a probe server and called its tool; a `--static-mcp none` sandbox had neither tool). sbx has no setting to hide a server. So the guide says to treat the service account's grants as readable by every sandbox without a fixed set, and to give other sandboxes `--static-mcp`. A per-sandbox check would need sbx to pass the caller's identity to stdio servers, as `--sandbox-identity-headers` does for `--url` servers. |
-| D-OP11 | Secret values (asked for after 1.6.0: "we never want to reveal the values of the secrets") | **Never returned to the agent**, with no opt-in. `op_read_secret` and `op_read_environment` are gone; `op_describe_environment` lists variable names only (`secret list` without `--reveal`, which still shows unconcealed values, so only names leave). `op`'s error text is the one remaining channel: each write tool scrubs the values it handled (given, generated, and for `op_update_item` every value in the item) and every error is scrubbed of the token, then cut to 500 characters. A secret is used by putting its `op://` reference in config for `op run` / `op inject` outside the sandbox. sbx's own route, `sbx secret set-custom --ref` (a placeholder in the sandbox, the value put into request headers by sbx's proxy), would let sandboxed code use a secret without seeing it, but it didn't swap anything in the phase 6 test on sbx v0.56.0, so neither the server nor the guide sends agents there yet. |
+| D-OP11 | Secret values (asked for after 1.6.0: "we never want to reveal the values of the secrets") | **Never returned to the agent**, with no opt-in. `op_read_secret` and `op_read_environment` are gone; `op_describe_environment` lists variable names only (`secret list` without `--reveal`, which still shows unconcealed values, so only names leave). `op`'s error text is the one remaining channel: each write tool scrubs the values it handled (given, generated, and for `op_update_item` every string in the item, nested ones such as password history, the TOTP code and SSH formats included) and every error is scrubbed of the whole token, then cut once to 500 characters, with a start of the token (8 or more characters) left at the cut hidden too (phase 8). A secret is used by putting its `op://` reference in config for `op run` / `op inject` outside the sandbox. sbx's own route, `sbx secret set-custom --ref` (a placeholder in the sandbox, the value put into request headers by sbx's proxy), would let sandboxed code use a secret without seeing it, but it didn't swap anything in the phase 6 test on sbx v0.56.0, so neither the server nor the guide sends agents there yet. |
 | D-OP9 | Command and tool names | Command `sbx-tools op-mcp`; register it as `1password`. Tools are prefixed `op_` so they don't clash with other servers behind the same gateway. |
 
 ## Tools
@@ -96,8 +96,11 @@ scrubbed of the values the call handled and of the token. 1.6.0 also had
 
 Validation, before any `op` call: references parse as `op://` with 3 or 4
 segments of `[A-Za-z0-9 ._-]`, no `?` query options except `attribute=otp`;
-the vault is allowed; titles and labels are at most 200 characters; at
-most 50 fields per item; values at most 10 KiB. Values never go on the
+the vault is allowed; titles, labels, item selectors, tags and categories
+are at most 200 characters and don't start with `-`; at most 50 fields per
+item; values at most 10 KiB; a value to store that holds an `op://`
+reference names an allowed vault. After `op item get`, the item's
+`vault.id` must be the allowed vault asked for (phase 8). Values never go on the
 command line, so they can't show up in `ps`: `op item create` reads its
 JSON template on stdin (`op item create --vault V -`); `op item edit`
 refuses a template and stdin together, so the server writes the edited
@@ -330,7 +333,84 @@ mistakes only showed when a sandbox first used the server.
   token; a token flag gives no daemon note) plus the two flags excluding
   each other.
 
+### Phase 8: security audit fixes
+
+A security audit of the CLI (commit 0b08a64) left six op-mcp leads to
+check against the code, plus hardening notes. All still applied to 1.9.0.
+
+- [x] **8.1** Errors: the write tools scrubbed their values and cut the
+  text to 500 characters, and only then was the token scrubbed, so a
+  token crossing the cut was not matched and its start reached the agent
+  (audit N16). Now `redact` replaces the values and the whole token in the
+  full text, and `clip` cuts once, in `call_tool`, then hides a token start
+  of 8 or more characters left at the cut.
+  *Result:* unit tests, and the error test now runs with an 808-character
+  token and checks that no 16-character piece of it reaches the agent.
+- [x] **8.2** `op_update_item` scrubbed only `fields[].value` and
+  `notesPlain`, though it sends the whole item back to `op` (N17). Now
+  every string in the item is scrubbed except metadata keys (`id`,
+  `title`, `category`, `type`, `purpose`, `label`, `reference`,
+  `strength`, `vault`, `tags`): password history, the current TOTP code,
+  SSH key formats and anything `op` adds later. Short values are scrubbed
+  too, as before.
+  *Result:* the fake `op`'s item now has a password history, an OTP field
+  and its code; the error test checks none of them reaches the agent.
+- [x] **8.3** `op_describe_item` and `op_update_item` held the item to the
+  allowed vault only through `op ... --vault ID` (N6). Whether real `op`
+  holds an item ID or a link from another vault to `--vault` is not
+  known, and the service account may see more vaults than the
+  registration allows (D-OP3). Now the item's `vault.id` must equal the
+  allowed vault, or the call is refused before anything is shown or
+  edited, without naming the other vault; a selector starting with `-` is
+  refused.
+  *Result:* the fake `op` returns an item in vault Other for an ID or a
+  link; describe and update are denied and no `op item edit` runs.
+- [x] **8.4** `op_update_item` sends the whole item back as the edit
+  template (N7). A field-level `op item edit` assignment would put the
+  value in argv, so the template stays, and the server reads the item
+  again right before the edit and writes nothing if its `version` changed.
+  This shrinks the window to two `op` runs; it can't close it, and how
+  `op item edit --template` treats keys it can't take as input (files,
+  password history, passkeys) is still not tested against real `op`.
+- [x] **8.5** The reference workflow has whoever runs `op run` / `op
+  inject` resolve the references the sandbox wrote, with their own access
+  (N5): under your own session, a reference to a vault the server doesn't
+  allow resolves too. The server can't see files the agent writes, so the
+  guide now says to read sandbox-written references before resolving them
+  or to resolve them with the service account token, and to keep `op
+  inject` output out of the sandbox-mounted folder. What the server does
+  see, a value to store in an item or Environment, is refused when it
+  holds a reference to a vault outside the `--vault` list. The
+  instructions tell agents to reference only the vaults
+  `op_list_vaults` shows. A command that checks a file's references
+  against a registration is left for later.
+- [x] **8.6** No request budget (N20): every tool call ran 0 to 3 `op`
+  children, each spending the service account's quota, and a denied
+  Environment still ran `op environment list`. Now each server process
+  (one per sandbox) has a token bucket of 30 `op` runs, refilled at 30 a
+  minute; past it a call answers "rate limited ... retry in Ns".
+  `--environment` and `--write-environment` resolve to IDs at start (an
+  unknown one stops the server, as `--vault` does), so allowed and denied
+  Environment calls need no list, and the full list (no `--environment`)
+  is reused for 30 seconds.
+- [x] **8.7** Hardening: tag and category filters go to `op` as
+  `--tags=VALUE` / `--categories=VALUE` and can't start with `-`;
+  `op_create_item` tags are checked the same way. `concealed` already
+  defaulted to true for custom fields and Environment variables. The
+  private config folder of a server ended by a signal is removed at the
+  next start (a `run-<pid>` whose process is gone); a signal handler would
+  need a new dependency.
+  *Result:* 9 new or changed cases in `tests/sbx-tools-op-mcp.test.sh`
+  (37 in all) and 6 new unit tests; each new case fails on 1.9.0.
+
 ## Risks
+
+- **References are resolved with the resolver's access.** The vault list
+  limits what agents look up and store. A reference the agent writes into
+  a project file is resolved later by `op run` / `op inject` with whatever
+  account runs them: yours, if you're signed in, which may reach vaults the
+  server doesn't allow. Check those files, or resolve them with the
+  service account token (phase 8.5).
 
 - **Values the agent gives.** `value` arguments to the write tools are in
   the agent's context because the agent supplied them. Prefer `generate`:
