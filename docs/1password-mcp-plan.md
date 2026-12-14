@@ -311,7 +311,9 @@ mistakes only showed when a sandbox first used the server.
   token source is required). The token never reaches the output.
 - [x] **7.2** The guide's setup uses `add`, and a new section, "What to ask
   your agent", gives prompts to try. README and skill updated.
-- [ ] **7.3** Release as CLI 1.8.0.
+- [x] **7.3** Release as CLI 1.8.0.
+  *Result:* `cli-v1.8.0` on the GitHub release, crates.io and the Homebrew
+  tap, every job green.
 
 ## Risks
 
