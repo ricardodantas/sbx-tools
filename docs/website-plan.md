@@ -551,9 +551,11 @@ the build, `check-dist` ok, and `links` 22 checked, 0 broken.
     `website/dist/` with `actions/upload-pages-artifact`, all pinned by
     commit inside the action. actionlint 1.7.12: no findings on all four
     workflows.
-- [ ] **4.2** Open a PR with the site. Only `website.yml` runs, as `build`
+- [x] **4.2** Open a PR with the site. Only `website.yml` runs, as `build`
   without `deploy`. `ci.yml`, `release.yml` and `cli-release.yml` don't
   appear in its checks.
+  Result: PR #1. Its checks were `website.yml` `build` (passed in 30 s) and
+  `deploy` (skipped), plus the WIP app. No other workflow ran.
 - [ ] **4.3** Merge. `deploy` publishes.
 
 Acceptance:
