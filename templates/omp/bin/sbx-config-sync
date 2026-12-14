@@ -25,13 +25,14 @@ if [ -f "$src/.sbx-meta" ]; then
   host_home="$(sed -n 's/^host_home=//p' "$src/.sbx-meta" | head -n 1)"
 fi
 
-# 1. Copy the tree, except the meta file.
+# 1. Copy the tree, except the meta file and the root .gitignore.
 #    Existing sandbox files are replaced; files only in the sandbox stay.
 copy_tree() {
   (cd "$src" && find . -mindepth 1 \( -type f -o -type l \) -print) | while IFS= read -r rel; do
     rel="${rel#./}"
     case "$rel" in
-      .sbx-meta) continue ;;
+      # .gitignore: the git guard sbx-tools stage writes at the root.
+      .sbx-meta | .gitignore) continue ;;
     esac
     if ! { mkdir -p "$dst/$(dirname "$rel")" && cp -fL "$src/$rel" "$dst/$rel" 2>/dev/null \
            && chmod u+w "$dst/$rel"; }; then

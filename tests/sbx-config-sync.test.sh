@@ -18,6 +18,15 @@ test_copies_allowlisted_tree_and_skips_meta() {
   assert_no_file "$T/home/.sbx-meta"
 }
 
+test_skips_root_gitignore_guard() {
+  stage
+  put .gitignore '*'
+  put .omp/agent/.gitignore 'cache/'
+  sync
+  assert_no_file "$T/home/.gitignore"
+  assert_file "$T/home/.omp/agent/.gitignore"
+}
+
 test_rewrites_host_home_in_text_files() {
   stage
   put .omp/agent/mcp.json "{\"mcpServers\":{\"x\":{\"command\":\"$HOST_HOME/bin/x\"}}}"
