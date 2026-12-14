@@ -940,7 +940,17 @@ Acceptance:
   touches `README.md`, so no other workflow starts unless `cli/` changed.
   Result: PR #7. Checks: `website.yml` `build` passed (24 s), `deploy`
   skipped, plus the WIP app. No other workflow ran.
-- [ ] **8.2** Merge. `deploy` publishes.
+- [x] **8.2** Merge. `deploy` publishes.
+  Result: PR #7 merged and `deploy` succeeded. Live checks: `/`,
+  `/index.md`, `/docs/`, `/docs.md` and `/docs/install.md` answer 200, the
+  `.md` files as `text/markdown; charset=utf-8`. All 15 docs pages and
+  their `.md` twins answer 200. `llms.txt` lists 15 docs twins and every
+  sbxtools.dev link in it answers 200. `sitemap-0.xml` has 16 URLs (`/` and
+  the docs). `/licenses/martian-mono-OFL.txt` answers 200. The landing
+  page's Docs link points to `/docs/`. Search on the live site finds
+  `op_describe_item` (MCP tools, 1Password for agents). Lighthouse 13,
+  mobile, live `/docs/`: 100 in Performance, Accessibility, Best Practices
+  and SEO, CLS 0, LCP 1.33 s.
 
 Acceptance:
 
