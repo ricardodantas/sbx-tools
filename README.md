@@ -26,6 +26,9 @@ sandboxed agent works like the one on your machine:
   Google Antigravity), plus sbx's own Claude Code with your MCP servers.
 - **Agents work together.** An agent in one sandbox can hand a task to
   another agent in its own sandbox and get the answer back.
+- **1Password without the token.** Agents read secrets and Environments,
+  and store new ones, through a service account whose token stays on your
+  Mac.
 - **Projects remember their setup.** `sbx-tools init` writes an
   `sbxenv.yaml` with the agent and kits for the project.
 
@@ -89,7 +92,7 @@ sandbox. Other ways to install are [below](#install).
 | [`mise`](docs/kits/mise.md) | kit (mixin) | Adds [mise](https://mise.jdx.dev) and a small baked toolchain (node, pnpm, bun, python, uv, go, gh, ripgrep, fd, fzf, just) to any sandbox. Writes a `.mise.toml` into projects that have none, and installs what the project asks for. Extra tools install on first use into a cache shared across sandboxes. |
 | [`omp`](docs/templates/omp.md) | template (workload) | Runs [Oh My Pi](https://github.com/can1357/oh-my-pi) as the agent, with `agy` installed too. Brings in your host omp and agy config (MCP servers, skills, agents, settings), and uses the Claude subscription or Anthropic key stored in `sbx`. |
 | [`agy`](docs/templates/agy.md) | template (workload) | Runs the Google Antigravity CLI as the agent, with your host agy config brought in the same way. |
-| `sbx-tools` | CLI | Starts `claude`, `omp` and `agy` with your host config, sets up your shell and `sbx` in one step, writes `sbxenv.yaml` files, and runs the MCP server that lets agents hand tasks to each other. |
+| `sbx-tools` | CLI | Starts `claude`, `omp` and `agy` with your host config, sets up your shell and `sbx` in one step, writes `sbxenv.yaml` files, and runs two host-side MCP servers: one lets agents hand tasks to each other, one gives them 1Password through a service account. |
 
 Here a *template* is a **workload kit** (it decides which agent starts) and a
 *kit* is a **mixin** (an overlay you add with `--kit`). Neither is
@@ -333,6 +336,29 @@ once with `sbx run omp`, or sign in to agy once with `sbx run agy`. When one
 model's quota runs out, pass another in `model` (for agy, a name from
 `agy models`).
 
+### 1Password for agents
+
+`sbx-tools op-mcp` is an MCP server that runs on your Mac, signed in to
+1Password as a **service account** you create for agents. Agents in
+sandboxes read secrets by `op://` reference and read 1Password
+Environments; with `--allow-write` they create and update items and
+Environments, including random values they never see. The token never
+enters a sandbox, `op` never uses your own sessions, nothing can be
+deleted, and every call goes to an audit log without values.
+
+```console
+$ sbx mcp add 1password --command sbx-tools \
+    --args "op-mcp,--token-ref,op://Private/sbx agents service account/credential,--vault,Agents"
+$ sbx run claude --static-mcp 1password
+```
+
+A sandbox created without `--static-mcp` can add any registered server on
+its own, this one included, so read
+[who can use it](docs/1password-mcp.md#4-who-can-use-it) first. The
+[1Password guide](docs/1password-mcp.md) covers the service account,
+writes, Environments (which need the 1Password CLI beta), examples and
+troubleshooting.
+
 ## Agent skill
 
 [`skills/sbx-tools/SKILL.md`](skills/sbx-tools/SKILL.md) teaches a coding
@@ -375,8 +401,8 @@ docs/               the plan and design docs
   [agy template](docs/templates/agy.md)
 - [Releases and CI](docs/release-workflow.md): automatic image and CLI
   releases (GHCR, GitHub, Homebrew tap, crates.io) and CI
-- [1Password for sandboxed agents](docs/1password-mcp.md) (planned) and its
-  [implementation plan](docs/1password-mcp-plan.md)
+- [1Password for sandboxed agents](docs/1password-mcp.md) (`sbx-tools
+  op-mcp`) and its [design and test results](docs/1password-mcp-plan.md)
 - [References](docs/references.md): the sbx docs and spec these rely on
 
 ## Releases

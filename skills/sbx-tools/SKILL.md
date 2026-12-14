@@ -1,6 +1,6 @@
 ---
 name: sbx-tools
-description: Run AI coding agents (omp, agy, claude) in Docker Sandboxes with sbx-tools. Use when the user wants to start or re-attach to an `sbx run omp` / `sbx run agy` / `sbx run claude` sandbox, bring their MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, or hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`).
+description: Run AI coding agents (omp, agy, claude) in Docker Sandboxes with sbx-tools. Use when the user wants to start or re-attach to an `sbx run omp` / `sbx run agy` / `sbx run claude` sandbox, bring their MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or give sandboxed agents 1Password secrets and Environments through a service account (sbx-tools op-mcp, `op_read_secret`).
 ---
 
 # sbx-tools
@@ -86,3 +86,33 @@ On a quota error ("Individual quota reached"), call `delegate` again with
 another `model` (for agy, a name from `agy models`). An "authentication
 required" answer means the delegated agent needs its sign-in (see
 Credentials).
+
+## 1Password through a service account
+
+`sbx-tools op-mcp` gives sandboxed agents 1Password while the service
+account token stays on the host. Full guide: `docs/1password-mcp.md` in
+the sbx-tools repo. On the host, once (the user creates the service
+account and stores its token in 1Password):
+
+`sbx mcp add 1password --command sbx-tools --args "op-mcp,--token-ref,op://Private/<item>/credential,--vault,<vault>"`
+
+Add `--allow-write --write-vault <vault>` for item writes,
+`--op-bin <1Password CLI beta>` for Environments, `--allow-create-environment`
+or `--write-environment <name>` for Environment writes. Then start the
+sandbox with `--static-mcp 1password` or `sbx mcp load 1password --sandbox
+<name>`. Warn the user that a sandbox created **without** `--static-mcp`
+can add any registered server itself (sbx's `mcp-add`), this one included.
+
+Inside the sandbox, look before reading: `op_list_vaults`,
+`op_list_items` {vault}, `op_describe_item` {vault, item} return names and
+`op://` references, never values. Then `op_read_secret` {references: up
+to 20} or `op_read_environment` {environment, names?} for only what the
+task needs. Prefer writing references into config (`op run`, `op inject`)
+over copying values. Writes, when listed: `op_create_item` {vault, title,
+category, fields: [{label, value | generate: true}]}, `op_update_item`
+{reference, value | generate}, `op_create_environment` {name},
+`op_set_environment_variable` {environment, name, value | generate}.
+`generate: true` stores a random value and never returns it. Nothing can
+be deleted. "writes ... are off" or "not allowed here" means the
+registration doesn't allow it: tell the user which flag would, rather than
+working around it.

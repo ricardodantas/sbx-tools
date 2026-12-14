@@ -3,6 +3,8 @@
 
 mod init;
 mod mcp;
+mod mcp_common;
+mod op_mcp;
 mod run;
 mod setup;
 mod stage;
@@ -108,6 +110,46 @@ enum Cmd {
         #[arg(long)]
         rex: bool,
     },
+    /// MCP server (stdio) that gives sandboxed agents 1Password through a
+    /// service account; the token stays on the host. Register it:
+    /// sbx mcp add 1password --command sbx-tools --args op-mcp,--token-ref,op://Private/item/credential,--vault,Agents
+    #[command(name = "op-mcp")]
+    OpMcp {
+        /// 1Password reference to the service account token, read with your
+        /// own `op` when the server starts
+        #[arg(long, value_name = "op://...", conflicts_with = "token_file")]
+        token_ref: Option<String>,
+        /// File holding the service account token (mode 0600)
+        #[arg(long, value_name = "PATH")]
+        token_file: Option<PathBuf>,
+        /// Vault agents may use, by name or ID (repeatable; default: every
+        /// vault the service account sees)
+        #[arg(long = "vault", value_name = "NAME")]
+        vaults: Vec<String>,
+        /// Environment agents may use, by name or ID (repeatable; default:
+        /// every Environment the service account sees)
+        #[arg(long = "environment", value_name = "NAME")]
+        environments: Vec<String>,
+        /// Turn on the write tools (with --write-vault, --write-environment
+        /// or --allow-create-environment). Nothing can be deleted.
+        #[arg(long)]
+        allow_write: bool,
+        /// Vault agents may create and update items in (repeatable)
+        #[arg(long = "write-vault", value_name = "NAME")]
+        write_vaults: Vec<String>,
+        /// Environment agents may set variables in (repeatable)
+        #[arg(long = "write-environment", value_name = "NAME")]
+        write_environments: Vec<String>,
+        /// Let agents create Environments (and set their variables)
+        #[arg(long)]
+        allow_create_environment: bool,
+        /// The `op` to run, e.g. the 1Password CLI beta for Environments
+        #[arg(long, value_name = "PATH")]
+        op_bin: Option<PathBuf>,
+        /// Label for this server in the audit log
+        #[arg(long)]
+        name: Option<String>,
+    },
 }
 
 pub fn log(msg: &str) {
@@ -168,6 +210,29 @@ fn real_main() -> Result<()> {
             output,
         }),
         Cmd::Mcp { allow_roots, rex } => mcp::serve(mcp::Options { allow_roots, rex }),
+        Cmd::OpMcp {
+            token_ref,
+            token_file,
+            vaults,
+            environments,
+            allow_write,
+            write_vaults,
+            write_environments,
+            allow_create_environment,
+            op_bin,
+            name,
+        } => op_mcp::serve(op_mcp::Options {
+            token_ref,
+            token_file,
+            vaults,
+            environments,
+            allow_write,
+            write_vaults,
+            write_environments,
+            allow_create_environment,
+            op_bin,
+            name,
+        }),
         Cmd::Setup {
             no_modify_rc,
             no_sbx_settings,

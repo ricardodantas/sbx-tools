@@ -1,47 +1,53 @@
 # 1Password for sandboxed agents
 
-> **Planned, not released yet.** This guide describes `sbx-tools op-mcp`
-> as designed in [1password-mcp-plan.md](1password-mcp-plan.md). Commands
-> and tool names may still change before it ships.
-
-Let an agent in a sandbox read secrets from 1Password, and store new ones,
-without ever giving it a 1Password token.
+Let an agent in a sandbox read secrets from 1Password, store new ones and
+manage 1Password Environments, without ever giving it a 1Password token.
 
 `sbx-tools op-mcp` is a small MCP server that runs **on your Mac**, signed
 in to 1Password as a **service account** you create for agents. sbx's MCP
-gateway passes its tools to the sandboxes you choose. The agent asks for a
-secret by reference; the server checks it's allowed, asks 1Password, and
-returns the value. The service account token stays on the host.
+gateway passes its tools to the sandboxes. The agent asks for a secret by
+reference; the server checks it's allowed, asks 1Password, and returns the
+value. The service account token stays on the host.
 
 ```text
  your Mac                                     sandbox
- sbx-tools op-mcp  ◄──── sbx MCP gateway ────►  claude / omp / agy
+ sbx-tools op-mcp  ◄──── sbx MCP gateway ────►  claude / omp / agy / ...
    └─ op (service account only)                   tools: op_read_secret, ...
-        └─ 1Password: only the vaults you granted
+        └─ 1Password: only the vaults and Environments you granted
 ```
+
+Design and test results: [1password-mcp-plan.md](1password-mcp-plan.md).
 
 ## What the agent can do
 
-| Tool | What it does | On by default |
+| Tool | What it does | On |
 | --- | --- | --- |
-| `op_list_vaults` | Lists the vaults it may use | yes |
-| `op_list_items` | Lists items in a vault: titles, categories, tags, field labels. Never values | yes |
-| `op_read_secret` | Reads up to 20 secrets by `op://vault/item/field` reference | yes |
-| `op_read_environment` | Reads the variables of a 1Password Environment the service account can see | yes (needs the 1Password CLI beta) |
-| `op_create_item` | Creates an item, optionally with a password 1Password generates and the agent never sees | no: `--allow-write` |
-| `op_update_item` | Changes one field, or regenerates a password | no: `--allow-write` |
+| `op_list_vaults` | Lists the vaults it may use, and which it may write to | always |
+| `op_list_items` | Lists items in a vault: title, ID, category, tags. No values | always |
+| `op_describe_item` | Shows an item's fields: label, type, section, `op://` reference. No values | always |
+| `op_read_secret` | Reads up to 20 secrets by `op://vault/item[/section]/field` reference | always |
+| `op_list_environments` | Lists the 1Password Environments it may use | always (needs the CLI beta) |
+| `op_read_environment` | Reads an Environment's variables as `NAME=value` lines | always (needs the CLI beta) |
+| `op_create_item` | Creates an item; any field can be a random value the agent never sees | `--allow-write --write-vault` |
+| `op_update_item` | Changes one field, or sets it to a new random value | `--allow-write --write-vault` |
+| `op_create_environment` | Creates an Environment | `--allow-write --allow-create-environment` |
+| `op_set_environment_variable` | Adds or changes a variable, or sets it to a random value | `--allow-write` with `--write-environment` (or an Environment it created) |
 
-It can't delete anything, can't create 1Password Environments (1Password
-only allows that from the desktop app), and can't reach your Private
-vault: 1Password never lets a service account in there.
+Write tools are only listed when they're turned on. Nothing can be
+deleted, and 1Password never lets a service account into your Private
+vault.
 
 ## Before you start
 
-- sbx-tools installed and set up ([README](../README.md#install)).
+- sbx-tools 1.6.0 or later, installed and set up
+  ([README](../README.md#install)).
 - The [1Password CLI](https://developer.1password.com/docs/cli/get-started/)
-  (`op`) 2.18 or later on your Mac, signed in to your own account (used
-  once, to read the service account token). For Environments, the CLI
-  beta, 2.33.0-beta.02 or later.
+  (`op`) 2.18 or later on your Mac, signed in to your own account (used to
+  read the service account token).
+- For Environments, the **1Password CLI beta** (2.45.0-beta.02 was tested;
+  the stable CLI has no `op environment`). Get it from the
+  [CLI release page](https://app-updates.agilebits.com/product_history/CLI2#beta)
+  and keep it beside the stable one, for example as `~/bin/op-beta`.
 - A 1Password account where you can create service accounts.
 
 ## 1. Make a vault for agents
@@ -75,7 +81,7 @@ $ op service-account create "sbx agents" --vault Agents:read_items,write_items -
 
 To include **Environments**, use the
 [service account wizard on 1Password.com](https://start.1password.com/developer-tools/infrastructure-secrets/serviceaccount/)
-instead, and grant it read access to the Environments you want.
+instead, and grant it access to the Environments you want.
 
 1Password shows the token **once**. Save it right away in your own Private
 vault, as an **API Credential** item, for example titled
@@ -91,7 +97,7 @@ vaults, create a new one and revoke the old one.
 
 ## 3. Register the server with sbx
 
-Once, on your Mac:
+Once, on your Mac. Read-only, one vault:
 
 ```console
 $ sbx mcp add 1password --command sbx-tools \
@@ -100,84 +106,111 @@ $ sbx mcp add 1password --command sbx-tools \
 
 When sbx starts the server, it reads the token with your own `op` (you may
 be asked for Touch ID), keeps it in memory, and from then on talks to
-1Password only as the service account.
+1Password only as the service account. sbx starts one server process per
+sandbox, the first time that sandbox uses it, so the token is read once per
+sandbox.
 
-To let agents create and update items in the Agents vault:
+Let agents create and update items in the Agents vault:
 
 ```console
 $ sbx mcp add 1password --command sbx-tools \
     --args "op-mcp,--token-ref,op://Private/sbx agents service account/credential,--vault,Agents,--allow-write,--write-vault,Agents"
 ```
 
-## 4. Turn it on for a sandbox
+The server checks at start that the service account can write items there
+(`write_items`) and stops with the fix if it can't.
 
-A registered server reaches only the sandboxes you attach it to.
+Add Environments (with the CLI beta):
 
-New sandbox:
+```console
+$ sbx mcp add 1password --command sbx-tools \
+    --args "op-mcp,--token-ref,op://Private/sbx agents service account/credential,--vault,Agents,--op-bin,$HOME/bin/op-beta,--allow-write,--allow-create-environment,--write-environment,staging"
+```
+
+`--command` takes `sbx-tools` from your `PATH`; if sbx can't find it, give
+the full path (`command -v sbx-tools`).
+
+To change a registration, `sbx mcp rm 1password` and add it again.
+Sandboxes that already had it lose it ("backend registration changed or was
+revoked") until you load it again: `sbx mcp unload 1password --sandbox
+NAME`, then `sbx mcp load 1password --sandbox NAME`.
+
+## 4. Who can use it
+
+Read this before registering: **sbx decides which sandboxes reach the
+server, and the server can't tell sandboxes apart** (sbx tells a stdio
+server nothing about the sandbox it serves).
+
+- **A sandbox created with `--static-mcp`** has a fixed set: the servers
+  named there, plus any you `sbx mcp load` later. It can't add others.
+  `--static-mcp none` means no servers.
+- **A sandbox created without `--static-mcp`** (sbx's default, and what
+  `sbx run` does unless you pass it) gets sbx's dynamic tools, `mcp-find`
+  and `mcp-add`, and **its agent can add any server you registered,
+  this one included**.
+
+So once `1password` is registered, assume every sandbox without a fixed
+set can use it. To keep it to some sandboxes, create the others with a
+fixed set, for example `--static-mcp none`, or only the servers they need.
+And grant the service account only what you're happy for those sandboxes
+to read.
+
+Turn it on for a sandbox:
 
 ```console
 $ cd my-project
-$ sbx run claude --static-mcp 1password
+$ sbx run claude --static-mcp 1password          # new sandbox, fixed set
+$ sbx mcp load 1password --sandbox claude-my-project   # one that already runs
 ```
 
-A sandbox that already runs:
-
-```console
-$ sbx mcp load 1password --sandbox claude-my-project
-```
-
-The same works for `omp`, `agy` and every other sbx agent.
+The same works for `omp`, `agy` and every other sbx agent. A sandbox's
+fixed set is chosen when it's created; `sbx-tools run` warns when an
+existing sandbox ignores new create flags.
 
 ## Examples
 
-### Read a key the project needs
+### Find and read a key the project needs
 
 You ask:
 
-> Run the integration tests. The Stripe test key is in 1Password, Agents
-> vault, item "Stripe test", field "secret key".
+> Run the integration tests. The Stripe test key is in 1Password, in the
+> Agents vault.
 
-The agent calls:
-
-```json
-{"name": "op_read_secret",
- "arguments": {"references": ["op://Agents/Stripe test/secret key"]}}
-```
-
-and gets:
-
-```text
-op://Agents/Stripe test/secret key = sk_test_...
-```
-
-### Find what's available
+The agent looks first, which never shows a value:
 
 ```json
 {"name": "op_list_items", "arguments": {"vault": "Agents"}}
 ```
 
 ```text
-Stripe test            API Credential   fields: secret key (concealed), publishable key (text)
-Staging Postgres       Database         fields: username, password (concealed), host, port, database
-Resend staging         API Credential   fields: credential (concealed)
+Stripe test (k3xq...) API_CREDENTIAL tags: staging
+Staging Postgres (p7rw...) DATABASE
 ```
 
-No values, so listing is safe to allow everywhere.
-
-### Load an Environment
-
 ```json
-{"name": "op_read_environment", "arguments": {"environment_id": "ENV_ID"}}
+{"name": "op_describe_item", "arguments": {"vault": "Agents", "item": "Stripe test"}}
 ```
 
 ```text
-DATABASE_URL=postgres://...
-REDIS_URL=redis://...
+Stripe test (k3xq...) API_CREDENTIAL in Agents
+  credential (CONCEALED) op://Agents/Stripe test/credential
+  publishable key (STRING) op://Agents/Stripe test/publishable key
+```
+
+then reads the one it needs:
+
+```json
+{"name": "op_read_secret",
+ "arguments": {"references": ["op://Agents/Stripe test/credential"]}}
+```
+
+```text
+op://Agents/Stripe test/credential = sk_test_...
 ```
 
 ### Store a new key without the agent seeing it
 
-With `--allow-write`:
+With `--allow-write --write-vault Agents`:
 
 > Create a webhook signing secret for the staging app and put it in
 > 1Password, then wire the app's config to it.
@@ -185,17 +218,17 @@ With `--allow-write`:
 ```json
 {"name": "op_create_item",
  "arguments": {"vault": "Agents", "title": "Staging webhook secret",
-               "category": "password", "generate_password": true,
-               "tags": ["staging"]}}
+               "category": "password", "tags": ["staging"],
+               "fields": [{"label": "password", "generate": true}]}}
 ```
 
 ```text
-created: Staging webhook secret (ID abc123)
+Created Staging webhook secret (w2dn...) in Agents. References:
 op://Agents/Staging webhook secret/password
 ```
 
-The value was generated by 1Password and never returned. The agent puts
-the reference in the project, for example in `.env.op`:
+The server generated a 32-character value and never returned it. The
+agent puts the reference in the project, for example in `.env.op`:
 
 ```dotenv
 WEBHOOK_SECRET="op://Agents/Staging webhook secret/password"
@@ -204,20 +237,57 @@ WEBHOOK_SECRET="op://Agents/Staging webhook secret/password"
 and you (or CI, with its own service account) run the app with
 `op run --env-file .env.op -- npm start`.
 
+Categories: `api_credential`, `password`, `login`, `secure_note`,
+`database`. A field whose label matches one of the category's own fields
+(`credential`, `password`, `username`, `hostname`, ...) fills it; any
+other label becomes a custom field, hidden unless `"concealed": false`.
+
 ### Rotate a value
 
 ```json
 {"name": "op_update_item",
  "arguments": {"reference": "op://Agents/Staging webhook secret/password",
-               "generate_password": true}}
+               "generate": true}}
+```
+
+```text
+Updated op://Agents/Staging webhook secret/password.
+```
+
+### Work with an Environment
+
+```json
+{"name": "op_read_environment",
+ "arguments": {"environment": "staging", "names": ["DATABASE_URL"]}}
+```
+
+```text
+DATABASE_URL=postgres://...
+```
+
+With `--allow-create-environment`, an agent can set up a new one; the
+server may write to any Environment it created:
+
+```json
+{"name": "op_create_environment", "arguments": {"name": "preview"}}
+{"name": "op_set_environment_variable",
+ "arguments": {"environment": "preview", "name": "SESSION_SECRET", "generate": true}}
+{"name": "op_set_environment_variable",
+ "arguments": {"environment": "preview", "name": "LOG_LEVEL", "value": "debug", "concealed": false}}
+```
+
+```text
+Created Environment preview (svvw...).
+Added SESSION_SECRET in Environment preview to a generated value.
+Added LOG_LEVEL in Environment preview.
 ```
 
 ## Several servers, different access
 
-One registration sees every vault you give it with `--vault`. To give a
+One registration sees every vault and Environment you give it. To give a
 web project and an infrastructure project different access, register two
-servers, each with its own service account, and attach each to its own
-sandboxes:
+servers, each with its own service account, and give each project's
+sandboxes a fixed set with only its own:
 
 ```console
 $ sbx mcp add 1password-web --command sbx-tools \
@@ -229,54 +299,75 @@ $ sbx run claude --static-mcp 1password-web          # in the web project
 $ sbx run omp --static-mcp 1password-infra           # in the infra project
 ```
 
+A sandbox without a fixed set could still add either (see
+[Who can use it](#4-who-can-use-it)).
+
 ## Options
 
 | Option | What it does |
 | --- | --- |
-| `--token-ref op://...` | Read the service account token with your `op` on the host when the server starts |
+| `--token-ref op://...` | Read the service account token with your own `op` when the server starts |
 | `--token-file PATH` | Read it from a file only you can read (mode 0600) |
-| (neither) | Use `OP_SERVICE_ACCOUNT_TOKEN` from the server's environment |
+| (neither) | `OP_SERVICE_ACCOUNT_TOKEN` from the server's environment, which is the sbx daemon's environment from when it started, not your current shell's |
 | `--vault NAME` | Allow this vault (name or ID); repeat for more. Without it, every vault the service account sees |
-| `--allow-write` | Turn on `op_create_item` and `op_update_item` |
-| `--write-vault NAME` | Vaults writes may touch; repeat for more. Must also be allowed by `--vault` |
-| `--op-bin PATH` | The `op` to run, for example the CLI beta for Environments |
+| `--environment NAME` | Allow this Environment (name or ID); repeat for more. Without it, every Environment the service account sees |
+| `--allow-write` | Turn on write tools; needs at least one of the next three |
+| `--write-vault NAME` | Vault where items may be created and updated; repeat for more. Must be allowed by `--vault`, and the service account needs `write_items` there |
+| `--write-environment NAME` | Environment whose variables may be set; repeat for more |
+| `--allow-create-environment` | Let agents create Environments (and set their variables) |
+| `--op-bin PATH` | The `op` to run, such as the CLI beta for Environments |
 | `--name NAME` | A label for this server in the audit log |
 
 ## How your secrets are protected
 
 - **The token never enters a sandbox.** It lives in the server's memory on
-  your Mac. It isn't passed on the command line, written to disk by
-  sbx-tools, or logged.
-- **Only the service account.** The server's `op` runs with your sessions
-  and the desktop app integration switched off, in its own config folder.
-  If the token turns out not to be a service account, the server stops.
-- **Two limits on what it reaches:** the vaults the service account was
-  granted, and the `--vault` list.
-- **Writes are opt-in**, per vault, and nothing can be deleted.
-- **An audit log** at `~/.cache/sbx-tools/op-mcp/audit.log` records every
-  call (tool, vault, item, field, result) and never a value.
+  your Mac. It isn't put on a command line, written to disk by sbx-tools,
+  or logged. Tested: no service account token in a sandbox's environment,
+  its processes' environments, or its files.
+- **Only the service account.** Every `op` the server runs gets a cleaned
+  environment: the token, a private config folder
+  (`~/.cache/sbx-tools/op-mcp/run-<pid>`, removed when the server stops)
+  as `OP_CONFIG_DIR` and `HOME`, and nothing of your sessions or the
+  desktop app integration. If the token isn't a service account, the
+  server stops.
+- **Two limits on what it reaches:** what the service account was
+  granted, and the `--vault` / `--environment` lists. References are
+  pinned to the vault's ID, so a vault name can't resolve elsewhere.
+- **Values stay off command lines.** New items go to `op` on stdin,
+  edited items through a named pipe, Environment variables on stdin.
+- **Writes are opt-in**, per vault or Environment, and nothing can be
+  deleted.
+- **An audit log** at `~/.cache/sbx-tools/op-mcp/audit.log` (mode 0600)
+  gets one JSON line per call: time, server, tool, vault, item, field
+  labels, references, Environment and variable names, and `ok`, `denied`
+  or `error`. Never a value.
 
 What it can't protect: a secret the agent reads is in its context, and so
-with the model provider. Grant only what the job needs, and prefer
-references (`op run`, `generate_password`) to reading values.
+with the model provider; and any sandbox that can reach the server (see
+[Who can use it](#4-who-can-use-it)) can read what the service account
+can. Grant only what the job needs, and prefer references (`op run`,
+`generate`) to reading values.
 
 ## Turn it off
 
-For one sandbox: `sbx mcp unload 1password --sandbox NAME`.
-Everywhere: `sbx mcp rm 1password`.
-For good: revoke the service account in 1Password (Developer > Service
-accounts), which stops its token at once.
+- For one sandbox: `sbx mcp unload 1password --sandbox NAME`.
+- Everywhere: `sbx mcp rm 1password`.
+- For good: revoke the service account in 1Password (Developer > Service
+  accounts), which stops its token at once.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| "not a service account" at start | The reference points at a personal token or another secret. Check the item holds the service account token. |
-| "vault not allowed" | Add it with `--vault`, or the service account lacks access to it (create a new one with that vault). |
-| "writes are off" | Register with `--allow-write --write-vault VAULT`, and give the service account `write_items` there. |
-| "needs the 1Password CLI beta" | Install the beta and pass `--op-bin` with its path. |
-| Touch ID every time a sandbox starts | sbx starts the server per connection; use `--token-file` with a 0600 file, or keep 1Password unlocked. |
-| The tools don't show up in the agent | Attach the server: `sbx mcp load 1password --sandbox NAME`, or create the sandbox with `--static-mcp 1password`. |
+| "the token is not a 1Password service account" | The reference or file holds a personal token or another secret. Point it at the service account token. |
+| "--vault X: the service account can't see a vault by that name or ID" | Check the name, or create a service account with that vault. |
+| "--write-vault X: the service account can't write items in X" | Create a service account with `--vault X:read_items,write_items`. |
+| "vault X is not allowed here" | Add it with `--vault`. |
+| "writes to vault X are off" / "writes to Environment X are off" | Register with `--allow-write --write-vault X` / `--write-environment X`. |
+| "need the 1Password CLI beta" | Install the beta and pass `--op-bin` with its path. |
+| "policy denied ...: backend registration changed or was revoked" | You registered the server again. `sbx mcp unload` and `sbx mcp load` it in that sandbox. |
+| The tools don't show up in the agent | Load it (`sbx mcp load 1password --sandbox NAME`), or create the sandbox with `--static-mcp 1password`. |
+| Touch ID for every new sandbox | sbx starts one server per sandbox and `--token-ref` reads the token in each. Use `--token-file` with a 0600 file if that's too often. |
 
 ## Why not `op` inside the sandbox?
 

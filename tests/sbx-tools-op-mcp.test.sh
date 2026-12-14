@@ -1,0 +1,363 @@
+#!/usr/bin/env bash
+# Tests for `sbx-tools op-mcp`, the host-side 1Password server, over stdio
+# with a fake `op` that records its arguments, environment and stdin.
+source "$(dirname "$0")/lib.sh"
+SCRIPT="${SBX_TOOLS:-$ROOT/cli/target/debug/sbx-tools}"
+TOKEN=ops_test_token_do_not_leak
+
+setup() {
+  mkdir -p "$T/bin" "$T/home"
+  cat > "$T/bin/op" <<'SH'
+#!/bin/sh
+# Fake 1Password CLI. The server clears op's environment, so the test dir
+# is baked in: it gets calls (argv), envs (OP_* and HOME per call),
+# stdin-* (piped input), edit-template (the --template file). Files
+# fake-type and fake-stable change its answers.
+d=@DIR@
+printf '%s\n' "$*" >> "$d/calls"
+{ echo "--- $1 $2"; env | grep -E '^(OP_|HOME=)' | sort; } >> "$d/envs"
+echo 'Using configuration at non-standard location "/x"' >&2
+case "$1 $2" in
+  "whoami --format") printf '{"user_type":"%s"}\n' "$(cat "$d/fake-type" 2>/dev/null || echo SERVICE_ACCOUNT)" ;;
+  "read --no-newline")
+    if [ -z "${OP_CONFIG_DIR:-}" ]; then printf 'ops_from_ref'   # your own op, for --token-ref
+    else printf 'value-of-%s' "$3"; fi ;;
+  "vault list")
+    if [ "$3" = --permission ]; then echo '[{"id":"v1","name":"Agents"}]'   # write_items: Agents only
+    else echo '[{"id":"v1","name":"Agents"},{"id":"v2","name":"Other"}]'; fi ;;
+  "item list") echo '[{"id":"i1","title":"Stripe test","category":"API_CREDENTIAL","tags":["staging"]}]' ;;
+  "item get")
+    cat <<'J'
+{"id":"i1","title":"Stripe test","category":"API_CREDENTIAL","fields":[
+ {"id":"notesPlain","label":"notesPlain","type":"STRING","value":""},
+ {"id":"credential","label":"credential","type":"CONCEALED","value":"secret-value","reference":"op://Agents/Stripe test/credential"},
+ {"id":"abc","label":"region","type":"STRING","value":"eu","section":{"id":"s1","label":"extra"},"reference":"op://Agents/Stripe test/extra/region"}]}
+J
+    ;;
+  "item template") echo '{"title":"","category":"API_CREDENTIAL","fields":[{"id":"notesPlain","type":"STRING","label":"notesPlain","value":""},{"id":"credential","type":"CONCEALED","label":"credential","value":""}]}' ;;
+  "item create")
+    cat > "$d/stdin-create"
+    jq -c '{id:"new1",title,fields:[.fields[]|. + {reference:("op://Agents/"+.label)}]}' "$d/stdin-create" ;;
+  "item edit")
+    while [ $# -gt 0 ]; do [ "$1" = --template ] && cat "$2" > "$d/edit-template"; shift; done
+    echo '{}' ;;
+  "environment list"|"environment create"|"environment secret")
+    if [ -f "$d/fake-stable" ]; then echo '[ERROR] 2026/12/14 15:21:09 unknown command "environment" for "op"' >&2; exit 1; fi
+    case "$2 $3" in
+      "list --format") echo '[{"id":"e1","name":"staging"},{"id":"e2","name":"prod"}]' ;;
+      "create "*) printf '{"id":"e9","name":"%s"}\n' "$3" ;;
+      "secret list") echo '[{"name":"API_KEY","value":"k1","concealed":true},{"name":"LOG_LEVEL","value":"debug","concealed":false}]' ;;
+      "secret create"|"secret edit") cat > "$d/stdin-env-$4"; echo '{}' ;;
+    esac ;;
+  *) echo "fake op: unexpected $*" >&2; exit 1 ;;
+esac
+SH
+  sed -i.bak "s|@DIR@|'$T'|" "$T/bin/op" && rm "$T/bin/op.bak"
+  chmod +x "$T/bin/op"
+}
+
+init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'
+list='{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+# call ID TOOL ARGS-JSON: one tools/call request.
+call() {
+  jq -cn --argjson i "$1" --arg n "$2" --argjson a "$3" \
+    '{jsonrpc:"2.0",id:$i,method:"tools/call",params:{name:$n,arguments:$a}}'
+}
+
+# opmcp [SERVER-ARGS...] -- JSON-LINES...: run the server, responses to
+# $T/out, stderr to $T/err, exit code to $T/rc.
+opmcp() {
+  local args=()
+  while [ "$1" != -- ]; do args+=("$1"); shift; done
+  shift
+  set +e
+  printf '%s\n' "$@" | env HOME="$T/home" XDG_CACHE_HOME="$T/cache" PATH="$T/bin:$PATH" \
+    OP_SERVICE_ACCOUNT_TOKEN="$TOKEN" OP_SESSION_abc=session OP_ACCOUNT=me \
+    "$SCRIPT" op-mcp ${args[@]+"${args[@]}"} > "$T/out" 2> "$T/err"
+  echo $? > "$T/rc"
+  set -e
+}
+# reply ID: the result of request ID.
+reply() { jq -c --argjson i "$1" 'select(.id==$i).result' "$T/out"; }
+reply_text() { jq -r --argjson i "$1" 'select(.id==$i).result.content[0].text' "$T/out"; }
+is_error() { jq -r --argjson i "$1" 'select(.id==$i).result.isError' "$T/out"; }
+audit() { cat "$T/cache/sbx-tools/op-mcp/audit.log"; }
+# no_leak FILE...: neither the token nor a stored value is in FILE.
+no_leak() {
+  local f
+  for f in "$@"; do
+    [ -f "$f" ] || continue
+    assert_not_contains "$f" "$TOKEN"
+    assert_not_contains "$f" secret-value
+  done
+}
+
+# --- phase 1: read-only server
+
+test_lists_read_tools_only_by_default() {
+  setup
+  opmcp -- "$init" "$list"
+  assert_eq "$(reply 2 | jq -r '.tools|map(.name)|join(",")')" \
+    op_list_vaults,op_list_items,op_describe_item,op_read_secret,op_list_environments,op_read_environment
+  assert_eq "$(reply 1 | jq -r .serverInfo.name)" sbx-tools
+}
+
+test_token_reaches_op_and_nothing_else() {
+  setup
+  opmcp -- "$init" "$(call 2 op_read_secret '{"references":["op://Agents/Stripe test/credential"]}')"
+  assert_eq "$(is_error 2)" false
+  assert_contains "$T/envs" "OP_SERVICE_ACCOUNT_TOKEN=$TOKEN"
+  assert_contains "$T/envs" "OP_BIOMETRIC_UNLOCK_ENABLED=false"
+  assert_not_contains "$T/envs" OP_SESSION_abc
+  assert_not_contains "$T/envs" OP_ACCOUNT=
+  # HOME and OP_CONFIG_DIR are the private run dir, not the real home.
+  cfg="$(grep -m1 '^OP_CONFIG_DIR=' "$T/envs" | cut -d= -f2-)"
+  assert_contains "$T/envs" "HOME=$cfg"
+  case "$cfg" in "$T/cache/sbx-tools/op-mcp/run-"*) ;; *) fail "config dir $cfg" ;; esac
+  assert_no_file "$cfg"   # removed when the server exits
+  assert_not_contains "$T/calls" "$TOKEN"
+  assert_not_contains "$T/out" "$TOKEN"
+  assert_not_contains "$T/err" "$TOKEN"
+  assert_not_contains "$T/cache/sbx-tools/op-mcp/audit.log" "$TOKEN"
+  assert_eq "$(stat -f %Lp "$T/cache/sbx-tools/op-mcp/audit.log" 2>/dev/null || stat -c %a "$T/cache/sbx-tools/op-mcp/audit.log")" 600
+}
+
+test_token_ref_uses_your_own_op() {
+  setup
+  opmcp --token-ref "op://Private/sa/credential" -- "$init" "$(call 2 op_list_vaults '{}')"
+  assert_eq "$(is_error 2)" false
+  assert_eq "$(head -1 "$T/calls")" "read --no-newline op://Private/sa/credential"
+  # The first call (yours) has no service account token; the rest use the
+  # token it read.
+  first="$(awk '/^---/{n++} n==1' "$T/envs")"
+  case "$first" in *OP_SERVICE_ACCOUNT_TOKEN*) fail "token-ref read ran as the service account" ;; esac
+  assert_contains "$T/envs" "OP_SERVICE_ACCOUNT_TOKEN=ops_from_ref"
+}
+
+test_token_file_must_be_private() {
+  setup
+  printf '%s\n' "$TOKEN" > "$T/tok"
+  chmod 644 "$T/tok"
+  opmcp --token-file "$T/tok" -- "$init"
+  assert_eq "$(cat "$T/rc")" 2
+  assert_contains "$T/err" "can be read by others"
+  chmod 600 "$T/tok"
+  opmcp --token-file "$T/tok" -- "$init" "$(call 2 op_list_vaults '{}')"
+  assert_eq "$(is_error 2)" false
+}
+
+test_refuses_a_non_service_account() {
+  setup
+  echo USER > "$T/fake-type"
+  opmcp -- "$init"
+  assert_eq "$(cat "$T/rc")" 2
+  assert_contains "$T/err" "not a 1Password service account (whoami says USER)"
+  assert_eq "$(wc -l < "$T/calls" | tr -d ' ')" 1
+}
+
+test_unknown_vault_flag_stops_the_server() {
+  setup
+  opmcp --vault Nope -- "$init"
+  assert_eq "$(cat "$T/rc")" 2
+  assert_contains "$T/err" "--vault Nope: the service account can't see"
+}
+
+test_vault_outside_allowlist_is_denied_before_op() {
+  setup
+  opmcp --vault Agents -- "$init" \
+    "$(call 2 op_read_secret '{"references":["op://Agents/a/b","op://Other/x/y"]}')" \
+    "$(call 3 op_list_vaults '{}')"
+  assert_eq "$(is_error 2)" true
+  assert_contains "$T/out" "vault Other is not allowed here (allowed: Agents)"
+  assert_not_contains "$T/calls" "read "
+  assert_eq "$(reply_text 3)" "Agents (v1)"
+  assert_eq "$(audit | jq -r 'select(.tool=="op_read_secret").result')" denied
+}
+
+test_rejects_malformed_references() {
+  setup
+  opmcp -- "$init" \
+    "$(call 2 op_read_secret '{"references":["Agents/a/b"]}')" \
+    "$(call 3 op_read_secret '{"references":["op://Agents/a/b?ssh-format=openssh"]}')" \
+    "$(call 4 op_read_secret '{"references":[]}')"
+  assert_eq "$(is_error 2)$(is_error 3)$(is_error 4)" truetruetrue
+  assert_not_contains "$T/calls" "read "
+}
+
+test_read_secret_pins_the_vault_id() {
+  setup
+  opmcp -- "$init" "$(call 2 op_read_secret '{"references":["op://agents/Stripe test/credential","op://Agents/Stripe test/extra/region"]}')"
+  assert_contains "$T/calls" "read --no-newline op://v1/Stripe test/credential"
+  assert_contains "$T/calls" "read --no-newline op://v1/Stripe test/extra/region"
+  assert_eq "$(reply_text 2)" "op://agents/Stripe test/credential = value-of-op://v1/Stripe test/credential
+op://Agents/Stripe test/extra/region = value-of-op://v1/Stripe test/extra/region"
+  # The audit log names the references, never the values.
+  assert_eq "$(audit | jq -c 'select(.tool=="op_read_secret")|[(.references|length),.result]')" '[2,"ok"]'
+  assert_not_contains "$T/cache/sbx-tools/op-mcp/audit.log" value-of
+}
+
+test_list_and_describe_show_no_values() {
+  setup
+  opmcp -- "$init" "$(call 2 op_list_items '{"vault":"Agents","tag":"staging"}')" \
+    "$(call 3 op_describe_item '{"vault":"Agents","item":"Stripe test"}')"
+  assert_eq "$(reply_text 2)" "Stripe test (i1) API_CREDENTIAL tags: staging"
+  assert_contains "$T/calls" "item list --vault v1 --format json --tags staging"
+  reply_text 3 > "$T/desc"
+  assert_contains "$T/desc" "credential (CONCEALED) op://Agents/Stripe test/credential"
+  assert_contains "$T/desc" "region (STRING, section extra) op://Agents/Stripe test/extra/region"
+  no_leak "$T/out" "$T/cache/sbx-tools/op-mcp/audit.log"
+}
+
+# --- phase 2: writes
+
+test_write_flags_need_each_other() {
+  setup
+  opmcp --write-vault Agents -- "$init"
+  assert_eq "$(cat "$T/rc")" 2
+  assert_contains "$T/err" "need --allow-write"
+  opmcp --allow-write -- "$init"
+  assert_eq "$(cat "$T/rc")" 2
+  assert_contains "$T/err" "--allow-write needs --write-vault"
+  opmcp --allow-write --write-vault Other --vault Agents -- "$init"
+  assert_eq "$(cat "$T/rc")" 2
+  assert_contains "$T/err" "--write-vault Other: not one of the allowed vaults"
+  # Allowed, but the service account can only read it.
+  opmcp --allow-write --write-vault Other -- "$init"
+  assert_eq "$(cat "$T/rc")" 2
+  assert_contains "$T/err" "can't write items in Other (it needs write_items there"
+  assert_contains "$T/calls" "vault list --permission write_items --format json"
+}
+
+test_writes_refused_without_flags_or_outside_write_vaults() {
+  setup
+  create='{"vault":"Agents","title":"t","category":"api_credential","fields":[{"label":"credential","value":"v"}]}'
+  opmcp -- "$init" "$(call 2 op_create_item "$create")" \
+    "$(call 3 op_update_item '{"reference":"op://Agents/Stripe test/credential","value":"v"}')"
+  assert_eq "$(is_error 2)$(is_error 3)" truetrue
+  assert_contains "$T/out" "writes to vault Agents are off"
+  opmcp --allow-write --write-vault Agents -- "$init" "$list" \
+    "$(call 3 op_create_item "$(echo "$create" | jq -c '.vault="Other"')")"
+  assert_eq "$(reply 2 | jq -r '[.tools[].name|select(startswith("op_create")or startswith("op_update"))]|join(",")')" op_create_item,op_update_item
+  assert_eq "$(is_error 3)" true
+  assert_contains "$T/out" "writes to vault Other are off"
+  assert_not_contains "$T/calls" "item create"
+}
+
+test_create_item_sends_values_on_stdin_only() {
+  setup
+  opmcp --allow-write --write-vault Agents -- "$init" "$(call 2 op_create_item '{"vault":"Agents","title":"Stripe live","category":"api_credential","tags":["prod"],"fields":[{"label":"credential","value":"given-value-123"},{"label":"region","value":"eu","concealed":false},{"label":"webhook","generate":true}]}')"
+  assert_eq "$(is_error 2)" false
+  assert_contains "$T/calls" "item template get API Credential --format json"
+  assert_contains "$T/calls" "item create --vault v1 --format json -"
+  # Built-in field filled, custom fields added, tags set.
+  assert_eq "$(jq -c '[.title,.tags,(.fields[]|select(.id=="credential").value),(.fields[]|select(.label=="region").type)]' "$T/stdin-create")" '["Stripe live",["prod"],"given-value-123","STRING"]'
+  gen="$(jq -r '.fields[]|select(.label=="webhook").value' "$T/stdin-create")"
+  assert_eq "${#gen}" 32
+  assert_eq "$(jq -r '.fields[]|select(.label=="webhook").type' "$T/stdin-create")" CONCEALED
+  assert_eq "$(reply_text 2)" "Created Stripe live (new1) in Agents. References:
+op://Agents/credential
+op://Agents/region
+op://Agents/webhook"
+  for f in "$T/calls" "$T/out" "$T/cache/sbx-tools/op-mcp/audit.log"; do
+    assert_not_contains "$f" given-value-123
+    assert_not_contains "$f" "$gen"
+  done
+  assert_eq "$(audit | jq -c 'select(.tool=="op_create_item")|.fields')" '["credential","region","webhook"]'
+}
+
+test_update_item_goes_through_a_named_pipe() {
+  setup
+  opmcp --allow-write --write-vault Agents -- "$init" \
+    "$(call 2 op_update_item '{"reference":"op://Agents/Stripe test/extra/region","value":"us-new"}')" \
+    "$(call 3 op_update_item '{"reference":"op://Agents/Stripe test/credential","generate":true}')" \
+    "$(call 4 op_update_item '{"reference":"op://Agents/Stripe test/missing","value":"x"}')"
+  assert_eq "$(reply_text 2)" "Updated op://Agents/Stripe test/extra/region."
+  assert_eq "$(is_error 4)" true
+  assert_contains "$T/out" "no such field"
+  assert_contains "$T/calls" "item edit i1 --vault v1 --template $T/cache/sbx-tools/op-mcp/run-"
+  # The last edit template: the credential was regenerated, the other
+  # fields kept.
+  gen="$(jq -r '.fields[]|select(.id=="credential").value' "$T/edit-template")"
+  assert_eq "${#gen}" 32
+  assert_eq "$(jq -r '.fields[]|select(.label=="region").value' "$T/edit-template")" eu
+  assert_not_contains "$T/calls" us-new
+  assert_not_contains "$T/calls" "$gen"
+  assert_not_contains "$T/out" "$gen"
+  assert_eq "$(find "$T/cache" -name 'edit-*' | wc -l | tr -d ' ')" 0
+}
+
+# --- phase 3: Environments
+
+test_lists_and_reads_environments() {
+  setup
+  opmcp --environment staging -- "$init" "$(call 2 op_list_environments '{}')" \
+    "$(call 3 op_read_environment '{"environment":"staging","names":["API_KEY"]}')" \
+    "$(call 4 op_read_environment '{"environment":"prod"}')"
+  assert_eq "$(reply_text 2)" "staging (e1)"
+  assert_eq "$(reply_text 3)" "API_KEY=k1"
+  assert_contains "$T/calls" "environment secret list e1 --reveal --format json"
+  assert_eq "$(is_error 4)" true
+  assert_contains "$T/out" "Environment prod is not allowed here (allowed: staging)"
+}
+
+test_environments_need_the_cli_beta() {
+  setup
+  touch "$T/fake-stable"
+  opmcp -- "$init" "$(call 2 op_list_environments '{}')"
+  assert_eq "$(is_error 2)" true
+  assert_contains "$T/out" "need the 1Password CLI beta"
+  assert_contains "$T/out" "--op-bin"
+}
+
+test_environment_writes_need_flags() {
+  setup
+  opmcp -- "$init" "$(call 2 op_create_environment '{"name":"x"}')" \
+    "$(call 3 op_set_environment_variable '{"environment":"staging","name":"A","value":"v"}')"
+  assert_eq "$(is_error 2)$(is_error 3)" truetrue
+  assert_contains "$T/out" "creating Environments is off"
+  assert_contains "$T/out" "writes to Environment staging are off"
+  opmcp --allow-write --write-environment staging -- "$init" "$list" \
+    "$(call 3 op_set_environment_variable '{"environment":"prod","name":"A","value":"v"}')"
+  assert_eq "$(reply 2 | jq -r '[.tools[].name|select(test("environment"))]|join(",")')" \
+    op_list_environments,op_read_environment,op_set_environment_variable
+  assert_contains "$T/out" "writes to Environment prod are off"
+  assert_not_contains "$T/calls" "secret create"
+}
+
+test_sets_environment_variables_through_stdin() {
+  setup
+  opmcp --allow-write --write-environment staging -- "$init" \
+    "$(call 2 op_set_environment_variable '{"environment":"staging","name":"API_KEY","value":"new-key-456"}')" \
+    "$(call 3 op_set_environment_variable '{"environment":"staging","name":"WEBHOOK_SECRET","generate":true,"concealed":true}')" \
+    "$(call 4 op_set_environment_variable '{"environment":"staging","name":"bad-name","value":"x"}')"
+  assert_eq "$(reply_text 2)" "Changed API_KEY in Environment staging."
+  assert_eq "$(reply_text 3)" "Added WEBHOOK_SECRET in Environment staging to a generated value."
+  assert_eq "$(is_error 4)" true
+  assert_contains "$T/calls" "environment secret edit API_KEY - --environment e1 --concealed=true --format json"
+  assert_contains "$T/calls" "environment secret create WEBHOOK_SECRET - --environment e1 --concealed=true --format json"
+  assert_eq "$(jq -r .value "$T/stdin-env-API_KEY")" new-key-456
+  gen="$(jq -r .value "$T/stdin-env-WEBHOOK_SECRET")"
+  assert_eq "${#gen}" 32
+  for f in "$T/calls" "$T/out" "$T/cache/sbx-tools/op-mcp/audit.log"; do
+    assert_not_contains "$f" new-key-456
+    assert_not_contains "$f" "$gen"
+  done
+}
+
+test_created_environment_becomes_writable() {
+  setup
+  opmcp --allow-write --allow-create-environment --environment staging -- "$init" \
+    "$(call 2 op_create_environment '{"name":"preview"}')" \
+    "$(call 3 op_set_environment_variable '{"environment":"preview","name":"A","value":"v"}')" \
+    "$(call 4 op_list_environments '{}')" \
+    "$(call 5 op_create_environment '{"name":"--help"}')"
+  assert_eq "$(reply_text 2)" "Created Environment preview (e9)."
+  assert_eq "$(is_error 3)" false
+  assert_contains "$T/calls" "environment secret create A - --environment e9"
+  assert_eq "$(reply_text 4)" "staging (e1)
+preview (e9) [write]"
+  assert_eq "$(is_error 5)" true
+  assert_not_contains "$T/calls" "create --help"
+}
+
+run_tests

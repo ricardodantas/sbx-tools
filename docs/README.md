@@ -11,6 +11,6 @@ Start with the [plan](plan.md). The other pages are its design documents.
 | [templates/omp.md](templates/omp.md) | The `omp` template |
 | [templates/agy.md](templates/agy.md) | The `agy` template |
 | [release-workflow.md](release-workflow.md) | Manual publish to GHCR and GitHub releases |
-| [1password-mcp.md](1password-mcp.md) | 1Password for sandboxed agents (planned): user guide |
-| [1password-mcp-plan.md](1password-mcp-plan.md) | 1Password for sandboxed agents: implementation plan |
+| [1password-mcp.md](1password-mcp.md) | 1Password for sandboxed agents (`sbx-tools op-mcp`): user guide |
+| [1password-mcp-plan.md](1password-mcp-plan.md) | 1Password for sandboxed agents: decisions, phases, test results |
 | [references.md](references.md) | Sources |

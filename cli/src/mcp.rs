@@ -8,18 +8,18 @@
 //! registered. It never names a host command, a sandbox it did not start, or
 //! a path outside those roots, and host sign-ins are never handed over.
 
+use crate::mcp_common::{self, Handler, text};
 use crate::run::{self, RunArgs, sanitize_name, sbx_bin};
-use crate::stage::{TEMPLATES, home};
+use crate::stage::TEMPLATES;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_TIMEOUT_MIN: u64 = 20;
 const MAX_TIMEOUT_MIN: u64 = 120;
 /// Longest answer returned to the caller; the full output stays in the log.
@@ -71,83 +71,10 @@ pub fn serve(opts: Options) -> Result<()> {
         runs: Mutex::new(HashMap::new()),
         done: Condvar::new(),
     });
-    let out = Arc::new(Mutex::new(std::io::stdout()));
-    let stdin = std::io::stdin();
-    let mut workers = Vec::new();
-    for line in stdin.lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-            send(
-                &out,
-                json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}),
-            );
-            continue;
-        };
-        let Some(id) = msg.get("id").cloned() else {
-            continue;
-        }; // a notification
-        let method = msg["method"].as_str().unwrap_or_default().to_string();
-        let params = msg.get("params").cloned().unwrap_or(Value::Null);
-        if method == "tools/call" && params["name"] == "delegation_result" {
-            // It waits for a run: answer other requests meanwhile. Every
-            // other tool returns at once, so it runs in order.
-            let (server, out) = (server.clone(), out.clone());
-            workers.push(std::thread::spawn(move || {
-                let reply = server.call_tool(&params);
-                send(&out, json!({"jsonrpc":"2.0","id":id,"result":reply}));
-            }));
-            continue;
-        }
-        if method == "tools/call" {
-            let reply = server.call_tool(&params);
-            send(&out, json!({"jsonrpc":"2.0","id":id,"result":reply}));
-            continue;
-        }
-        let reply = match method.as_str() {
-            "initialize" => Ok(initialize(&params)),
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tools()})),
-            _ => Err((-32601, format!("unknown method {method}"))),
-        };
-        send(
-            &out,
-            match reply {
-                Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
-                Err((code, message)) => {
-                    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
-                }
-            },
-        );
-    }
-    for w in workers {
-        let _ = w.join();
-    }
-    Ok(())
+    mcp_common::serve(server)
 }
 
-fn send(out: &Mutex<std::io::Stdout>, msg: Value) {
-    let mut o = out.lock().unwrap();
-    let _ = writeln!(o, "{msg}");
-    let _ = o.flush();
-}
-
-fn initialize(params: &Value) -> Value {
-    let asked = params["protocolVersion"].as_str().unwrap_or_default();
-    let version = if PROTOCOL_VERSIONS.contains(&asked) {
-        asked
-    } else {
-        PROTOCOL_VERSIONS[0]
-    };
-    json!({
-        "protocolVersion": version,
-        "capabilities": {"tools": {}},
-        "serverInfo": {"name": "sbx-tools", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": "Hand a task to omp or agy running in its own Docker sandbox and get its answer: call delegate, then call delegation_result until it returns the answer (a run takes minutes; each call waits up to 40 seconds). Each delegated agent has its own sandbox, keeps it between calls for the same workspace, and only sees the workspace it was given."
-    })
-}
+const INSTRUCTIONS: &str = "Hand a task to omp or agy running in its own Docker sandbox and get its answer: call delegate, then call delegation_result until it returns the answer (a run takes minutes; each call waits up to 40 seconds). Each delegated agent has its own sandbox, keeps it between calls for the same workspace, and only sees the workspace it was given.";
 
 fn tools() -> Value {
     json!([
@@ -195,16 +122,8 @@ fn tools() -> Value {
     ])
 }
 
-fn text(t: impl Into<String>, is_error: bool) -> Value {
-    json!({"content": [{"type": "text", "text": t.into()}], "isError": is_error})
-}
-
 fn state_dir() -> Result<PathBuf> {
-    let base = match std::env::var_os("XDG_CACHE_HOME") {
-        Some(d) if !d.is_empty() => PathBuf::from(d),
-        _ => home()?.join(".cache"),
-    };
-    Ok(base.join("sbx-tools").join("delegations"))
+    Ok(mcp_common::cache_dir()?.join("delegations"))
 }
 
 #[derive(Clone)]
@@ -213,7 +132,20 @@ struct Delegation {
     workspace: String,
 }
 
-impl Server {
+impl Handler for Server {
+    fn instructions(&self) -> &str {
+        INSTRUCTIONS
+    }
+
+    fn tools(&self) -> Value {
+        tools()
+    }
+
+    /// delegation_result waits for a run: answer other requests meanwhile.
+    fn runs_in_background(&self, tool: &str) -> bool {
+        tool == "delegation_result"
+    }
+
     fn call_tool(self: &Arc<Self>, params: &Value) -> Value {
         let args = &params["arguments"];
         let result = match params["name"].as_str().unwrap_or_default() {
@@ -225,7 +157,9 @@ impl Server {
         };
         result.unwrap_or_else(|e| text(format!("{e:#}"), true))
     }
+}
 
+impl Server {
     fn load(&self) -> BTreeMap<String, Delegation> {
         let Ok(t) = std::fs::read_to_string(&self.state_file) else {
             return BTreeMap::new();
@@ -634,17 +568,5 @@ mod tests {
         );
         assert!(valid_model("claude-sonnet-5-5-low") && valid_model("anthropic/claude:1.5"));
         assert!(!valid_model("a b") && !valid_model("-m"));
-    }
-
-    #[test]
-    fn negotiates_protocol_version() {
-        assert_eq!(
-            initialize(&json!({"protocolVersion": "2025-03-26"}))["protocolVersion"],
-            "2025-03-26"
-        );
-        assert_eq!(
-            initialize(&json!({"protocolVersion": "1999-01-01"}))["protocolVersion"],
-            PROTOCOL_VERSIONS[0]
-        );
     }
 }

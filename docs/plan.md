@@ -118,8 +118,8 @@ comment.
   workflow.
 - [references.md](references.md): the sources these docs rely on.
 - [1password-mcp-plan.md](1password-mcp-plan.md) and its user guide
-  [1password-mcp.md](1password-mcp.md): next feature (D13), planned in its
-  own file with its own phases.
+  [1password-mcp.md](1password-mcp.md): `sbx-tools op-mcp` (D13), with its
+  own decisions, phases and results.
 
 ## Decisions to confirm
 

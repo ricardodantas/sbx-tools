@@ -8,7 +8,7 @@ two workload templates, `omp` and `agy`, published to GHCR) and the
 
 Built: the `mise` kit, the `omp` and `agy` templates, the `sbx-tools` CLI
 (`cli/`), CI and automatic releases. [docs/plan.md](docs/plan.md) holds the
-decisions (D1 to D12) and each phase's result; the code wins over any doc.
+decisions (D1 to D13) and each phase's result; the code wins over any doc.
 Before changing something, read the design doc for the part you touch:
 
 - a kit or template: [docs/kits/mise.md](docs/kits/mise.md),
@@ -29,6 +29,12 @@ Before changing something, read the design doc for the part you touch:
 - the MCP delegation server (`cli/src/mcp.rs`): plan D11 and Phase 6. sbx's
   MCP gateway drops a tool call after about 50 seconds, so every tool returns
   fast; long work runs in the background and the caller polls
+- the 1Password server (`cli/src/op_mcp.rs`, sharing the stdio loop in
+  `cli/src/mcp_common.rs`): [docs/1password-mcp-plan.md](docs/1password-mcp-plan.md)
+  (decisions D-OP1 to D-OP10). The token stays in that process; every `op`
+  child gets a cleaned environment; secret values never go on a command
+  line or into the audit log. `tests/sbx-tools-op-mcp.test.sh` checks all
+  three with a fake `op`
 - any Dockerfile or base image change: [docs/image-size.md](docs/image-size.md)
 - CI, tags, versions, releases: [docs/release-workflow.md](docs/release-workflow.md)
 

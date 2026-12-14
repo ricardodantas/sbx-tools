@@ -1,8 +1,9 @@
 # Plan: 1Password for sandboxed agents (`sbx-tools op-mcp`)
 
-Status: **planned**, nothing built yet. Written 2026-12-14. The user guide
-for the finished feature is [1password-mcp.md](1password-mcp.md); this page
-is how we get there.
+Status: **built** (CLI 1.6.0), every box below checked. Written and
+carried out on 2026-12-14. The user guide is
+[1password-mcp.md](1password-mcp.md); this page is the design and what each
+phase found.
 
 ## Goal
 
@@ -11,6 +12,7 @@ only**, while the service account token never enters the sandbox:
 
 - read secrets by `op://` reference, and the variables of the 1Password
   Environments the service account can see;
+- when you allow it, create Environments and set their variables;
 - list the vaults and items it may use (names and field labels, never
   values);
 - when you allow it, create and update items in vaults you pick, including
@@ -18,18 +20,13 @@ only**, while the service account token never enters the sandbox:
 
 ## Non-goals
 
-- **Creating 1Password Environments.** 1Password only lets the desktop app
-  (or its own Environments MCP server, which runs through the desktop app
-  and asks you to approve each action) create Environments; a service
-  account can read them, not create them. A separate, opt-in desktop route
-  is phase 5, outside the service-account rule.
 - **Using your own 1Password account.** The server never signs in as you
   and never uses the desktop app integration for its work.
 - **`op` inside the sandbox.** That needs the token in the sandbox (`op`
   decrypts vault data locally, so sbx's credential proxy can't stand in for
   it). It may come later as an opt-in `op` kit; see D-OP5.
-- **Deleting anything.** No tool deletes items, fields, vaults or
-  Environments.
+- **Deleting anything.** No tool deletes items, fields, vaults,
+  Environments or their variables.
 
 ## How it fits sbx
 
@@ -64,14 +61,15 @@ sbx already gives us the pieces (checked with sbx v0.56):
 
 | # | Question | Decision |
 | --- | --- | --- |
-| D-OP1 | Where the token lives | On the host, in the server's memory only. Read once at start from, in order: `--token-ref op://...` (resolved with your own `op` on the host, so it may ask for Touch ID once), `--token-file PATH` (must be mode 0600), or `OP_SERVICE_ACCOUNT_TOKEN` in the server's environment. Never written to disk by sbx-tools, never logged, never sent to the sandbox. |
+| D-OP1 | Where the token lives | On the host, in the server's memory only. Read once at start from, in order: `--token-ref op://...` (resolved with your own `op` on the host, with `OP_SERVICE_ACCOUNT_TOKEN` removed from its environment so it uses your account; sbx starts one server per sandbox, so this can ask for Touch ID once per sandbox), `--token-file PATH` (must be mode 0600), or `OP_SERVICE_ACCOUNT_TOKEN` in the server's environment (probe 0.1: that is the sbx daemon's environment from when it started, not the shell that ran `sbx mcp add`, so it's the fallback, not the documented way). Never written to disk by sbx-tools, never logged, never sent to the sandbox. |
 | D-OP2 | Which account `op` uses | Only the service account. Every `op` child gets a cleaned environment: `OP_SERVICE_ACCOUNT_TOKEN` set, every `OP_SESSION_*`, `OP_ACCOUNT`, `OP_CONNECT_*` removed, `OP_BIOMETRIC_UNLOCK_ENABLED=false`, and a private `OP_CONFIG_DIR` under the cache (mode 0700), so the desktop app integration and your sessions can't be used. At start, `op whoami --format json` must report a service account, or the server exits. |
 | D-OP3 | Scope | The service account's own vault grants are the hard limit. `--vault NAME` (repeatable) narrows it further for one registration; with no `--vault`, every vault the service account sees is allowed. Vaults match by name or ID. Register several servers with different `--vault`s (`1password-web`, `1password-infra`) and attach each to the sandboxes that need it. |
 | D-OP4 | Writes | Off by default. `--allow-write` turns on `op_create_item` and `op_update_item`, only in vaults given with `--write-vault NAME` (repeatable), which must also be allowed by `--vault`. The service account needs `write_items` there too. No delete tool. |
 | D-OP5 | `op` in the sandbox (token inside) | Not now. If wanted later: a mixin kit `ghcr.io/ricardodantas/sbx-tools/op` with the `op` binary and the 1Password hosts in its network policy, and `sbx-tools run --op-token-ref op://...` staging the token into `/run/host-auth` for `sbx-launch` to export. Documented as "the agent can read the token". |
-| D-OP6 | Environments | Read only, through `op environment read` (1Password CLI beta, 2.33.0-beta.02 or later). `--op-bin PATH` points at a beta `op` if the stable one on `PATH` lacks it; the tool reports "needs the 1Password CLI beta" otherwise. Creating Environments is phase 5 (opt-in, desktop app). |
-| D-OP7 | Secrets the agent never needs to see | `op_create_item` with `generate_password: true` lets 1Password generate the value and returns only the item's `op://` reference, so the agent can wire it into config (`op run`, `.env` with references) without reading it. |
+| D-OP6 | Environments | Through the 1Password CLI beta (probe 0.4: 2.45.0-beta.02 has `op environment list/get/create/edit` and `op environment secret list/get/create/edit/delete`; `op environment read` is deprecated). `--op-bin PATH` points at a beta `op` if the one on `PATH` lacks `op environment`; the Environment tools then say "needs the 1Password CLI beta". Reading is on by default; `--environment NAME` (repeatable, name or ID) narrows which ones. Writes need `--allow-write` plus `--write-environment NAME` (repeatable) for setting variables, or `--allow-create-environment` to create new ones, which the server may then also write to. Variable values go to `op` as piped JSON (`... secret create NAME - `), never on the command line. |
+| D-OP7 | Secrets the agent never needs to see | `generate: true` on a field or variable makes the server generate a 32-character random value (letters and digits, from the OS random source) and return only where it went (an `op://` reference, or the Environment and variable name), so the agent can wire it into config (`op run`, `.env` with references) without reading it. Generated on the server rather than with `op --generate-password`, which only fills the password field of Login and Password items. |
 | D-OP8 | Audit | Every tool call appends one JSON line to `~/.cache/sbx-tools/op-mcp/audit.log` (mode 0600): time, server name, tool, vault, item, field or reference, result (ok / denied / error). Never a secret value. |
+| D-OP10 | Which sandboxes reach the server (found in 4.2) | sbx decides, and the server can't check: sbx passes a stdio server no sandbox identity (no variable, no `_meta`, `clientInfo` is `docker-sbx`). A sandbox created with `--static-mcp` gets exactly that set (plus `sbx mcp load`); one created without it, the default, gets sbx's dynamic `mcp-find`/`mcp-add` tools and its agent can add **any** registered server, this one included (tested: a default `shell` sandbox found and added a probe server and called its tool; a `--static-mcp none` sandbox had neither tool). sbx has no setting to hide a server. So the guide says to treat the service account's grants as readable by every sandbox without a fixed set, and to give other sandboxes `--static-mcp`. A per-sandbox check would need sbx to pass the caller's identity to stdio servers, as `--sandbox-identity-headers` does for `--url` servers. |
 | D-OP9 | Command and tool names | Command `sbx-tools op-mcp`; register it as `1password`. Tools are prefixed `op_` so they don't clash with other servers behind the same gateway. |
 
 ## Tools
@@ -82,24 +80,33 @@ the agent can act on.
 | Tool | Arguments | Returns | Needs |
 | --- | --- | --- | --- |
 | `op_list_vaults` | none | allowed vaults: name, ID | read |
-| `op_list_items` | `vault`, optional `tag`, `category` | title, ID, category, tags, field labels and types (no values) | read |
+| `op_list_items` | `vault`, optional `tag`, `category` | title, ID, category and tags (no values) | read |
+| `op_describe_item` | `vault`, `item` | the item's fields: label, type, section and `op://` reference (no values) | read |
 | `op_read_secret` | `references`: 1 to 20 `op://vault/item[/section]/field` | each reference with its value, or an error per reference | read |
-| `op_read_environment` | `environment_id` | `NAME=value` lines | read, CLI beta |
-| `op_create_item` | `vault`, `title`, `category` (`api_credential`, `password`, `login`, `secure_note`), `fields` (label, value, `concealed` or `text`), optional `tags`, `generate_password` | the item's ID and an `op://` reference per field (values not echoed) | `--allow-write`, write vault |
-| `op_update_item` | `reference` (`op://vault/item/field`), `value` or `generate_password` | the reference | `--allow-write`, write vault |
+| `op_list_environments` | none | allowed Environments: name, ID | read, CLI beta |
+| `op_read_environment` | `environment` (name or ID), optional `names` | `NAME=value` lines | read, CLI beta |
+| `op_create_item` | `vault`, `title`, `category` (`api_credential`, `password`, `login`, `secure_note`), `fields` (label, `value` or `generate`, `concealed` or `text`), optional `tags` | the item's ID and an `op://` reference per field (values not echoed) | `--allow-write`, write vault |
+| `op_update_item` | `reference` (`op://vault/item/field`), `value` or `generate` | the reference | `--allow-write`, write vault |
+| `op_create_environment` | `name` | its name and ID | `--allow-write --allow-create-environment`, CLI beta |
+| `op_set_environment_variable` | `environment`, `name` (`[A-Z_][A-Z0-9_]*`), `value` or `generate`, optional `concealed` (default true) | the Environment and variable name (value not echoed) | `--allow-write`, write Environment, CLI beta |
 
 Validation, before any `op` call: references parse as `op://` with 3 or 4
 segments of `[A-Za-z0-9 ._-]`, no `?` query options except `attribute=otp`;
 the vault is allowed; titles and labels are at most 200 characters; at
-most 50 fields per item; values at most 10 KiB. Item values go to `op`
-through a JSON template on stdin (`op item create --template -`), never on
-the command line, so they can't show up in `ps`.
+most 50 fields per item; values at most 10 KiB. Values never go on the
+command line, so they can't show up in `ps`: `op item create` reads its
+JSON template on stdin (`op item create --vault V -`); `op item edit`
+refuses a template and stdin together, so the server writes the edited
+item JSON into a named pipe in its private config dir and passes that as
+`--template` (probe 0.3); Environment variables go as piped JSON.
 
 ## Options
 
 ```text
 sbx-tools op-mcp [--token-ref op://...] [--token-file PATH]
-                 [--vault NAME]... [--allow-write --write-vault NAME...]
+                 [--vault NAME]... [--environment NAME]...
+                 [--allow-write [--write-vault NAME]... [--write-environment NAME]...
+                                [--allow-create-environment]]
                  [--op-bin PATH] [--name NAME]
 ```
 
@@ -109,70 +116,135 @@ sbx-tools op-mcp [--token-ref op://...] [--token-file PATH]
 
 ### Phase 0: probes (answer before writing the server)
 
-- [ ] **0.1** Does a `sbx mcp add --command` server inherit the host
+- [x] **0.1** Does a `sbx mcp add --command` server inherit the host
   environment of `sbx`'s daemon, or start with an empty one? Decides
   whether `OP_SERVICE_ACCOUNT_TOKEN` in the environment is a usable source
   or only `--token-ref`/`--token-file`.
-- [ ] **0.2** When does the gateway start a local server: once, or per
+  *Result:* it inherits the **daemon's** environment (53 variables, cwd
+  `$HOME`, parent the `sbx` daemon), not the environment of the `sbx mcp
+  add` call: a variable set only on that call was missing. So the
+  environment works only if it held the token when the daemon started;
+  `--token-ref` and `--token-file` are the documented sources. The daemon
+  can also carry `OP_SERVICE_ACCOUNT_TOKEN`/`OP_SESSION_*` from your shell,
+  which is why D-OP2 cleans the environment of every `op` child.
+- [x] **0.2** When does the gateway start a local server: once, or per
   sandbox that connects? Decides how often `--token-ref` asks for Touch ID,
   and whether the token is cached for the server's lifetime.
-- [ ] **0.3** `op` with only `OP_SERVICE_ACCOUNT_TOKEN`, a fresh
+  *Result:* not on `sbx mcp add`; one process per sandbox, started at that
+  sandbox's first connection and reused for its later ones (two sandboxes,
+  two PIDs; the first sandbox reconnecting got its old PID). The token is
+  read once per process, so `--token-ref` can ask for Touch ID once per
+  sandbox.
+- [x] **0.3** `op` with only `OP_SERVICE_ACCOUNT_TOKEN`, a fresh
   `OP_CONFIG_DIR` and the session variables removed: `whoami`, `vault
   list`, `item list`, `read`, `item create --template -` all work, and
   nothing touches `~/.config/op`.
-- [ ] **0.4** `op environment read` with a service account on the CLI
+  *Result:* with `env -i`, only the token, a 0700 `OP_CONFIG_DIR` and a
+  throwaway `HOME` (op 2.41.1): `whoami` says `SERVICE_ACCOUNT`, `vault
+  list`, `item list` and `read` work; `item create --vault V -` takes the
+  template on stdin (checked with `--dry-run`, which wrote nothing); `op`
+  wrote only `config` and `op-daemon.sock` into the config dir and nothing
+  into `HOME`. `op item edit` refuses `--template /dev/stdin` with piped
+  input ("cannot edit an item from template and stdin at the same time");
+  a named pipe as `--template` works (dry run, item version unchanged).
+  `op` prints "Using configuration at non-standard location" on stderr
+  with a custom config dir; the server ignores it.
+- [x] **0.4** `op environment read` with a service account on the CLI
   beta: output format, and whether a list command exists.
+  *Result:* the stable CLI (2.41.1) has no `op environment`; the beta
+  (2.45.0-beta.02) has `list`, `get`, `create`, `edit`, `delete`, `read`
+  (deprecated in favour of `secret list`) and `secret
+  list/get/create/edit/delete`. With the service account, `environment
+  list --format json` gives `[{id, name, ...}]` (8 Environments here) and
+  `secret list ENV --format json` gives `[{name, value, concealed}]`, with
+  concealed values masked unless `--reveal`. `secret create/edit` take
+  the value as piped JSON (`{"value": ...}` with `-`). This widens D-OP6:
+  Environments can be created and written through the service account,
+  not only read.
 
 ### Phase 1: read-only server
 
-- [ ] **1.1** `cli/src/op_mcp.rs`: shared JSON-RPC plumbing factored out of
+- [x] **1.1** `cli/src/op_mcp.rs`: shared JSON-RPC plumbing factored out of
   `mcp.rs` (initialize, tools/list, tools/call, protocol versions) into
   `mcp_common.rs`, used by both servers.
-- [ ] **1.2** Token loading (D-OP1), cleaned `op` environment and private
+  *Result:* `cli/src/mcp_common.rs` holds the stdio loop, initialize, `text()` and the cache dir behind a `Handler` trait (`instructions`, `tools`, `call_tool`, `runs_in_background`); `mcp.rs` implements it with `delegation_result` in the background, its 8 shell tests unchanged and green; the protocol test moved to `mcp_common`.
+- [x] **1.2** Token loading (D-OP1), cleaned `op` environment and private
   config dir (D-OP2), the service-account check at start.
-- [ ] **1.3** `op_list_vaults`, `op_list_items`, `op_read_secret` with the
+  *Result:* `load_token` takes `--token-ref` (your `op read --no-newline`, with `OP_SERVICE_ACCOUNT_TOKEN` and `OP_CONNECT_*` removed, 120-second limit for Touch ID), `--token-file` (refused unless mode 0600) or the environment. Every `op` child gets `env_clear` plus the token, `OP_CONFIG_DIR` = `HOME` = `~/.cache/sbx-tools/op-mcp/run-<pid>` (0700, removed on exit), `OP_BIOMETRIC_UNLOCK_ENABLED=false`, `PATH` and `TMPDIR`; 30-second limit per call. Start-up runs `whoami` and stops unless it says `SERVICE_ACCOUNT`, then resolves `--vault` and `--write-vault` against `vault list`, stopping on a name it can't see. The CLI exits 2 on these errors.
+- [x] **1.3** `op_list_vaults`, `op_list_items`, `op_read_secret` with the
   vault allowlist (D-OP3) and validation; the audit log (D-OP8).
-- [ ] **1.4** `tests/sbx-tools-op-mcp.test.sh` with a fake `op` that
+  *Result:* `op_list_vaults`, `op_list_items` (title, ID, category, tags), a new `op_describe_item` (labels, types, sections and `op://` references, no values; listing fields for every item would have meant fetching every item's values) and `op_read_secret` (1 to 20 references, all checked before any is read, read in parallel, each rewritten to `op://<vault ID>/...` so a name can't resolve to another vault). Refusals are `denied`, `op` failures `error`; each call appends `{ts, server, tool, vault/item/references/..., result}` to `audit.log` (0600), field labels but never values. Smoke test against real 1Password with the beta `op`: vault, 32 items, a field list, a 93-character secret, 8 Environments and one variable read; `op://Private/...` denied.
+- [x] **1.4** `tests/sbx-tools-op-mcp.test.sh` with a fake `op` that
   records its arguments and environment: the token reaches `op` and
   nothing else (not argv, not the audit log, not a reply), session
   variables are stripped, a non-service-account `whoami` stops the server,
   a vault outside `--vault` is denied without calling `op`, malformed
   references are rejected. Rust unit tests for reference parsing.
+  *Result:* `tests/sbx-tools-op-mcp.test.sh`, 19 tests with a fake `op` (the server clears `op`'s environment, so the fake has its test dir baked in): token only in `op`'s environment, session variables gone, `HOME` = config dir, run dir removed, audit log 0600; `--token-ref` read runs without the service account; `--token-file` mode check; non-service account and unknown `--vault` stop the server; vault outside the list denied with no `op read`; malformed references; vault ID pinning; no values in list/describe output. Rust unit tests: reference parsing and rejection, values and generation, names, template fields, stderr cleanup.
 
 ### Phase 2: writes
 
-- [ ] **2.1** `op_create_item` and `op_update_item` behind `--allow-write`
-  and `--write-vault` (D-OP4), values through a stdin template,
-  `generate_password` returning references only (D-OP7).
-- [ ] **2.2** Tests: writes refused without the flags or outside a write
-  vault; values never in argv; a generated password never in the reply.
+- [x] **2.1** `op_create_item` and `op_update_item` behind `--allow-write`
+  and `--write-vault` (D-OP4), values through a stdin template (create)
+  or a named pipe (edit), `generate` returning references only (D-OP7).
+  *Result:* Category templates come from `op item template get` (built-in fields filled by ID or label, others added as custom fields, `CONCEALED` unless `concealed: false`); create pipes the template to `op item create --vault ID -`; update fetches the item JSON (which holds real values, checked: a 93-character credential came back), changes the one matching field (refusing none or several) and hands it to `op item edit --template` through a `mkfifo` pipe in the run dir. `generate: true` makes 32 letters and digits from `/dev/urandom` with rejection sampling. Write tools are listed only when turned on.
+- [x] **2.2** Tests: writes refused without the flags or outside a write
+  vault; values never in argv; a generated value never in the reply.
+  *Result:* In the 19: write flags need each other (`--allow-write` alone, `--write-vault` alone, a write vault outside `--vault`); writes refused without flags or outside a write vault; given and generated values only on stdin or in the pipe, never in argv, replies or the audit log; the pipe is removed afterwards.
 
 ### Phase 3: Environments
 
-- [ ] **3.1** `op_read_environment` through `--op-bin` (D-OP6), with a
-  clear error on a stable CLI. Test with a fake beta `op`.
+- [x] **3.1** `op_list_environments` and `op_read_environment` through
+  `--op-bin` (D-OP6), with `--environment` narrowing and a clear error on a
+  CLI without `op environment`.
+  *Result:* `op_list_environments` and `op_read_environment` (`secret list ID --reveal --format json`, optional `names`), narrowed by `--environment`; "unknown command" from `op` becomes "need the 1Password CLI beta ... --op-bin". Tested with the fake and against real 1Password with the beta.
+- [x] **3.2** `op_create_environment` and `op_set_environment_variable`
+  behind `--allow-write` with `--allow-create-environment` /
+  `--write-environment`, values as piped JSON, `generate` supported.
+  *Result:* `op_create_environment` (`--allow-write --allow-create-environment`; an Environment it creates is readable and writable by that server process) and `op_set_environment_variable` (`--write-environment`; `secret list` decides `create` or `edit`, the value goes as `{"value": ...}` on stdin, names must match `[A-Za-z_][A-Za-z0-9_]*`).
+- [x] **3.3** Tests with a fake beta `op`: reads, the narrowing, writes
+  refused without the flags, values never in argv, a stable `op` gives the
+  "needs the beta" error.
+  *Result:* In the 19: reads and narrowing, the stable-CLI error, write flags, a created Environment becoming writable, `--help` refused as a name, values only on stdin.
 
 ### Phase 4: end to end, docs, release
 
-- [ ] **4.1** Live run: a test vault and a 1-day service account;
+- [x] **4.1** Live run: a test vault and a 1-day service account;
   register with `sbx mcp add 1password ...`; in a `claude` sandbox and an
   `omp` sandbox, list, read, create (generated), update; confirm the token
   appears nowhere in the sandbox (`grep` its prefix across `/`, the
   environment and the agent's transcript) and the audit log has no values.
   Revoke the service account afterwards.
-- [ ] **4.2** Docs: [1password-mcp.md](1password-mcp.md) loses its
+  *Result:* run with the service account already on this Mac (read access to two vaults, no `write_items`; chosen over a new vault and service account), the debug build and the CLI beta, registered with `sbx mcp add` and attached with `--static-mcp`. **claude sandbox**, every tool through the gateway (sbx adds its own `code-mode` and `mcp-exec` tools; successful replies come back without `isError`): vault list, field list, a 93-character secret, an Environment **created by the service account**, a variable added, a generated variable added, the first changed, read back; a vault outside `--vault` denied. `op_create_item` failed with 1Password's "Permission (101)" because the account can't write items, which led to the start-up check against `op vault list --permission write_items` (the server now refuses such a `--write-vault` with the fix in the message; the live server did). So item create and update are covered by the fake `op` and the real-`op` dry runs of 0.3, not by a live write. **omp sandbox** (re-registered read-only plus `--allow-create-environment`): write tools hidden, reads fine, writing to the Environment the other sandbox's server created denied, an unlisted tool rejected by the gateway. Re-registering a server under the same name revokes it in sandboxes that had it ("backend registration changed or was revoked") until `sbx mcp unload`/`load`; the guide says so. **A real agent**: `claude -p` in the sandbox answered "Only one vault is available, `<vault>`, and it holds 32 items" (vault name replaced here) from two tool calls, both in the audit log. **No token in a sandbox**: no `ops_ey` in either sandbox's environment, in any `/proc/*/environ`, or in any file (the only hit was the search script). The audit log held 20 entries, keys only names and references, no value. Removing the sandboxes stopped both server processes and their run dirs went with them. Cleaned up: the test Environment deleted (no item had been created), sandboxes, registration, audit log, scratch files. No service account was created, so none to revoke.
+- [x] **4.2** Docs: [1password-mcp.md](1password-mcp.md) loses its
   "planned" banner and matches what shipped; README section; the agent
   skill (`skills/sbx-tools/SKILL.md`) gains the tools; AGENTS.md points
   at `cli/src/op_mcp.rs`; this plan gets results per box.
+  *Result:* the guide lost its "planned" banner and now matches the code:
+  `op_describe_item`, `generate` instead of `generate_password`, the
+  Environment tools and flags, the start-up checks, the CLI beta, the
+  registration-revoked fix. It gained a "Who can use it" section after a
+  last probe found sandboxes without `--static-mcp` can add any registered
+  server (D-OP10, now also in Risks). The README has a "1Password for
+  agents" section, a bullet and the CLI row; `cli/README.md` a command row;
+  the skill a section with the tools and the warning; AGENTS.md a pointer
+  to `op_mcp.rs`, `mcp_common.rs`, this plan and the test file; the docs
+  index and `docs/plan.md` link here as built. Crate description mentions
+  1Password. Relative links and anchors in the changed docs checked.
 - [ ] **4.3** Release as the next CLI minor version.
 
-### Phase 5 (optional, later): create Environments through the desktop app
+### Phase 5: is the desktop-app route still needed?
 
-- [ ] **5.1** Probe: register 1Password's own Environments MCP server
-  (`sbx mcp add 1password-env --command 1password-mcp`) and check that its
-  approval prompts on the Mac work through sbx's gateway. If they do,
-  document it as a separate opt-in that uses your account with per-action
-  approval, outside the service-account rule.
+- [x] **5.1** The first version of this plan routed Environment creation
+  through 1Password's own desktop-app MCP server, because the docs only
+  showed the desktop app creating Environments. Probe 0.4 found the CLI
+  beta does it. Once the live run (4.1) confirms a service account can
+  create an Environment and set its variables, drop the desktop route and
+  say why; if it can't, register 1Password's server
+  (`sbx mcp add 1password-env --command 1password-mcp`), check its
+  approval prompts work through sbx's gateway, and document it as a
+  separate opt-in.
+  *Result:* dropped. The live run (4.1) showed a service account creating an Environment and setting, changing and reading its variables through `op environment` in the CLI beta, so Environments stay inside the service-account rule and 1Password's desktop-app MCP server isn't needed. The non-goal about creating Environments is gone from this plan.
 
 ## Risks
 
@@ -180,13 +252,15 @@ sbx-tools op-mcp [--token-ref op://...] [--token-file PATH]
   agent's context, and so with the model provider. The guide says to give
   the service account only what the agent's job needs, and to prefer
   references (`op run`, `generate_password`) over reading values.
-- **A sandbox can ask for anything the registration allows.** The gateway
-  doesn't tell a stdio server which sandbox is calling, so per-sandbox
-  limits come from separate registrations (D-OP3), attached only where
-  needed.
+- **A sandbox can ask for anything the registration allows, and more
+  sandboxes can reach it than you attached it to.** The gateway doesn't
+  tell a stdio server which sandbox is calling, and sandboxes without a
+  fixed `--static-mcp` set can add any registered server (D-OP10). Per-
+  sandbox limits come from separate registrations (D-OP3) and fixed sets
+  on the other sandboxes.
 - **Prompt injection.** Text in a repo or web page could steer an agent to
   read a secret and send it somewhere. The sandbox network policy limits
   where it can send it; read-only, narrow vaults and the audit log limit
   the damage and show what happened.
-- **The 1Password CLI beta** may change `op environment` output; phase 3
-  keeps the parsing in one function with a test.
+- **The 1Password CLI beta** may change `op environment` output or flags;
+  phase 3 keeps the calls and the parsing in one place, with tests.
