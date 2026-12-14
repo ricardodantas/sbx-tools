@@ -31,20 +31,31 @@ export function commandsOnly(session: string): string {
 const SHELL_LANGUAGES = new Set([...SESSION_LANGUAGES, "sh", "bash", "zsh", "shell"]);
 
 /**
- * "console code: sbx run omp". For shell, the first command with its `\`
- * continuation lines; for anything else, the first three lines that aren't
- * comments. Enough that two blocks on a page that start alike differ.
+ * "console code: sbx run omp / sbx ls". For shell, the first three commands,
+ * each with its `\` continuation lines (a console block's output lines are
+ * skipped); for anything else, the first three lines that aren't comments.
+ * Enough that two blocks on a page that start alike differ; scripts/
+ * check-dist.mjs fails on two that don't.
  */
 export function blockName(language: string, code: string): string {
   const lines = code.split("\n").filter((l) => l.trim() && !l.trimStart().startsWith("#"));
   let text: string;
   if (SHELL_LANGUAGES.has(language)) {
-    const command: string[] = [];
+    const session = SESSION_LANGUAGES.has(language);
+    const commands: string[] = [];
+    let current: string[] | undefined;
     for (const line of lines) {
-      command.push(line.replace(/^\$ /, "").replace(/\\\s*$/, "").trim());
-      if (!line.trimEnd().endsWith("\\")) break;
+      if (!current && session && !line.startsWith("$ ")) continue;
+      current ??= [];
+      // Drop the prompt, a trailing `\` and an aligned "   # comment".
+      current.push(line.replace(/^\$ /, "").replace(/\s{2,}#.*$/, "").replace(/\\\s*$/, "").trim());
+      if (line.trimEnd().endsWith("\\")) continue;
+      commands.push(current.join(" "));
+      current = undefined;
+      if (commands.length === 3) break;
     }
-    text = command.join(" ");
+    if (current) commands.push(current.join(" "));
+    text = commands.join(" / ");
   } else {
     text = lines.slice(0, 3).map((l) => l.trim()).join(" / ");
   }

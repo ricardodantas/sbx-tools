@@ -179,6 +179,58 @@ h3,
   color: var(--ink-2);
 }
 
+/* The page's Markdown twin for agents (D-W27): two quiet secondary
+   buttons under the description, links before the script runs. */
+.sbx-page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin-top: 1.25rem;
+}
+.sbx-page-title .sbx-page-action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.5rem;
+  padding: 0 0.875rem;
+  border: 1px solid var(--rule-2);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--sl-text-sm);
+  font-stretch: 87.5%;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    color 120ms ease;
+}
+.sbx-page-title .sbx-page-action:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+.sbx-page-title .sbx-page-action[hidden] {
+  display: none;
+}
+.sbx-page-title .sbx-page-status {
+  margin: 0;
+  max-width: none;
+  font-size: var(--sl-text-sm);
+  font-stretch: 87.5%;
+  color: var(--success);
+}
+.sbx-page-title .sbx-page-status[data-state="error"] {
+  color: var(--error);
+}
+.sbx-page-status a {
+  color: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.16em;
+}
+
 /* Prose */
 .sl-markdown-content a:not(.sl-link-card, .sl-link-button, :where(.not-content *)) {
   color: var(--ink);

@@ -159,9 +159,18 @@ D-W18 to D-W26).
 - **`build`** runs on every trigger: `withastro/action` in `website/` with
   `pnpm run build:ci`. That runs `astro check`, the content check, the
   docs check (`check-docs.mjs`: commands, flags and MCP tools against the
-  CLI source, design-system colours), the build, `check-dist` (Markdown twins, `llms.txt` links, sitemap,
+  CLI source, design-system colours), the build (`astro build --force`; see
+  below), `check-dist` (Markdown twins, `llms.txt` links, sitemap,
   `robots.txt`, font preload, no host paths) and the link check, then
   uploads `website/dist/` as the Pages artifact.
+  `withastro/action` caches `website/node_modules/.astro` between runs,
+  and Astro's content layer reuses the stored HTML of every Markdown page
+  that didn't change until `src/content.config.ts`, the Astro config file
+  or Astro's version changes. A change to a plugin the config imports
+  (`src/lib/code-copy.ts`, `code-theme.ts`) changes none of those, so
+  unchanged pages would ship rendered by the old plugin. `--force` clears
+  the content layer cache before the build; the image cache in the same
+  folder stays.
 - **`deploy`** runs only on a push or `workflow_dispatch` on `main`, after
   `build`, in the `github-pages` environment, with `actions/deploy-pages`.
   Deploys queue; pull request builds cancel older ones.

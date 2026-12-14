@@ -9,7 +9,8 @@
 // sitemap lists anything but HTML pages, when robots.txt doesn't name the
 // sitemap, when the font preload doesn't match the @font-face URL, when a
 // host path leaks into the output, or when a docs code block's copy button
-// would copy the `$ ` prompt (D-W23).
+// would copy the `$ ` prompt (D-W23), or when a docs page lacks "Copy as
+// Markdown" or "Copy link for agents" for its own twin (D-W27).
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { join, relative, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -105,9 +106,47 @@ for (const page of htmlPages) {
   if (prompted) fail(`${page}: a copy button copies the "$ " prompt; is the copy plugin in astro.config.mjs?`);
 }
 
+// 7b. no two code blocks on a page share a name (axe landmark-unique, D-W23)
+for (const page of htmlPages) {
+  const names = [...read(page).matchAll(/<pre[^>]* aria-label="([^"]*)"/g)].map((m) => m[1]);
+  const twice = names.filter((n, i) => names.indexOf(n) !== i);
+  if (twice.length) fail(`${page}: code blocks share a name: ${[...new Set(twice)].join("; ")}`);
+}
+
+// 8. every docs page offers its twin to agents (D-W27): both controls,
+// "Copy as Markdown" fetching the twin and "Copy link for agents" naming the
+// same absolute URL as the <link rel="alternate">, both files in dist/
+const docsPages = htmlPages.filter((p) => p === "docs/index.html" || p.startsWith("docs/"));
+if (!docsPages.length) fail("no docs pages in dist/");
+for (const page of docsPages) {
+  const html = read(page);
+  const twin = page.replace(/\/index\.html$/, ".md");
+  const el = /<copy-page\b[^>]*>/.exec(html)?.[0];
+  if (!el) {
+    fail(`${page}: no <copy-page> (Copy as Markdown, Copy link for agents)`);
+    continue;
+  }
+  const attr = (name) => new RegExp(`${name}="([^"]*)"`).exec(el)?.[1];
+  if (attr("data-markdown") !== `/${twin}`) fail(`${page}: Copy as Markdown fetches ${attr("data-markdown")}, not /${twin}`);
+  const link = attr("data-link");
+  if (link !== `${SITE}/${twin}`) fail(`${page}: Copy link for agents copies ${link}, not ${SITE}/${twin}`);
+  else if (!files.includes(distPathOf(new URL(link).pathname))) fail(`${page}: ${link} is not in dist/`);
+  for (const [kind, label] of [["markdown", "Copy as Markdown"], ["link", "Copy link for agents"]]) {
+    if (!new RegExp(`<button[^>]*data-copy="${kind}"[^>]*>${label}</button>`).test(html)) fail(`${page}: no "${label}" button`);
+    const href = kind === "markdown" ? `/${twin}` : `${SITE}/${twin}`;
+    if (!new RegExp(`<a[^>]*href="${href.replace(/[.]/g, "\\.")}"[^>]*data-fallback="${kind}"[^>]*>${label}</a>`).test(html)) {
+      fail(`${page}: no "${label}" link to ${href} for readers without JavaScript`);
+    }
+  }
+  if (!/data-status[^>]*aria-live="polite"|aria-live="polite"[^>]*data-status/.test(html)) fail(`${page}: the copy status is not aria-live`);
+}
+if (htmlPages.some((p) => !docsPages.includes(p) && read(p).includes("<copy-page"))) fail("<copy-page> outside the docs");
+
 if (failures.length) {
   for (const f of failures) console.error(`check-dist: ${f}`);
   console.error(`check-dist: ${failures.length} failed`);
   process.exit(1);
 }
-console.log(`check-dist: ok (${htmlPages.length} page(s) with Markdown twins, ${locs.length} sitemap URL(s))`);
+console.log(
+  `check-dist: ok (${htmlPages.length} page(s) with Markdown twins, ${docsPages.length} docs page(s) with copy controls, ${locs.length} sitemap URL(s))`,
+);
