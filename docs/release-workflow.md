@@ -100,7 +100,10 @@ A release:
    [`ricardodantas/homebrew-tap`](https://github.com/ricardodantas/homebrew-tap)
    from `scripts/brew-formula`.
 4. Publishes the crate `sbx-tools` to crates.io (skipped when that version is
-   already there).
+   already there). crates.io refuses a crate's new versions with 429
+   ("published too many versions of this crate in the last 24 hours")
+   after a few in a day, as it did for 1.15.0, 1.17.0 and 1.18.0 on
+   2026-12-14. The other jobs still release; re-run this one a day later.
 
 Steps 3 and 4 need two repo secrets. Each job fails with a message when its
 secret is missing; add it and re-run the failed jobs.
@@ -131,8 +134,14 @@ reads version lists from its mirror (`mise-versions.jdx.dev`), which lagged
 The README's mise command keeps that hold, so mise installs the newest
 release older than a day. Every release from 1.3.0 on has `setup`, so its
 `--postinstall 'sbx-tools setup'` works once 1.3.0 is a day old.
-`mise ls-remote --no-versions-host 'github:ricardodantas/sbx-tools[version_prefix=cli-v]'`
-checks GitHub directly.
+With the mirror off (`MISE_USE_VERSIONS_HOST=0`), `mise latest
+'github:ricardodantas/sbx-tools[version_prefix=cli-v]'` asks GitHub for its
+"Latest release", which is why CLI releases are created with `--latest`
+(an image release there sent mise back to a stale list). `mise ls-remote`
+still showed only 1.0.0 to 1.2.0 for this spec in December 2026, so don't
+trust it. `MISE_USE_VERSIONS_HOST=0 mise install
+'github:…[version_prefix=cli-v]@X.Y.Z'` installs a release the mirror still
+answers 404 for (1.18.0, minutes after its release).
 
 ## CI (`ci.yml`)
 

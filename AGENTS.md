@@ -15,7 +15,10 @@ Before changing something, read the design doc for the part you touch:
   [docs/templates/omp.md](docs/templates/omp.md),
   [docs/templates/agy.md](docs/templates/agy.md)
 - anything that moves host config or credentials into a sandbox (allowlist
-  in `cli/src/stage.rs`, `shared/bin/`): [docs/config-sync.md](docs/config-sync.md)
+  in `cli/src/stage.rs`, `shared/bin/`): [docs/config-sync.md](docs/config-sync.md).
+  `sbx-tools run` takes `stage::TEMPLATES` plus `init::BUILTIN_AGENTS`, but
+  stages config only for omp, agy and claude (`stage::agents_for`); the
+  other agents get the mise kit and the 1Password token, nothing mounted
 - the CLI (`cli/`): `scripts/test` builds it and runs its Rust and shell
   tests; `tests/sbx-tools*.test.sh` run the built binary (`SBX_TOOLS`), with a
   fake `sbx` where they need one
@@ -147,7 +150,9 @@ Leave tags, GHCR pushes, the tap and crates.io to the workflows.
   must pass CI first.
 - `cli-release.yml`: a push to `main` that changes `cli/` tests it and
   releases the `cli/Cargo.toml` version when its `cli-v<version>` tag is new.
-  Bump that version in the change you want shipped.
+  Bump that version in the change you want shipped. CLI releases are
+  GitHub's "Latest" (`--latest`) and image releases never are: mise
+  resolves `latest` through that marker
 - `ci.yml`: pull requests that change `kits/`, `templates/` or `shared/`.
 - `website.yml`: builds the site on pull requests and pushes that change
   `website/` or a file its checks read (`README.md`, `install.sh`,

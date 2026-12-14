@@ -99,7 +99,7 @@ export const commandIndex = {
     { base: "sbx run", arg: "claude", what: "Claude Code, with your remote MCP servers." },
     { base: "sbx run", arg: "omp", what: "Oh My Pi, with your skills and settings." },
     { base: "sbx run", arg: "agy", what: "Antigravity, signed in once for every project." },
-    { base: "sbx run", arg: "codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1", what: "Any sbx agent, plus a toolchain." },
+    { base: "sbx-tools run", arg: "codex", what: "Any other sbx agent, plus the toolchain and your 1Password token." },
     { base: "sbx-tools", arg: "init", what: "Saves the project setup in sbxenv.yaml." },
     { base: "sbx-tools", arg: "mcp", what: "Hands tasks between sandboxes." },
   ],
