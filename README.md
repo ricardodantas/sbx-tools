@@ -375,6 +375,8 @@ docs/               the plan and design docs
   [agy template](docs/templates/agy.md)
 - [Releases and CI](docs/release-workflow.md): automatic image and CLI
   releases (GHCR, GitHub, Homebrew tap, crates.io) and CI
+- [1Password for sandboxed agents](docs/1password-mcp.md) (planned) and its
+  [implementation plan](docs/1password-mcp-plan.md)
 - [References](docs/references.md): the sbx docs and spec these rely on
 
 ## Releases
