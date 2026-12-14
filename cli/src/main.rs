@@ -157,8 +157,10 @@ struct OpServeArgs {
     /// every Environment the service account sees)
     #[arg(long = "environment", value_name = "NAME")]
     environments: Vec<String>,
-    /// Turn on the write tools (with --write-vault, --write-environment
-    /// or --allow-create-environment). Nothing can be deleted.
+    /// Allow writes where --write-vault, --write-environment or
+    /// --allow-create-environment say. Vaults agents create with
+    /// op_create_vault (if the service account may) are writable without
+    /// it. Nothing can be deleted.
     #[arg(long)]
     allow_write: bool,
     /// Vault agents may create and update items in (repeatable)
@@ -192,7 +194,8 @@ struct OpAddArgs {
     /// service account sees)
     #[arg(long = "vault", value_name = "NAME")]
     vaults: Vec<String>,
-    /// Vault agents may also create and update items in (repeatable)
+    /// Vault agents may also create and update items in (repeatable).
+    /// Vaults agents create are writable without it
     #[arg(long = "write-vault", value_name = "NAME")]
     write_vaults: Vec<String>,
     /// Environment agents may look in (repeatable; default: all)

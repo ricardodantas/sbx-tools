@@ -181,12 +181,16 @@ a secret value**: not the lists, not the descriptions, not the write tools
 | `op_describe_item` | Show an item's fields: label, type, section and `op://` reference. No values | always |
 | `op_list_environments` | List the 1Password Environments it may use | always (needs the CLI beta) |
 | `op_describe_environment` | List an Environment's variable names. No values | always (needs the CLI beta) |
-| `op_create_item` | Create an item; any field can be a random value the agent never sees | with `--write-vault` |
-| `op_update_item` | Change one field of an item, or set it to a new random value | with `--write-vault` |
+| `op_create_vault` | Create a new vault; returns its name and ID | always (works if the service account has `--can-create-vaults`) |
+| `op_create_item` | Create an item; any field can be a random value the agent never sees | always: in a vault it created, or a `--write-vault` |
+| `op_update_item` | Change one field of an item, or set it to a new random value | always: in a vault it created, or a `--write-vault` |
 | `op_create_environment` | Create an Environment | with `--allow-create-environment` |
 | `op_set_environment_variable` | Add or change a variable, or set it to a random value | with `--write-environment`, or in an Environment it created |
 
-Write tools are only listed when they're turned on. Nothing can be deleted.
+The Environment write tools are only listed when they're turned on. The
+item tools are always listed, and write only into a vault the agent created
+with `op_create_vault` or a `--write-vault`; every other vault stays
+read-only. Nothing can be deleted.
 To use a secret, the agent writes its `op://` reference into config, and you
 resolve it outside the sandbox with `op run` or `op inject`.
 
@@ -246,6 +250,20 @@ It sends the whole item back to 1Password with that one field changed, so
 it reads the item's version again just before writing; if someone changed
 the item in between, nothing is written and the error says to call it
 again.
+
+`op_create_vault`. Ask: "Make a 1Password vault called my-app-preview
+and store a generated session secret in it." `name` is required and must
+not be a vault the service account already sees (by name or ID);
+`description` and `icon` (one of the keywords `op vault create --icon`
+takes, such as `gears` or `vault-door`) are optional. It returns
+`Created vault my-app-preview (ID).`, and the agent may then use
+`op_create_item` and `op_update_item` there. It works only if the service
+account was created with `--can-create-vaults`; otherwise it answers "this
+service account token has no permission to create vaults".
+
+```json
+{ "name": "my-app-preview", "description": "Preview secrets", "icon": "gears" }
+```
 
 `op_create_environment`. Ask: "Create a 1Password Environment called
 my-app-preview."

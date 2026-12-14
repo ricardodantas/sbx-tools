@@ -153,7 +153,9 @@ registers no token flag, but the server reads it from the sbx daemon's
 environment, so it works only if the daemon was started with it set. Add `--write-vault <vault>` for item writes,
 `--op-bin <1Password CLI beta>` for Environments, `--allow-create-environment`
 or `--write-environment <name>` for Environment writes, and `--replace`
-to change an existing registration. Then start the
+to change an existing registration. Vault creation needs no flag: it works
+when the service account was created with
+`op service-account create NAME --can-create-vaults --vault ...`. Then start the
 sandbox with `--static-mcp 1password` or `sbx mcp load 1password --sandbox
 <name>`. Warn the user that a sandbox created **without** `--static-mcp`
 can add any registered server itself (sbx's `mcp-add`), this one included.
@@ -169,14 +171,22 @@ the vaults `op_list_vaults` shows, and remind the user to check the
 references before resolving them with their own 1Password session (it can
 reach vaults the server doesn't allow), or to resolve them with the
 service account token. Never ask the user for a value, and never try to
-recover one. Writes, when listed: `op_create_item` {vault, title,
-category, fields: [{label, value | generate: true}]}, `op_update_item`
-{reference, value | generate}, `op_create_environment` {name},
+recover one. `op_create_vault` {name, description?, icon?} (always
+listed) makes a new vault and returns its name and ID; it refuses a name
+that is already a vault, and you may then create and update items in it.
+Other vaults are writable only when `op_list_vaults` marks them [write].
+Writes: `op_create_item` {vault, title, category, fields: [{label, value
+| generate: true}]}, `op_update_item` {reference, value | generate}, and
+when listed `op_create_environment` {name},
 `op_set_environment_variable` {environment, name, value | generate}.
 `generate: true` stores a random value and never returns it. Nothing can
 be deleted. "writes ... are off" or "not allowed here" means the
 registration doesn't allow it: tell the user which flag would, rather than
 working around it. "that item is not in vault X" means the item ID or link
-points into another vault. "rate limited ... retry in Ns" (30 `op` runs a
+points into another vault. "this service account token has no permission
+to create vaults": tell the user the service account needs
+`--can-create-vaults` (a new one; 1Password can't change it). "a vault
+called X already exists": pick another name, don't retry with variants of
+an existing vault's name. "rate limited ... retry in Ns" (30 `op` runs a
 minute per server): wait, don't loop. "the item changed in 1Password while
 it was being updated": nothing was written; call `op_update_item` again.
