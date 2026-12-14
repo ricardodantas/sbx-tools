@@ -324,6 +324,17 @@ $ sbx run omp --static-mcp sbx-tools      # or load it into a running sandbox:
 $ sbx mcp load sbx-tools --sandbox omp-myproject
 ```
 
+Which agents:
+
+- **Doing the task:** `omp` or `agy` only. `delegate` rejects any other
+  agent.
+- **Asking:** any agent in an sbx sandbox that loads MCP servers from sbx's
+  MCP gateway. omp and agy do (the templates add it); tested end to end with
+  omp asking. Docker's [MCP gateway docs](https://docs.docker.com/ai/sandboxes/mcp-gateway/)
+  say claude, codex, devin, kiro and opencode load it too; not tested with
+  sbx-tools yet. For other sbx agents, load the server and check that the
+  agent lists `delegate` among its tools.
+
 The agent gets four tools:
 
 | Tool | What it does |

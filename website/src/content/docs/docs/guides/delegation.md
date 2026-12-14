@@ -7,6 +7,32 @@ description: Hand a task from one sandboxed agent to omp or agy.
 `sbx` once, and an agent in one sandbox can hand a task to omp or agy in
 another sandbox and get the answer back.
 
+## Which agents
+
+Two agents take part: the one you talk to, which asks, and the one that does
+the task.
+
+| Role | Agents |
+| --- | --- |
+| Does the task | `omp` or `agy` only. `delegate` rejects any other `agent`. |
+| Asks for it | An agent in an sbx sandbox that loads MCP servers from sbx's MCP gateway |
+
+Which agents load the gateway:
+
+- **omp and agy.** The sbx-tools templates add the gateway when they start.
+  Tested end to end with omp asking, handing tasks to omp and to agy.
+- **claude, codex, devin, kiro and opencode.** Docker's
+  [MCP gateway docs](https://docs.docker.com/ai/sandboxes/mcp-gateway/) say
+  their sbx integrations register the gateway at startup, so they should get
+  the tools. Not tested with sbx-tools yet; in a claude sandbox,
+  `claude mcp list` shows sbx's `mcp-gateway`.
+- **Other sbx agents** (copilot, cursor, docker-agent, droid): Docker's docs
+  don't say. Load the server, then ask the agent to list its MCP tools. If
+  `delegate` isn't there, that agent can't delegate.
+
+The agent that does the task starts with no MCP servers
+(`--static-mcp none`), so it can't hand the task on again.
+
 ## Register it
 
 ```console
@@ -38,7 +64,6 @@ The four tools are listed in the
 - Each agent and workspace pair gets its own sandbox (`dlg-<agent>-<folder>`)
   and keeps it between tasks, so later tasks can build on earlier work. One
   task runs per sandbox at a time.
-- Delegated sandboxes have no MCP servers, so they can't delegate further.
 - The tools never run a host command and only touch sandboxes this server
   started.
 - A delegated agent sees only its workspace and the task text, nothing else
