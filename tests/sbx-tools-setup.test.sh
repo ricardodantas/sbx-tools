@@ -137,7 +137,7 @@ test_unknown_shell_is_left_alone() {
 
 test_flags_skip_each_step() {
   setup
-  run_setup --no-modify-rc --no-sbx-settings --no-skill > /dev/null
+  run_setup --no-modify-rc --no-sbx-settings --no-mcp-refresh --no-skill > /dev/null
   assert_no_file "$T/home/.zshrc"
   assert_no_file "$T/sbx-calls"
   assert_no_file "$T/npx-calls"

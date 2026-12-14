@@ -122,7 +122,7 @@ archive also holds `LICENSE` and `README.md`.
 
 ## What setup does
 
-`sbx-tools setup` runs three steps and is safe to run again; it keeps your
+`sbx-tools setup` runs four steps and is safe to run again; it keeps your
 existing settings. Each step has a flag that skips it; the
 [CLI reference](/docs/reference/cli/#sbx-tools-setup) has them all.
 
@@ -146,7 +146,15 @@ existing settings. Each step has a flag that skips it; the
    $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardodantas/sbx-tools/"]'
    ```
 
-3. **Installs the agent skill** with the skills CLI, for the coding agents
+3. **Keeps MCP registrations current.** After an upgrade, an sbx-tools
+   MCP server (delegation or 1Password) that `sbx` starts by a full path to
+   an old version, such as mise's folder for that version, is registered
+   again to run the new one, with the same arguments. Nothing else is
+   touched; sandboxes that had it loaded need `sbx mcp load NAME --sandbox
+   SANDBOX` again. `--no-mcp-refresh` skips it. By hand:
+   `sbx-tools mcp refresh`.
+
+4. **Installs the agent skill** with the skills CLI, for the coding agents
    it finds on your machine. It needs `npx` (Node.js); without it, setup
    prints the command. Setup pins the skills CLI version, takes the skill
    from the release tag of your sbx-tools version, and runs `npx` from your
@@ -161,12 +169,13 @@ existing settings. Each step has a flag that skips it; the
 | --- | --- |
 | `--no-modify-rc` | You add the hook line to your dotfiles yourself |
 | `--no-sbx-settings` | Your `sbx` settings are managed elsewhere, or you set the list by hand |
+| `--no-mcp-refresh` | You manage your `sbx mcp` registrations yourself |
 | `--no-skill` | You don't want the skill, or install skills another way |
 | `--shell SHELL` | `$SHELL` isn't the shell you use; `zsh` or `bash` |
 | `--path-dir DIR` | The binary is in a folder that isn't on `PATH` yet |
 
 ```console
-$ sbx-tools setup --no-modify-rc --no-skill    # only allow the images
+$ sbx-tools setup --no-modify-rc --no-skill    # only the sbx steps
 $ sbx-tools setup --shell bash                 # set up bash, whatever $SHELL says
 ```
 

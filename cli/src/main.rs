@@ -4,6 +4,7 @@
 mod init;
 mod mcp;
 mod mcp_common;
+mod mcp_refresh;
 mod op_mcp;
 mod run;
 mod setup;
@@ -88,6 +89,10 @@ enum Cmd {
         /// Leave sbx's kit.allowedSources alone
         #[arg(long)]
         no_sbx_settings: bool,
+        /// Leave sbx's MCP registrations alone (setup otherwise registers
+        /// sbx-tools servers that run an old binary again)
+        #[arg(long)]
+        no_mcp_refresh: bool,
         /// Don't install the sbx-tools agent skill (npx skills add)
         #[arg(long)]
         no_skill: bool,
@@ -102,21 +107,12 @@ enum Cmd {
     /// agent (omp, agy, claude, codex and the other sbx agents) in another
     /// sandbox. Register it on the host:
     /// sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
+    #[command(args_conflicts_with_subcommands = true)]
     Mcp {
-        /// Host folder a delegated sandbox may use as its workspace
-        /// (repeatable). Without one, delegations get a scratch folder.
-        #[arg(long = "allow-root")]
-        allow_roots: Vec<PathBuf>,
-        /// One of your own sandboxes that `delegate` may run tasks in when
-        /// the caller names it (repeatable). The task runs with that
-        /// sandbox's agent, config, sign-ins and MCP servers. Without this
-        /// flag, every delegation gets a new dlg- sandbox of its own.
-        #[arg(long = "allow-sandbox", value_name = "NAME")]
-        allow_sandboxes: Vec<String>,
-        /// Show each delegated run in a Rex pane (Rex for Mac, or a Rex app
-        /// connected to this host; needs exactly one Rex session)
-        #[arg(long)]
-        rex: bool,
+        #[command(subcommand)]
+        action: Option<McpAction>,
+        #[command(flatten)]
+        serve: McpServeArgs,
     },
     /// 1Password for sandboxed agents through a service account; agents
     /// never see a secret value or the token. They can create and update
@@ -132,6 +128,39 @@ enum Cmd {
         #[command(flatten)]
         serve: Box<OpServeArgs>,
     },
+}
+
+#[derive(Subcommand)]
+enum McpAction {
+    /// After an upgrade, point sbx's registrations of sbx-tools servers
+    /// (`mcp` and `op-mcp`) that still run an old sbx-tools binary at this
+    /// one, keeping their arguments. `sbx-tools setup` runs it.
+    Refresh {
+        /// Only these registered servers (default: all)
+        #[arg(value_name = "NAME")]
+        names: Vec<String>,
+        /// Say what would change, change nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct McpServeArgs {
+    /// Host folder a delegated sandbox may use as its workspace
+    /// (repeatable). Without one, delegations get a scratch folder.
+    #[arg(long = "allow-root")]
+    allow_roots: Vec<PathBuf>,
+    /// One of your own sandboxes that `delegate` may run tasks in when
+    /// the caller names it (repeatable). The task runs with that
+    /// sandbox's agent, config, sign-ins and MCP servers. Without this
+    /// flag, every delegation gets a new dlg- sandbox of its own.
+    #[arg(long = "allow-sandbox", value_name = "NAME")]
+    allow_sandboxes: Vec<String>,
+    /// Show each delegated run in a Rex pane (Rex for Mac, or a Rex app
+    /// connected to this host; needs exactly one Rex session)
+    #[arg(long)]
+    rex: bool,
 }
 
 #[derive(Subcommand)]
@@ -319,13 +348,16 @@ fn real_main() -> Result<()> {
             output,
         }),
         Cmd::Mcp {
-            allow_roots,
-            allow_sandboxes,
-            rex,
+            action: Some(McpAction::Refresh { names, dry_run }),
+            ..
+        } => mcp_refresh::refresh(mcp_refresh::Options { names, dry_run }),
+        Cmd::Mcp {
+            action: None,
+            serve: s,
         } => mcp::serve(mcp::Options {
-            allow_roots,
-            allow_sandboxes,
-            rex,
+            allow_roots: s.allow_roots,
+            allow_sandboxes: s.allow_sandboxes,
+            rex: s.rex,
         }),
         Cmd::OpMcp {
             action: Some(OpMcpAction::Add(a)),
@@ -367,12 +399,14 @@ fn real_main() -> Result<()> {
         Cmd::Setup {
             no_modify_rc,
             no_sbx_settings,
+            no_mcp_refresh,
             no_skill,
             shell,
             path_dir,
         } => setup::setup(setup::Options {
             modify_rc: !no_modify_rc,
             sbx_settings: !no_sbx_settings,
+            mcp_refresh: !no_mcp_refresh,
             skill: !no_skill,
             shell,
             path_dir,

@@ -31,6 +31,8 @@ const SKILLS_CLI: &str = "skills@1.11.0";
 pub struct Options {
     pub modify_rc: bool,
     pub sbx_settings: bool,
+    /// Register sbx-tools MCP servers that run an old binary again.
+    pub mcp_refresh: bool,
     pub skill: bool,
     /// Override $SHELL (zsh or bash).
     pub shell: Option<String>,
@@ -46,6 +48,9 @@ pub fn setup(o: Options) -> Result<()> {
     }
     if o.sbx_settings {
         sbx_sources()?;
+    }
+    if o.mcp_refresh {
+        crate::mcp_refresh::setup_step(say);
     }
     if o.skill {
         install_skill();
