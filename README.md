@@ -374,6 +374,10 @@ review the changes in this repository":
 $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--allow-sandbox,omp-sbx
 ```
 
+Name a sandbox when you create it, with `sbx run copilot --name reviewer`
+(without `--name` it's `<agent>-<folder>`); to rename one, `sbx rm` it and
+create it again. Names starting with `dlg-` can't be allowed.
+
 The task runs with that sandbox's agent (from `sbx ls`), workspace, config,
 sign-ins and MCP servers; `sbx exec` starts it if it is stopped. The
 server never creates, stops or removes it. Because the sandbox keeps its

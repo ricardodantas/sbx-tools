@@ -235,23 +235,56 @@ host under `~/.cache/sbx-tools/delegations/scratch/`.
 
 ### Use a sandbox you already have
 
-> Ask omp-sbx to review the changes in this repository and list what it
-> would fix.
+Without `--allow-sandbox`, `delegate` starts a new `dlg-<agent>-<folder>`
+sandbox, such as `dlg-omp-myproject`. To run the task in one of your own
+sandboxes instead, give it a name, allow it, and ask from another sandbox.
+Here, a Copilot sandbox called `reviewer`:
 
-Without `--allow-sandbox`, this starts a new `dlg-omp-...` sandbox. To
-have the task run in `omp-sbx` itself, allow it when you register the
-server (repeat the flag for more sandboxes):
+1. **Name it when you create it.** `--allow-sandbox` takes a sandbox's
+   name, so pick one you'll recognise in a prompt:
 
-```console
-$ sbx mcp rm sbx-tools
-$ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--allow-sandbox,omp-sbx
-```
+   ```console
+   $ sbx run copilot --name reviewer
+   ```
 
-Your agent then sends the sandbox's name, and can leave `agent` out:
+   - Without `--name`, the name is `<agent>-<folder>`, such as
+     `omp-myproject` or `omp-sbx`. `sbx ls` shows it.
+   - `sbx run omp`, `agy` and `claude` go through `sbx-tools run`, which
+     passes `--name` on to sbx: `sbx run omp --name omp-myproject-review`.
+   - The name is fixed when the sandbox is created. To change it, `sbx rm`
+     the sandbox and create it again.
+   - Names starting with `dlg-` can't be allowed: those are the sandboxes
+     the server makes itself.
+   - Open it again later with `sbx run --name reviewer`. sbx reads the
+     agent from the existing sandbox.
 
-```json
-{ "sandbox": "omp-sbx", "task": "Review the uncommitted changes in this repository and list what you would fix." }
-```
+2. **Allow it when you register the server.** Repeat the flag for more
+   sandboxes:
+
+   ```console
+   $ sbx mcp rm sbx-tools
+   $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--allow-sandbox,reviewer
+   ```
+
+3. **Ask from another sandbox** that has `sbx-tools` loaded, not from
+   `reviewer` itself (see
+   [What a task in your sandbox can reach](#what-a-task-in-your-sandbox-can-reach)):
+
+   ```console
+   $ sbx run claude --static-mcp sbx-tools
+   ```
+
+   Or load it in a sandbox you already use:
+   `sbx mcp load sbx-tools --sandbox NAME`. Then, in Claude, ask:
+
+   > Ask reviewer to review the changes in this repository and list the
+   > riskiest ones.
+
+   Claude sends the sandbox's name, and can leave `agent` out:
+
+   ```json
+   { "sandbox": "reviewer", "task": "Review the uncommitted changes in this repository and list the riskiest ones." }
+   ```
 
 - **Opt-in only.** A `sandbox` the server wasn't registered with is
   refused, with the flag that would allow it. `delegate` never falls back
@@ -268,8 +301,7 @@ Your agent then sends the sandbox's name, and can leave `agent` out:
   second) and leaves it running afterwards.
 - **Never removed.** The server doesn't create, stop or remove your
   sandbox. `list_delegations` shows it as a user sandbox, and
-  `remove_delegation` refuses it. Names starting with `dlg-` can't be
-  allowed: those are the sandboxes the server makes itself.
+  `remove_delegation` refuses it.
 
 #### What a task in your sandbox can reach
 
