@@ -45,6 +45,14 @@ Before changing something, read the design doc for the part you touch:
   commands live in `website/src/data/site.ts`; `pnpm check` in `website/`
   compares them with `README.md`, `install.sh`, `sbxenv.yaml` and
   `cli/src/mcp.rs`, so change both in one PR
+- the user docs at https://sbxtools.dev/docs/ (Starlight, Markdown pages in
+  `website/src/content/docs/docs/`, sidebar in `website/src/data/docs-nav.ts`,
+  theme from the sbx-tools design system in `website/src/styles/docs-tokens.css`
+  and `docs.css`): plan D-W18 to D-W26. `scripts/check-docs.mjs` fails when a
+  page names an `sbx-tools` command or flag that `cli/src/main.rs` or
+  `run.rs` lacks, or an MCP tool `mcp.rs` or `op_mcp.rs` lacks, or when the
+  CLI and MCP reference pages miss one. Update the pages in the same change
+  as the CLI
 
 `shared/` is the source for `templates/*/bin/` and the generated blocks in
 the template files; edit it, then run `scripts/sync-shared`.
@@ -136,6 +144,6 @@ Leave tags, GHCR pushes, the tap and crates.io to the workflows.
   Bump that version in the change you want shipped.
 - `ci.yml`: pull requests that change `kits/`, `templates/` or `shared/`.
 - `website.yml`: builds the site on pull requests and pushes that change
-  `website/` or a file its content check reads (`README.md`, `install.sh`,
-  `sbxenv.yaml`, `cli/src/mcp.rs`), and deploys it to GitHub Pages from
-  `main`. It releases nothing else.
+  `website/` or a file its checks read (`README.md`, `install.sh`,
+  `sbxenv.yaml`, `cli/src/main.rs`, `run.rs`, `mcp.rs`, `op_mcp.rs`), and
+  deploys it to GitHub Pages from `main`. It releases nothing else.

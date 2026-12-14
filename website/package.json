@@ -11,13 +11,14 @@
     "build": "astro build",
     "preview": "astro preview",
     "astro": "astro",
-    "check": "astro check && node scripts/check-content.mjs",
+    "check": "astro check && node scripts/check-content.mjs && node scripts/check-docs.mjs",
     "links": "node scripts/links.mjs",
     "build:ci": "pnpm run check && astro build && pnpm run check:dist && pnpm run links",
     "check:dist": "node scripts/check-dist.mjs"
   },
   "dependencies": {
     "@astrojs/sitemap": "3.7.8",
+    "@astrojs/starlight": "0.43.3",
     "@fontsource-variable/martian-mono": "5.3.1",
     "@tailwindcss/vite": "4.3.5",
     "astro": "7.5.1",

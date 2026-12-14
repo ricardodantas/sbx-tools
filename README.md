@@ -408,6 +408,9 @@ docs/               the plan and design docs
 
 ## Docs
 
+User docs: https://sbxtools.dev/docs/ (install, guides, CLI and MCP
+reference). The files below are the design and contributor docs.
+
 - [Plan](docs/plan.md): goals, decisions, phases and what each one found
 - [Image size](docs/image-size.md): size rules and budgets
 - [Config sync](docs/config-sync.md): how host agent config reaches the sandbox

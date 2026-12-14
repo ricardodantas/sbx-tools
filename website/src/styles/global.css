@@ -5,6 +5,15 @@
 /* Hallmark · dismissed 58 · the window at y 550 holds the index of six sbx commands, which is the page itself, under the install line */
 
 @import "tailwindcss";
+/* The docs (Starlight, D-W21) use no utilities: keep their prose and code
+   out of the scan, so the landing page's CSS doesn't grow with them. */
+@source not "../content/docs";
+@source not "../components/docs";
+@source not "../lib/code-copy.ts";
+@source not "../lib/code-theme.ts";
+@source not "../data/docs-nav.ts";
+@source not "../lib/docs.ts";
+@source not "../../scripts";
 @import "@fontsource-variable/martian-mono/wdth.css";
 
 /* Tokens Tailwind has a namespace for (D-W4). `--*: initial` drops the

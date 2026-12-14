@@ -29,7 +29,7 @@ export const site = {
   tagline: "Kits, templates and a CLI for Docker Sandboxes.",
   license: { name: "Apache-2.0", url: "https://www.apache.org/licenses/LICENSE-2.0" },
   licenseLine: "Apache-2.0. The images also contain third-party software under their own licenses.",
-  docsUrl: `${REPO_URL}/tree/main/docs`,
+  docsUrl: "/docs/", // the Starlight docs (D-W18)
   author: { name: "Ricardo Dantas", url: "https://ricardodantas.me" },
 } as const;
 
@@ -200,11 +200,11 @@ export const footer = {
     {
       heading: "Docs",
       links: [
-        { label: "Config sync", href: `${BLOB}/docs/config-sync.md` },
-        { label: "Image size", href: `${BLOB}/docs/image-size.md` },
-        { label: "mise kit", href: `${BLOB}/docs/kits/mise.md` },
-        { label: "omp template", href: `${BLOB}/docs/templates/omp.md` },
-        { label: "agy template", href: `${BLOB}/docs/templates/agy.md` },
+        { label: "Quick start", href: "/docs/quick-start/" },
+        { label: "Running agents", href: "/docs/guides/running-agents/" },
+        { label: "Config sync", href: "/docs/guides/config-sync/" },
+        { label: "1Password", href: "/docs/guides/1password/" },
+        { label: "CLI reference", href: "/docs/reference/cli/" },
       ],
     },
     {
@@ -229,12 +229,8 @@ export const footer = {
   ],
 } as const satisfies { columns: readonly { heading: string; links: readonly Link[] }[] };
 
-/** Raw Markdown sources agents can read (llms.txt, D-W16). */
+/** Raw files in the repo that llms.txt also points agents at (D-W16, D-W24). */
 export const agentDocs = [
-  { label: "README", href: `${RAW}/README.md`, what: "Install, usage and every command" },
-  { label: "Config sync", href: `${RAW}/docs/config-sync.md`, what: "What is copied into a sandbox and what stays on the host" },
-  { label: "mise kit", href: `${RAW}/docs/kits/mise.md`, what: "The toolchain mixin kit" },
-  { label: "omp template", href: `${RAW}/docs/templates/omp.md`, what: "The Oh My Pi workload template" },
-  { label: "agy template", href: `${RAW}/docs/templates/agy.md`, what: "The Antigravity workload template" },
   { label: "Agent skill", href: `${RAW}/skills/sbx-tools/SKILL.md`, what: "The sbx-tools skill for coding agents" },
+  { label: "README", href: `${RAW}/README.md`, what: "The repository's README" },
 ] as const satisfies readonly (Link & { what: string })[];
