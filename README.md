@@ -4,10 +4,21 @@
 
 # sbx-tools
 
-Small, ready-to-run [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/)
-(`sbx`) kits for running AI coding agents in an isolated microVM, with the
-agent config you already set up on your machine, and the `sbx-tools` CLI that
-starts them.
+Run an AI coding agent in an isolated [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/)
+(`sbx`) microVM with the config you already set up on your machine. One
+command starts it:
+
+```console
+$ eval "$(sbx-tools shell-init)"   # once, in your shell rc
+$ sbx run omp                      # from any project folder
+```
+
+Your MCP servers, skills and settings come along. Host tokens and sign-ins
+stay on the host unless you pass `--with-credentials`. A Claude subscription
+works in `omp` through the credential proxy in `sbx`, so the token never
+enters the sandbox. Install steps are [below](#install).
+
+This repo has ready-made `sbx` kits and the `sbx-tools` CLI that starts them:
 
 | Name | Type | What it does |
 | --- | --- | --- |
