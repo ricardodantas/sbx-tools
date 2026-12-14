@@ -4,6 +4,7 @@
 mod init;
 mod mcp;
 mod run;
+mod setup;
 mod stage;
 
 use anyhow::Result;
@@ -75,6 +76,22 @@ enum Cmd {
     },
     /// Print a shell function that makes `sbx run omp|agy` call sbx-tools.
     ShellInit,
+    /// One-time setup: load shell-init from your shell's rc file and allow
+    /// the sbx-tools images in sbx's kit.allowedSources. Safe to re-run.
+    Setup {
+        /// Leave your shell rc file alone
+        #[arg(long)]
+        no_modify_rc: bool,
+        /// Leave sbx's kit.allowedSources alone
+        #[arg(long)]
+        no_sbx_settings: bool,
+        /// Shell to set up (zsh or bash; default: from $SHELL)
+        #[arg(long)]
+        shell: Option<String>,
+        /// Also put DIR on PATH in the rc file when it isn't already
+        #[arg(long, value_name = "DIR")]
+        path_dir: Option<PathBuf>,
+    },
     /// MCP server (stdio) that lets an agent hand tasks to omp or agy in
     /// another sandbox. Register it on the host:
     /// sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
@@ -147,6 +164,17 @@ fn real_main() -> Result<()> {
             output,
         }),
         Cmd::Mcp { allow_roots, rex } => mcp::serve(mcp::Options { allow_roots, rex }),
+        Cmd::Setup {
+            no_modify_rc,
+            no_sbx_settings,
+            shell,
+            path_dir,
+        } => setup::setup(setup::Options {
+            modify_rc: !no_modify_rc,
+            sbx_settings: !no_sbx_settings,
+            shell,
+            path_dir,
+        }),
         Cmd::ShellInit => {
             print!("{SHELL_INIT}");
             Ok(())

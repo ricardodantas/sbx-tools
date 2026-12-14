@@ -56,6 +56,13 @@ test_delegate_runs_agent_in_its_own_sandbox() {
   assert_eq "$(ls -A "$T/cache/sbx-tools/dlg-omp-proj/auth" | wc -l | tr -d ' ')" 0
 }
 
+test_delegate_passes_model() {
+  setup
+  mcp "$init" "$(call 2 delegate '{"agent":"agy","task":"t","model":"claude-sonnet-5-5-low"}')" "$(result 3 dlg-agy-agy)" > "$T/out"
+  assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
+  assert_contains "$T/calls" "sbx-launch agy --model claude-sonnet-5-5-low -p t"
+}
+
 test_delegate_without_workspace_uses_scratch() {
   setup
   mcp "$init" "$(call 2 delegate '{"agent":"agy","task":"t"}')" "$(result 3 dlg-agy-agy)" > "$T/out"

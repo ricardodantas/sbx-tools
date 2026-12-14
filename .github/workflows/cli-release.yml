@@ -11,6 +11,8 @@ on:
       - cli/**
       - scripts/brew-formula
       - tests/sbx-tools*.test.sh
+      - install.sh
+      - tests/install.test.sh
       - .github/workflows/cli-release.yml
   workflow_dispatch:
 
@@ -42,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           export SBX_TOOLS="$PWD/cli/target/debug/sbx-tools"
-          for t in tests/sbx-tools*.test.sh; do "$t"; done
+          for t in tests/sbx-tools*.test.sh tests/install.test.sh; do bash "$t"; done
       - name: Package check
         working-directory: cli
         run: cargo publish --locked --dry-run

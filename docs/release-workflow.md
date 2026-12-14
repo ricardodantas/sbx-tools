@@ -115,6 +115,11 @@ the crate on crates.io, `mise use -g cargo:sbx-tools` works too; with
 `[package.metadata.binstall]` in `cli/Cargo.toml`. A short name
 (`mise use sbx-tools`) would need an entry in mise's registry.
 
+`install.sh` on `main` is the curl installer: it reads the newest `cli-v*`
+release from the GitHub API, so a new CLI release reaches it with no other
+step. It and mise (`--postinstall 'sbx-tools setup'`) run `sbx-tools setup`;
+the formula's caveats tell Homebrew users to run it.
+
 ## CI (`ci.yml`)
 
 Runs on pull requests that change a kit, a template or `shared/`:

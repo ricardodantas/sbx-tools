@@ -5,12 +5,12 @@
 # sbx-tools
 
 Run an AI coding agent in an isolated [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/)
-(`sbx`) microVM with the config you already set up on your machine. One
-command starts it:
+(`sbx`) microVM with the config you already set up on your machine. Install
+it, then start the agent from any project folder:
 
 ```console
-$ eval "$(sbx-tools shell-init)"   # once, in your shell rc
-$ sbx run omp                      # from any project folder
+$ curl -fsSL https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/install.sh | sh
+$ sbx run omp
 ```
 
 Your MCP servers, skills and settings come along. Host tokens and sign-ins
@@ -45,41 +45,68 @@ Here a *template* is a **workload kit** (it decides which agent starts) and a
 You need the `sbx` CLI (v0.56 or later; the kits use the v3 kit format) on
 macOS with Apple silicon or Linux with KVM.
 
-Install the `sbx-tools` CLI any of these ways:
+### Automatic
+
+```console
+$ curl -fsSL https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/install.sh | sh
+```
+
+[`install.sh`](install.sh) downloads the binary for your machine into
+`~/.local/bin` and checks its SHA-256 checksum. Then it runs
+[`sbx-tools setup`](#what-sbx-tools-setup-does): your shell (from `$SHELL`)
+loads the `sbx run omp` hook, with `~/.local/bin` on `PATH` if it isn't
+there, and `sbx` is allowed to pull the images. Options go after `sh -s --`:
+`--version X.Y.Z`, `--dir DIR`, `--no-modify-rc`, `--no-sbx-settings`.
+
+### Homebrew, mise or Cargo
+
+Install the binary, then run `sbx-tools setup` once. mise runs it for you
+through `--postinstall`:
 
 ```console
 # Homebrew (macOS, Linux)
 $ brew install ricardodantas/tap/sbx-tools
+$ sbx-tools setup
 
-# mise, from the GitHub release
-$ mise use -g 'github:ricardodantas/sbx-tools[version_prefix=cli-v]'
+# mise, from the GitHub release; setup runs after the install
+$ mise use -g --postinstall 'sbx-tools setup' 'github:ricardodantas/sbx-tools[version_prefix=cli-v]'
 
 # Cargo: a prebuilt binary with cargo-binstall, or build from source
-$ cargo binstall sbx-tools
-$ cargo install sbx-tools
+$ cargo binstall sbx-tools     # or: cargo install sbx-tools
+$ sbx-tools setup
 ```
 
 With mise, `version_prefix` makes it read only the CLI's releases (`cli-v*`),
 not the image releases in the same repo; it checks the checksum and the build
-attestation. `mise use -g cargo:sbx-tools` also works (it uses
-`cargo-binstall` when installed). Binaries are also on the
+attestation. Binaries are also on the
 [releases page](https://github.com/ricardodantas/sbx-tools/releases), with a
-`SHA256SUMS.txt`.
+`SHA256SUMS.txt`. Homebrew can't run `setup` for you (formulas may not edit
+files in your home folder), so it prints the reminder after the install.
 
-`sbx` installs remote kits from Docker Hub only by default, so allow these
-images once. The setting replaces the whole list, so keep the defaults:
+### What `sbx-tools setup` does
 
-```console
-$ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardodantas/sbx-tools/"]'
-```
+It runs the two steps below and is safe to run again. To do them by hand
+instead:
 
-To make `sbx run omp` and `sbx run agy` work, add this to your shell rc
-(`~/.zshrc` or `~/.bashrc`). Every other `sbx` command passes through
-unchanged:
+1. **Load the shell hook.** Add this to your shell rc (`~/.zshrc`, or
+   `~/.bashrc`; `~/.bash_profile` on macOS). It makes `sbx run omp` and
+   `sbx run agy` go through sbx-tools; every other `sbx` command passes
+   through unchanged. `--no-modify-rc` skips this step.
 
-```sh
-eval "$(sbx-tools shell-init)"
-```
+   ```sh
+   eval "$(sbx-tools shell-init)"
+   ```
+
+2. **Allow the images.** `sbx` installs remote kits from Docker Hub only by
+   default. `setup` adds `ghcr.io/ricardodantas/sbx-tools/` to
+   `kit.allowedSources` and keeps your entries. By hand (the setting
+   replaces the whole list, so keep the defaults in it):
+
+   ```console
+   $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardodantas/sbx-tools/"]'
+   ```
+
+   `--no-sbx-settings` skips this step.
 
 ## Use
 
@@ -149,14 +176,31 @@ $ sbx run omp --static-mcp sbx-tools      # or load it into a running sandbox:
 $ sbx mcp load sbx-tools --sandbox omp-myproject
 ```
 
-The agent gets four tools: `delegate` (agent, task, and a workspace inside an
-`--allow-root` folder, or an empty scratch folder), `delegation_result`,
+The agent gets four tools: `delegate` (agent, task, an optional model, and a
+workspace inside an `--allow-root` folder or an empty scratch folder),
+`delegation_result`,
 `list_delegations` and `remove_delegation`. Each agent and workspace pair
 gets its own sandbox (`dlg-<agent>-<folder>`), which has no MCP servers, so
 it can't delegate further. The tools never run a host command and only
 touch sandboxes the server started. Add `--rex` to watch each run in a Rex
 pane. The delegated agent needs its own sign-in: approve the `anthropic`
 binding once with `sbx run omp`, or sign in to agy once with `sbx run agy`.
+When one model's quota runs out, pass another in `model` (for agy, a name
+from `agy models`).
+
+### Agent skill
+
+[`skills/sbx-tools/SKILL.md`](skills/sbx-tools/SKILL.md) teaches a coding
+agent to use sbx-tools: setup, starting and re-attaching to sandboxes,
+credentials, `sbxenv.yaml` and delegation. Install it with the
+[skills CLI](https://github.com/vercel-labs/skills):
+
+```console
+$ npx skills add ricardodantas/sbx-tools
+```
+
+Or copy the folder into your agent's skills folder (for Claude Code,
+`~/.claude/skills/`).
 
 ## Repo layout
 
@@ -167,6 +211,8 @@ templates/agy/      the agy workload kit
 shared/             base Dockerfile, network allow lists and in-sandbox
                     scripts, copied into each template by scripts/sync-shared
 cli/                the sbx-tools CLI (Rust)
+install.sh          the curl installer (download, checksum, sbx-tools setup)
+skills/sbx-tools/   agent skill for using sbx-tools
 scripts/            test, image-size, sync-shared, brew-formula
 tests/              shell test suites
 docs/               the plan and design docs

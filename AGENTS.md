@@ -19,6 +19,13 @@ Before changing something, read the design doc for the part you touch:
 - the CLI (`cli/`): `scripts/test` builds it and runs its Rust and shell
   tests; `tests/sbx-tools*.test.sh` run the built binary (`SBX_TOOLS`), with a
   fake `sbx` where they need one
+- install and setup: `install.sh` only downloads, checks and calls
+  `sbx-tools setup` (`cli/src/setup.rs`), which owns the shell rc and
+  `kit.allowedSources` steps; Homebrew's caveats and mise's `--postinstall`
+  point at the same command. Tests: `tests/install.test.sh`,
+  `tests/sbx-tools-setup.test.sh`
+- [skills/sbx-tools/SKILL.md](skills/sbx-tools/SKILL.md), the agent skill:
+  update it in the same change as any CLI command, flag or MCP tool it names
 - the MCP delegation server (`cli/src/mcp.rs`): plan D11 and Phase 6. sbx's
   MCP gateway drops a tool call after about 50 seconds, so every tool returns
   fast; long work runs in the background and the caller polls

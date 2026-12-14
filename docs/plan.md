@@ -389,9 +389,9 @@ leave green.
   `--static-mcp sbx-tools-test`, the entry was written and the gateway listed
   the server's tools (`delegate`, `delegation_result`, ...). Two shell
   tests.
-- [ ] **6.3** In sandboxes: omp, through the gateway, delegates a task to agy
+- [x] **6.3** In sandboxes: omp, through the gateway, delegates a task to agy
   in a second sandbox and gets its answer back.
-  *Progress:* omp to omp works end to end: from inside `omp-dlg`, a
+  *Result:* omp to omp works end to end: from inside `omp-dlg`, a
   `delegate` call through the gateway started `dlg-omp-demo`, and
   `delegation_result` returned omp's answer ("391" for 17 x 23) on the
   Claude subscription. That needed a fix: sbx 0.56 reports
@@ -401,6 +401,12 @@ leave green.
   reaches agy and stops at "authentication required": agy has no sbx-native
   credential (sbx's `google` service is a Gemini API key, which agy 1.5.30
   ignores), so it needs one interactive Google sign-in with `sbx run agy`.
+  With the host's agy sign-in copied in (`--with-credentials`, the user's
+  choice), omp to agy worked through the gateway too. agy's Gemini models
+  were out of quota ("Individual quota reached"), so `delegate` gained an
+  optional `model` argument; with `model: claude-sonnet-5-5-low`, agy in
+  `dlg-agy-demo` answered "399" for 19 x 21 and `delegation_result`
+  returned it to omp.
 
 ### Phase 7: docs
 
@@ -409,6 +415,19 @@ leave green.
   *Result:* a docs pass reconciled the README, AGENTS.md, config-sync, the
   template and kit docs, image-size and this plan with the code, including
   the `sbx-tools` rename (D12), delegation and the release workflows.
+
+### Phase 8: install in one step
+
+- [x] **8.1** `sbx-tools setup` does the one-time steps (shell rc hook,
+  `kit.allowedSources`) and is safe to re-run; `install.sh` downloads and
+  checks the binary, then runs it; the Homebrew caveats and mise's
+  `--postinstall` point at it.
+  *Result:* `tests/sbx-tools-setup.test.sh` (7 tests) and
+  `tests/install.test.sh` (4 tests, a fake release over `file://`) pass.
+  Homebrew can't run it for the user: formulas may not write to the home
+  folder.
+- [x] **8.2** An agent skill, `skills/sbx-tools/SKILL.md`, covers setup,
+  running, credentials, `sbxenv.yaml` and delegation.
 
 ## Lessons carried over from `sandbox-dev`
 

@@ -160,6 +160,7 @@ fn tools() -> Value {
                     "agent": {"type": "string", "enum": TEMPLATES, "description": "Which agent runs the task"},
                     "task": {"type": "string", "description": "The full instructions; the agent sees nothing else from this conversation"},
                     "workspace": {"type": "string", "description": "Host folder to work in. Must be inside a folder allowed when this server was registered. Omit for an empty scratch folder."},
+                    "model": {"type": "string", "description": "Model for this task, passed to the agent's --model (for agy, its `agy models` names). Omit to use the agent's default."},
                     "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MIN, "description": "Give up after this long (default 20)"}
                 },
                 "required": ["agent", "task"]
@@ -295,6 +296,11 @@ impl Server {
             .filter(|t| !t.trim().is_empty())
             .context("task is empty")?
             .to_string();
+        let model = match args["model"].as_str().map(str::trim) {
+            None | Some("") => None,
+            Some(m) if valid_model(m) => Some(m.to_string()),
+            Some(m) => bail!("model {m:?} has characters a model name doesn't use"),
+        };
         let minutes = args["timeout_minutes"]
             .as_u64()
             .unwrap_or(DEFAULT_TIMEOUT_MIN)
@@ -331,7 +337,7 @@ impl Server {
         let (server, agent, run) = (self.clone(), agent.to_string(), name.clone());
         std::thread::spawn(move || {
             let result = server
-                .execute(&agent, &task, &ws, &run, minutes)
+                .execute(&agent, &task, model.as_deref(), &ws, &run, minutes)
                 .unwrap_or_else(|e| text(format!("{e:#}"), true));
             if let Some(r) = server.runs.lock().unwrap().get_mut(&run) {
                 r.result = Some(result);
@@ -383,6 +389,7 @@ impl Server {
         &self,
         agent: &str,
         task: &str,
+        model: Option<&str>,
         ws: &Path,
         name: &str,
         minutes: u64,
@@ -403,7 +410,11 @@ impl Server {
         cmd.args(["exec", "-w"])
             .arg(ws)
             .arg(name)
-            .args(["sbx-launch", agent, "-p", task]);
+            .args(["sbx-launch", agent]);
+        if let Some(m) = model {
+            cmd.args(["--model", m]);
+        }
+        cmd.args(["-p", task]);
         if agent == "agy" {
             // The sandbox is the permission boundary.
             cmd.arg("--dangerously-skip-permissions");
@@ -561,6 +572,15 @@ fn run_with_timeout(
     Ok((code, output))
 }
 
+/// A model name as agents spell them (`sonnet`, `claude-sonnet-5-5-low`,
+/// `anthropic/claude-opus`): no leading dash, so it can't become a flag.
+fn valid_model(m: &str) -> bool {
+    m.len() <= 100
+        && !m.starts_with('-')
+        && m.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._:/-".contains(c))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,6 +628,12 @@ mod tests {
                 .is_err()
         );
         assert!(s.delegate(&json!({"agent": "omp", "task": " "})).is_err());
+        assert!(
+            s.delegate(&json!({"agent": "agy", "task": "x", "model": "--help"}))
+                .is_err()
+        );
+        assert!(valid_model("claude-sonnet-5-5-low") && valid_model("anthropic/claude:1.5"));
+        assert!(!valid_model("a b") && !valid_model("-m"));
     }
 
     #[test]

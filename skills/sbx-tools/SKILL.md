@@ -1,0 +1,83 @@
+---
+name: sbx-tools
+description: Run AI coding agents (omp, agy) in Docker Sandboxes with sbx-tools. Use when the user wants to start or re-attach to an `sbx run omp` / `sbx run agy` sandbox, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, or hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`).
+---
+
+# sbx-tools
+
+`sbx-tools` starts the `omp` (Oh My Pi, with agy installed too) and `agy`
+(Antigravity CLI) templates in Docker Sandboxes (`sbx`) microVMs, with the
+user's host agent config copied in and secrets left on the host. Run every
+command here **on the host**, unless the step says you are inside a sandbox.
+`sbx-tools <command> --help` is the source of truth for flags.
+
+## Install and set up
+
+1. `sbx-tools --version`. If it's missing, install it with the user's OK:
+   `curl -fsSL https://raw.githubusercontent.com/ricardodantas/sbx-tools/main/install.sh | sh`
+   (or `brew install ricardodantas/tap/sbx-tools`, `cargo binstall sbx-tools`).
+2. `sbx-tools setup`. It adds `eval "$(sbx-tools shell-init)"` to the shell
+   rc and `ghcr.io/ricardodantas/sbx-tools/` to sbx's `kit.allowedSources`;
+   re-running it changes nothing. The hook loads in a new shell, so in the
+   current one call `sbx-tools run …` directly.
+
+Done when `sbx-tools setup` reports both steps as already done.
+
+## Start an agent
+
+From the project folder: `sbx run omp` (or `sbx-tools run omp`; `agy` the
+same way). The first run creates sandbox `<template>-<folder>`; later runs
+re-attach to it.
+
+- Agent arguments go after `--`: `sbx run omp -- --model sonnet`.
+- Options before `--`: `--name NAME`, `--no-mise` (leave out the mise kit),
+  `--no-sync` (copy no host config), `--dry-run` (print the sbx commands),
+  extra workspaces as `PATH[:TARGET][:ro]`. Any other flag goes to
+  `sbx create`.
+- Create-time options only apply when the sandbox is created. To change
+  them on an existing one: `sbx rm <name>`, then run again.
+- `--with-credentials` copies the host's agent sign-ins into the sandbox.
+  Pass it only when the user asks for it.
+
+## Credentials
+
+- **Claude subscription in omp**: stored once in sbx (`sbx setup` or
+  `sbx secret set`) plus an approved `anthropic` binding, which the first
+  interactive `sbx run omp` asks for. The token stays in sbx's proxy; omp
+  sees a placeholder. A 401 "x-api-key header is required" means the
+  binding isn't approved.
+- **agy**: no credential sbx can hold. The user signs in once inside
+  `sbx run agy`; sandboxes of that template share the sign-in.
+- **Blocked host**: the sandbox allows a fixed network list. The user runs
+  `sbx policy allow network <host>` on the host.
+
+## Project file
+
+`sbx-tools init --yes --agent omp` writes `sbxenv.yaml` (default kit:
+mise; `--kit REF` repeatable, `--no-kits`, `--name`, `--force`). Without
+`--yes` it asks interactively, so use `--yes` when you run it yourself.
+
+## Hand a task to another agent
+
+On the host, once:
+`sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev`,
+then start the caller with `--static-mcp sbx-tools` or
+`sbx mcp load sbx-tools --sandbox <name>`.
+
+Inside the calling sandbox, the MCP tools:
+
+1. `delegate` {agent: omp|agy, task, workspace?, model?, timeout_minutes?}
+   returns at once with a run name. The task text is all the other agent
+   sees, so make it complete. `workspace` must sit inside an
+   `--allow-root` folder; without it the agent gets a scratch folder.
+2. `delegation_result` {name, wait_seconds ≤ 40}: poll until the answer
+   comes back. "still working" means call it again. sbx's gateway drops
+   calls that take longer than about 50 seconds, which is why `delegate`
+   doesn't wait.
+3. `list_delegations`, `remove_delegation` {name}: list or delete the
+   sandboxes this server started.
+
+On a quota error ("Individual quota reached"), call `delegate` again with
+another `model` (for agy, a name from `agy models`). An "authentication
+required" answer means the delegated agent needs its sign-in (see
+Credentials).
