@@ -134,12 +134,19 @@ Inside the sandbox: `op_list_vaults`, `op_list_items` {vault},
 references. To use a secret, write its reference into the project's
 config (for example `.env.op` with `NAME="op://vault/item/field"`) and
 tell the user to run the command outside the sandbox with
-`op run --env-file .env.op -- <command>` or `op inject`. Never ask the
-user for a value, and never try to recover one. Writes, when listed: `op_create_item` {vault, title,
+`op run --env-file .env.op -- <command>` or `op inject`. Reference only
+the vaults `op_list_vaults` shows, and remind the user to check the
+references before resolving them with their own 1Password session (it can
+reach vaults the server doesn't allow), or to resolve them with the
+service account token. Never ask the user for a value, and never try to
+recover one. Writes, when listed: `op_create_item` {vault, title,
 category, fields: [{label, value | generate: true}]}, `op_update_item`
 {reference, value | generate}, `op_create_environment` {name},
 `op_set_environment_variable` {environment, name, value | generate}.
 `generate: true` stores a random value and never returns it. Nothing can
 be deleted. "writes ... are off" or "not allowed here" means the
 registration doesn't allow it: tell the user which flag would, rather than
-working around it.
+working around it. "that item is not in vault X" means the item ID or link
+points into another vault. "rate limited ... retry in Ns" (30 `op` runs a
+minute per server): wait, don't loop. "the item changed in 1Password while
+it was being updated": nothing was written; call `op_update_item` again.

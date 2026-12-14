@@ -289,6 +289,23 @@ into the process:
 $ op run --env-file .env.op -- npm test
 ```
 
+**Check what the agent wrote before you resolve it.** `op run` and `op
+inject` resolve every `op://` reference in the file with the access of
+whoever runs them. Signed in as you, that includes vaults the server
+doesn't allow, such as your Private vault, so an agent (or a prompt
+injected into it) could write `op://Private/...` and your own `op` would
+resolve it. Read the references first (they should name only the vaults
+you gave the server), or resolve them with the service account token so
+its grants are the limit:
+
+```console
+$ OP_SERVICE_ACCOUNT_TOKEN="$(op read "op://Private/sbx agents service account/credential")" \
+    op run --env-file .env.op -- npm test
+```
+
+Write `op inject` output outside the project folder: the sandbox mounts it
+and can read anything written there.
+
 ## How secrets stay safe
 
 - **The token never enters a sandbox.** It lives in the server's memory on
@@ -297,9 +314,18 @@ $ op run --env-file .env.op -- npm test
 - **Only the service account.** Every `op` the server runs gets a cleaned
   environment with nothing of your own sessions or the desktop app.
 - **No value comes back.** No tool returns one, and error text is scrubbed
-  of every value the call handled and of the token.
+  of every value the call handled (for an update, every string in the
+  item) and of the whole token before it's cut to 500 characters.
 - **Two limits:** what the service account was granted, and the `--vault`
-  and `--environment` lists.
+  and `--environment` lists, resolved to IDs when the server starts. An
+  item `op` finds in another vault is refused, and so is a value to store
+  that refers to a vault outside the list.
+- **Updates don't overwrite other changes.** `op_update_item` checks the
+  item's version again just before writing, and writes nothing if it
+  changed.
+- **A request budget.** Each server (one per sandbox) runs `op` at most 30
+  times a minute, so one sandbox can't spend the service account's shared
+  request quota.
 - **An audit log** at `~/.cache/sbx-tools/op-mcp/audit.log` (mode 0600)
   gets one line per call, never a value.
 
@@ -321,6 +347,11 @@ $ op run --env-file .env.op -- npm test
 | "writes to vault X are off" | Register again with `--write-vault X` and `--replace`. |
 | "sbx already has an MCP server called 1password" | Add `--replace`, or `--name` to register another one. |
 | "need the 1Password CLI beta" | Install the beta and pass `--op-bin` with its path. |
+| "--environment X: the service account can't see an Environment" | Check the name, or give the service account that Environment. |
+| "that item is not in vault X" | The item ID or link points into another vault. Use an item from an allowed vault. |
+| "the value holds an op:// reference to vault X, which is not allowed here" | Store references to the allowed vaults only, or add the vault with `--vault`. |
+| "the item changed in 1Password while it was being updated" | Someone edited it at the same moment. Nothing was written; ask again. |
+| "rate limited: ... retry in Ns" | The server's 30 `op` runs a minute are spent. Wait that long. |
 | "backend registration changed or was revoked" | You registered it again. `sbx mcp unload` and `sbx mcp load` it in that sandbox. |
 | The tools don't show up | `sbx mcp load 1password --sandbox NAME`, or create the sandbox with `--static-mcp 1password`. |
 | An unlock prompt for every new sandbox | sbx starts one server per sandbox and `--token-ref` reads the token in each. Use `--token-file` with a 0600 file instead. |

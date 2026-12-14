@@ -36,6 +36,15 @@ const MAX_VALUE: usize = 10 * 1024;
 const GENERATED_LEN: usize = 32;
 /// The longest error text an agent gets back.
 const MAX_ERROR: usize = 500;
+/// A token prefix this long left at the end of a cut error is hidden too.
+const MIN_SECRET_PREFIX: usize = 8;
+/// The `op` request budget per server process (sbx starts one per
+/// sandbox): a burst of this many, refilled at this many a minute. Each
+/// `op` run spends the service account's shared request quota.
+const OP_BURST: f64 = 30.0;
+const OP_PER_MINUTE: f64 = 30.0;
+/// How long `op environment list` is reused.
+const ENV_LIST_TTL: Duration = Duration::from_secs(30);
 
 pub struct Options {
     pub token_ref: Option<String>,
@@ -80,6 +89,45 @@ fn denied(msg: impl Into<String>) -> anyhow::Error {
     anyhow::Error::new(Denied(msg.into()))
 }
 
+/// A token bucket: `capacity` runs at once, refilled at `per_sec`.
+struct Budget {
+    capacity: f64,
+    per_sec: f64,
+    state: Mutex<(f64, Instant)>,
+}
+
+impl Budget {
+    fn new(capacity: f64, per_minute: f64) -> Budget {
+        Budget {
+            capacity,
+            per_sec: per_minute / 60.0,
+            state: Mutex::new((capacity, Instant::now())),
+        }
+    }
+
+    fn take(&self) -> Result<()> {
+        self.take_at(Instant::now())
+    }
+
+    /// Spend one run at `now`, or say how long until one is free.
+    fn take_at(&self, now: Instant) -> Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (left, last) = *state;
+        let left = (left + now.saturating_duration_since(last).as_secs_f64() * self.per_sec)
+            .min(self.capacity);
+        if left >= 1.0 {
+            *state = (left - 1.0, now);
+            return Ok(());
+        }
+        *state = (left, now);
+        let wait = ((1.0 - left) / self.per_sec).ceil().max(1.0);
+        Err(denied(format!(
+            "rate limited: this server makes at most {} 1Password requests a minute, to spare the service account's quota; retry in {wait}s",
+            self.per_sec * 60.0
+        )))
+    }
+}
+
 /// Runs `op` as the service account and nothing else.
 struct Op {
     bin: PathBuf,
@@ -87,6 +135,7 @@ struct Op {
     config_dir: PathBuf,
     path: Option<OsString>,
     tmpdir: Option<OsString>,
+    budget: Budget,
 }
 
 impl Op {
@@ -109,6 +158,7 @@ impl Op {
     /// Run `op ARGS`, feeding `input` on stdin; its stdout, or an error
     /// carrying its cleaned-up stderr.
     fn run(&self, args: &[&str], input: Option<&[u8]>) -> Result<String> {
+        self.budget.take()?;
         let mut c = self.command();
         c.args(args);
         run_with_timeout(c, input, OP_TIMEOUT)
@@ -239,11 +289,16 @@ struct Server {
     label: String,
     vaults: Vec<Named>,
     write_vaults: HashSet<String>,
-    environments: Vec<String>,
-    write_environments: Vec<String>,
+    /// `--environment`, resolved at start; empty means every one the
+    /// service account sees.
+    environments: Vec<Named>,
+    /// `--write-environment`, resolved at start.
+    write_environments: Vec<Named>,
     allow_write: bool,
     allow_create_environment: bool,
     created_environments: Mutex<Vec<Named>>,
+    /// The last `op environment list`, and when it ran.
+    env_cache: Mutex<Option<(Instant, Vec<Named>)>>,
     audit: PathBuf,
     audit_lock: Mutex<()>,
 }
@@ -282,6 +337,7 @@ fn open(opts: Options) -> Result<(Arc<Server>, PathBuf)> {
     let dir = mcp_common::cache_dir()?.join("op-mcp");
     std::fs::create_dir_all(&dir)?;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    remove_stale_run_dirs(&dir);
     let config_dir = dir.join(format!("run-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&config_dir);
     std::fs::DirBuilder::new()
@@ -294,12 +350,45 @@ fn open(opts: Options) -> Result<(Arc<Server>, PathBuf)> {
         config_dir: config_dir.clone(),
         path: std::env::var_os("PATH"),
         tmpdir: std::env::var_os("TMPDIR"),
+        budget: Budget::new(OP_BURST, OP_PER_MINUTE),
     };
     match start(opts, op, dir.join("audit.log")) {
         Ok(server) => Ok((server, config_dir)),
         Err(e) => {
             let _ = std::fs::remove_dir_all(&config_dir);
             Err(e)
+        }
+    }
+}
+
+/// Remove the `run-<pid>` folders of servers that are gone. A server ended
+/// by a signal never removes its own; this runs at the next start, without
+/// a signal handler.
+fn remove_stale_run_dirs(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("run-"))
+            .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        else {
+            continue;
+        };
+        if pid == std::process::id().to_string() {
+            continue;
+        }
+        let alive = Command::new("kill")
+            .args(["-0", pid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !alive {
+            let _ = std::fs::remove_dir_all(e.path());
         }
     }
 }
@@ -593,16 +682,42 @@ fn start(opts: Options, op: Op, audit: PathBuf) -> Result<Arc<Server>> {
             None => bail!("--write-vault {want}: not one of the allowed vaults"),
         }
     }
+    // Environments by ID from here on, as vaults are, so a name can't
+    // later match another Environment.
+    let mut env_cache = None;
+    let (mut environments, mut write_environments) = (Vec::new(), Vec::new());
+    if !opts.environments.is_empty() || !opts.write_environments.is_empty() {
+        let all = environment_list(&op)?;
+        for (flag, wants, out) in [
+            ("--environment", &opts.environments, &mut environments),
+            (
+                "--write-environment",
+                &opts.write_environments,
+                &mut write_environments,
+            ),
+        ] {
+            for want in wants {
+                match all.iter().find(|n| n.matches(want)) {
+                    Some(n) => out.push(n.clone()),
+                    None => bail!(
+                        "{flag} {want}: the service account can't see an Environment by that name or ID"
+                    ),
+                }
+            }
+        }
+        env_cache = Some((Instant::now(), all));
+    }
     Ok(Arc::new(Server {
         op,
         label: opts.name.unwrap_or_else(|| "1password".into()),
         vaults,
         write_vaults,
-        environments: opts.environments,
-        write_environments: opts.write_environments,
+        environments,
+        write_environments,
         allow_write: opts.allow_write,
         allow_create_environment: opts.allow_create_environment,
         created_environments: Mutex::new(Vec::new()),
+        env_cache: Mutex::new(env_cache),
         audit,
         audit_lock: Mutex::new(()),
     }))
@@ -641,6 +756,17 @@ fn load_token(opts: &Options, bin: &Path) -> Result<String> {
     Ok(token)
 }
 
+const NEEDS_BETA: &str = "1Password Environments need the 1Password CLI beta (`op environment`); register this server with --op-bin pointing at it";
+
+/// `op environment list`, with the beta hint when `op` lacks it.
+fn environment_list(op: &Op) -> Result<Vec<Named>> {
+    match op.json(&["environment", "list", "--format", "json"], None) {
+        Ok(v) => Ok(named_list(&v)),
+        Err(e) if format!("{e:#}").contains("unknown command") => bail!(NEEDS_BETA),
+        Err(e) => Err(e),
+    }
+}
+
 fn named_list(v: &Value) -> Vec<Named> {
     v.as_array()
         .map(|a| {
@@ -656,7 +782,7 @@ fn named_list(v: &Value) -> Vec<Named> {
         .unwrap_or_default()
 }
 
-const INSTRUCTIONS: &str = "1Password, through a service account limited to the vaults and Environments the user allowed. No tool returns a secret value, and none can: you work with names and op:// references. Find secrets with op_list_vaults, op_list_items and op_describe_item, and Environments with op_list_environments and op_describe_environment. To use a secret, put its op:// reference in config (for example an .env file of NAME=\"op://...\" lines) for the user or CI to resolve outside this sandbox with op run or op inject. Never ask for, guess or try to recover a value. When write tools are listed, generate: true stores a random value without returning it. Nothing can be deleted.";
+const INSTRUCTIONS: &str = "1Password, through a service account limited to the vaults and Environments the user allowed. No tool returns a secret value, and none can: you work with names and op:// references. Find secrets with op_list_vaults, op_list_items and op_describe_item, and Environments with op_list_environments and op_describe_environment. To use a secret, put its op:// reference in config (for example an .env file of NAME=\"op://...\" lines) for the user or CI to resolve outside this sandbox with op run or op inject. Only reference the vaults op_list_vaults shows. Never ask for, guess or try to recover a value. When write tools are listed, generate: true stores a random value without returning it. Nothing can be deleted.";
 
 fn gen_or_value() -> Value {
     json!({
@@ -800,8 +926,11 @@ impl Handler for Server {
         match result {
             Ok(t) => text(t, false),
             // Defence in depth: the tools scrub what they handled, and the
-            // token is scrubbed from everything.
-            Err(e) => text(scrub(&format!("{e:#}"), &[self.op.token.as_str()]), true),
+            // token is scrubbed from everything, whole, before the one cut.
+            Err(e) => {
+                let token = [self.op.token.as_str()];
+                text(clip(&redact(&format!("{e:#}"), &token), &token), true)
+            }
         }
     }
 }
@@ -838,12 +967,12 @@ impl Server {
             }
         );
         if !self.environments.is_empty() {
-            out += &format!(" Environments: {}.", self.environments.join(", "));
+            out += &format!(" Environments: {}.", names(&self.environments));
         }
         if !self.write_environments.is_empty() {
             out += &format!(
                 " Writable Environments: {}.",
-                self.write_environments.join(", ")
+                names(&self.write_environments)
             );
         }
         if self.allow_create_environment {
@@ -928,15 +1057,16 @@ impl Server {
 
     fn list_items(&self, args: &Value) -> Result<String> {
         let vault = self.vault(str_arg(args, "vault")?)?;
+        // One argv entry each, flag and value joined, so a value can't be
+        // read as another flag.
+        let mut filters = Vec::new();
+        for (key, flag) in [("tag", "--tags"), ("category", "--categories")] {
+            if args[key].as_str().is_some_and(|s| !s.is_empty()) {
+                filters.push(format!("{flag}={}", name_arg(args, key)?));
+            }
+        }
         let mut a = vec!["item", "list", "--vault", &vault.id, "--format", "json"];
-        let tag = args["tag"].as_str().unwrap_or_default();
-        let category = args["category"].as_str().unwrap_or_default();
-        if !tag.is_empty() {
-            a.extend(["--tags", tag]);
-        }
-        if !category.is_empty() {
-            a.extend(["--categories", category]);
-        }
+        a.extend(filters.iter().map(String::as_str));
         let items = self.op.json(&a, None)?;
         let lines: Vec<String> = items
             .as_array()
@@ -974,13 +1104,14 @@ impl Server {
 
     fn describe_item(&self, args: &Value) -> Result<String> {
         let vault = self.vault(str_arg(args, "vault")?)?;
-        let item = str_arg(args, "item")?;
+        let item = name_arg(args, "item")?;
         let i = self.op.json(
             &[
                 "item", "get", item, "--vault", &vault.id, "--format", "json",
             ],
             None,
         )?;
+        in_vault(&i, vault)?;
         let title = i["title"].as_str().unwrap_or_default();
         let mut out = vec![format!(
             "{title} ({}) {} in {}",
@@ -1031,13 +1162,19 @@ impl Server {
         )?;
         template["title"] = json!(title);
         if let Some(tags) = args["tags"].as_array() {
-            template["tags"] = json!(tags);
+            let mut checked = Vec::new();
+            for t in tags {
+                let t = t.as_str().ok_or_else(|| denied("tags are strings"))?;
+                checked.push(check_name(t, "a tag")?.to_string());
+            }
+            template["tags"] = json!(checked);
         }
         let mut labels = Vec::new();
         let mut values = Vec::new();
         for f in &fields {
             let label = name_arg(f, "label")?;
             let value = value_arg(f)?;
+            check_references(&self.vaults, &value)?;
             let concealed = f["concealed"].as_bool().unwrap_or(true);
             values.push(value.clone());
             set_field(&mut template, label, value, concealed);
@@ -1078,14 +1215,23 @@ impl Server {
             return Err(denied("a reference to update can't have a ?query"));
         }
         let vault = self.writable_vault(&r.vault)?;
+        if r.item.starts_with('-') {
+            return Err(denied(format!("{reference}: an item can't start with -")));
+        }
         let value = value_arg(args)?;
+        check_references(&self.vaults, &value)?;
         let mut item = self.op.json(
             &[
                 "item", "get", &r.item, "--vault", &vault.id, "--format", "json",
             ],
             None,
         )?;
+        in_vault(&item, vault)?;
         let id = item["id"].as_str().unwrap_or_default().to_string();
+        if id.is_empty() || id.starts_with('-') {
+            bail!("op returned an item without a usable ID");
+        }
+        let version = item["version"].as_i64();
         // Everything op might echo back: the item's values and the new one.
         let mut values = item_values(&item);
         values.push(value.clone());
@@ -1123,6 +1269,22 @@ impl Server {
             }
         }
         let body = serde_json::to_vec(&item)?;
+        // The edit sends the whole item back, so it must still be the item
+        // just read: check its version right before writing, and refuse if
+        // something else changed it meanwhile.
+        if let Some(version) = version {
+            let now = self.op.json(
+                &["item", "get", &id, "--vault", &vault.id, "--format", "json"],
+                None,
+            )?;
+            in_vault(&now, vault)?;
+            values.extend(item_values(&now));
+            if now["version"].as_i64() != Some(version) {
+                bail!(
+                    "{reference}: the item changed in 1Password while it was being updated; nothing was written, so call op_update_item again"
+                );
+            }
+        }
         self.edit_from_pipe(&id, &vault.id, &body)
             .map_err(|e| hide(e, &values))?;
         Ok(format!("Updated {reference}."))
@@ -1184,27 +1346,28 @@ impl Server {
         result.map(|_| ())
     }
 
-    /// The Environments this server may use: `--environment`, or all the
-    /// service account sees, plus any it created.
-    fn environments(&self) -> Result<Vec<Named>> {
-        let all = match self
-            .op
-            .json(&["environment", "list", "--format", "json"], None)
+    /// Every Environment the service account sees, from `op` at most once
+    /// every `ENV_LIST_TTL`.
+    fn visible_environments(&self) -> Result<Vec<Named>> {
+        let mut cache = self.env_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, list)) = cache.as_ref()
+            && at.elapsed() < ENV_LIST_TTL
         {
-            Ok(v) => named_list(&v),
-            Err(e) if format!("{e:#}").contains("unknown command") => {
-                bail!(
-                    "1Password Environments need the 1Password CLI beta (`op environment`); register this server with --op-bin pointing at it"
-                )
-            }
-            Err(e) => return Err(e),
-        };
-        let mut allowed: Vec<Named> = if self.environments.is_empty() {
-            all
+            return Ok(list.clone());
+        }
+        let list = environment_list(&self.op)?;
+        *cache = Some((Instant::now(), list.clone()));
+        Ok(list)
+    }
+
+    /// The Environments this server may use: `--environment` (resolved at
+    /// start, so no `op` call), or all the service account sees, plus any
+    /// it created.
+    fn environments(&self) -> Result<Vec<Named>> {
+        let mut allowed = if self.environments.is_empty() {
+            self.visible_environments()?
         } else {
-            all.into_iter()
-                .filter(|n| self.environments.iter().any(|w| n.matches(w)))
-                .collect()
+            self.environments.clone()
         };
         for c in self.created_environments.lock().unwrap().iter() {
             if !allowed.iter().any(|a| a.id == c.id) {
@@ -1236,7 +1399,7 @@ impl Server {
                 .unwrap()
                 .iter()
                 .any(|c| c.id == e.id)
-                || self.write_environments.iter().any(|w| e.matches(w)))
+                || self.write_environments.iter().any(|w| w.id == e.id))
     }
 
     fn list_environments(&self) -> Result<String> {
@@ -1287,13 +1450,10 @@ impl Server {
             .json(&["environment", "create", name, "--format", "json"], None)
         {
             Ok(v) => v,
-            Err(e) if format!("{e:#}").contains("unknown command") => {
-                bail!(
-                    "1Password Environments need the 1Password CLI beta (`op environment`); register this server with --op-bin pointing at it"
-                )
-            }
+            Err(e) if format!("{e:#}").contains("unknown command") => bail!(NEEDS_BETA),
             Err(e) => return Err(e),
         };
+        *self.env_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let env = Named {
             id: created["id"].as_str().unwrap_or_default().to_string(),
             name: created["name"].as_str().unwrap_or(name).to_string(),
@@ -1321,6 +1481,7 @@ impl Server {
             )));
         }
         let value = value_arg(args)?;
+        check_references(&self.vaults, &value)?;
         let generated = args["generate"].as_bool() == Some(true);
         let concealed = args["concealed"].as_bool().unwrap_or(true);
         let existing = self.op.json(
@@ -1381,8 +1542,15 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
 
 /// A title, label or Environment name: short, printable, and not a flag.
 fn name_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
-    let s = str_arg(args, key)?;
-    if s.len() > MAX_NAME || s.starts_with('-') || s.chars().any(char::is_control) {
+    check_name(str_arg(args, key)?, key)
+}
+
+fn check_name<'a>(s: &'a str, key: &str) -> Result<&'a str> {
+    if s.trim().is_empty()
+        || s.len() > MAX_NAME
+        || s.starts_with('-')
+        || s.chars().any(char::is_control)
+    {
         return Err(denied(format!(
             "{key} must be 1 to {MAX_NAME} printable characters, not starting with -"
         )));
@@ -1434,25 +1602,49 @@ fn set_field(template: &mut Value, label: &str, value: String, concealed: bool) 
     }));
 }
 
-/// Every string value in an item's fields and notes.
+/// Keys in `op item get` JSON that name or describe things and never hold
+/// a value. Every other string, at any depth, may be secret.
+const METADATA_KEYS: [&str; 10] = [
+    "id",
+    "title",
+    "category",
+    "type",
+    "purpose",
+    "label",
+    "reference",
+    "strength",
+    "vault",
+    "tags",
+];
+
+/// Every string in an item that may be a secret: field values and also
+/// nested ones (password history, the current TOTP code, SSH key formats),
+/// notes and anything op adds later. Only the keys in `METADATA_KEYS` are
+/// skipped.
 fn item_values(item: &Value) -> Vec<String> {
-    let mut out: Vec<String> = item["fields"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|f| f["value"].as_str())
-        .map(str::to_string)
-        .collect();
-    if let Some(n) = item["notesPlain"].as_str() {
-        out.push(n.to_string());
+    fn walk(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) if !s.is_empty() => out.push(s.clone()),
+            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            Value::Object(o) => {
+                for (k, x) in o {
+                    if !METADATA_KEYS.contains(&k.as_str()) {
+                        walk(x, out);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
+    let mut out = Vec::new();
+    walk(item, &mut out);
     out
 }
 
-/// `text` with every non-empty `secrets` entry replaced, cut to
-/// `MAX_ERROR` characters. Longest first, so a value that contains another
-/// is hidden whole.
-fn scrub<S: AsRef<str>>(text: &str, secrets: &[S]) -> String {
+/// `text` with every non-empty `secrets` entry replaced. Longest first, so
+/// a value that contains another is hidden whole. No cut: that happens
+/// once, in `clip`, after every secret is out.
+fn redact<S: AsRef<str>>(text: &str, secrets: &[S]) -> String {
     let mut secrets: Vec<&str> = secrets
         .iter()
         .map(AsRef::as_ref)
@@ -1463,15 +1655,70 @@ fn scrub<S: AsRef<str>>(text: &str, secrets: &[S]) -> String {
     for s in secrets {
         out = out.replace(s, "[hidden]");
     }
-    if out.chars().count() > MAX_ERROR {
-        out = out.chars().take(MAX_ERROR).collect::<String>() + "…";
-    }
     out
 }
 
-/// An `op` error with `secrets` scrubbed from its text.
+/// `text` cut to `MAX_ERROR` characters. A start of a secret (at least
+/// `MIN_SECRET_PREFIX` characters) left at the cut is hidden too.
+fn clip<S: AsRef<str>>(text: &str, secrets: &[S]) -> String {
+    if text.chars().count() <= MAX_ERROR {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(MAX_ERROR).collect();
+    for s in secrets.iter().map(AsRef::as_ref) {
+        let starts: Vec<usize> = s.char_indices().map(|(i, _)| i).skip(1).collect();
+        // The longest proper prefix of `s` that ends `out`.
+        if let Some(&end) = starts
+            .iter()
+            .rev()
+            .find(|&&end| s[..end].chars().count() >= MIN_SECRET_PREFIX && out.ends_with(&s[..end]))
+        {
+            out.truncate(out.len() - end);
+            out.push_str("[hidden]");
+        }
+    }
+    out + "…"
+}
+
+/// An `op` error with `secrets` scrubbed from its whole text.
 fn hide(e: anyhow::Error, secrets: &[String]) -> anyhow::Error {
-    anyhow!(scrub(&format!("{e:#}"), secrets))
+    anyhow!(redact(&format!("{e:#}"), secrets))
+}
+
+/// A value to store may hold `op://` references (an `.env` line, a
+/// template), which whoever resolves it later resolves with their own
+/// access. Each must point into an allowed vault.
+fn check_references(vaults: &[Named], value: &str) -> Result<()> {
+    let lower = value.to_ascii_lowercase();
+    for (at, _) in lower.match_indices("op://") {
+        let rest = &value[at + 5..];
+        let vault = rest.split('/').next().unwrap_or_default();
+        let ok = rest.contains('/')
+            && !vault.trim().is_empty()
+            && vault.len() <= MAX_NAME
+            && !vault.chars().any(char::is_control)
+            && vaults.iter().any(|v| v.matches(vault));
+        if !ok {
+            let shown: String = vault.chars().take(MAX_NAME).collect();
+            return Err(denied(format!(
+                "the value holds an op:// reference to vault {shown:?}, which is not allowed here (allowed: {}); a stored reference may only point into the allowed vaults",
+                names(vaults)
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse an item `op item get` found outside `vault`: a selector (an ID,
+/// a link) can name an item in another vault the service account sees.
+fn in_vault(item: &Value, vault: &Named) -> Result<()> {
+    if item["vault"]["id"].as_str() == Some(vault.id.as_str()) {
+        return Ok(());
+    }
+    Err(denied(format!(
+        "that item is not in vault {}; only items in the allowed vaults can be used",
+        vault.name
+    )))
 }
 
 /// Letters and digits from the OS random source.
@@ -1562,15 +1809,138 @@ mod tests {
     fn scrubs_secrets_from_errors() {
         let e = "op: invalid field: hunter2hunter2 near hunter2";
         assert_eq!(
-            scrub(e, &["hunter2", "hunter2hunter2", ""]),
+            redact(e, &["hunter2", "hunter2hunter2", ""]),
             "op: invalid field: [hidden] near [hidden]"
         );
+        assert_eq!(redact(&"x".repeat(900), &[""]).chars().count(), 900);
+        assert_eq!(clip(&"x".repeat(900), &[""]).chars().count(), MAX_ERROR + 1);
+        assert_eq!(clip("short", &["shorter-secret"]), "short");
+    }
+
+    // N16: the token is replaced whole before the one cut, and a start of
+    // it left at the cut is hidden too.
+    #[test]
+    fn token_crossing_the_cut_never_shows() {
+        let token = format!("ops_{}", "abcdefghij".repeat(80));
+        let e = format!("op: {} rejected (token {token})", "t".repeat(470));
+        let out = clip(&redact(&e, &[&token]), &[&token]);
+        assert!(!out.contains(&token[..8]), "{out}");
+        assert!(out.chars().count() <= MAX_ERROR + 1);
+        // op itself printed only the start of the token, ending at the cut.
+        let e = format!("{}{}", "t".repeat(MAX_ERROR - 20), &token[..300]);
+        let out = clip(&e, &[&token]);
+        assert!(!out.contains(&token[..8]), "{out}");
+        assert!(out.ends_with("[hidden]…"));
+        // A short coincidence (under MIN_SECRET_PREFIX) stays.
+        let e = format!("{}ops_abzzzz", "t".repeat(MAX_ERROR - 6));
+        assert!(clip(&e, &[&token]).ends_with("ops_ab…"));
+    }
+
+    // N17: nested secrets (password history, TOTP code, SSH formats,
+    // notes) are scrubbed; names and labels are not.
+    #[test]
+    fn item_values_include_nested_secrets() {
+        let item = json!({
+            "id": "i1", "title": "Login", "category": "LOGIN",
+            "vault": {"id": "v1", "name": "Agents"}, "version": 3,
+            "fields": [
+                {"id": "password", "label": "password", "type": "CONCEALED", "value": "pw-now",
+                 "password_details": {"strength": "FANTASTIC", "history": ["pw-old-1", "pw-old-2"]},
+                 "reference": "op://Agents/Login/password"},
+                {"id": "otp", "label": "one-time password", "type": "OTP", "value": "otpauth://x", "totp": "246810",
+                 "section": {"id": "s1", "label": "extra"}},
+                {"id": "pk", "label": "private key", "type": "SSHKEY", "value": "key-body",
+                 "ssh_formats": {"openssh": {"reference": "op://Agents/Login/private key?ssh-format=openssh", "value": "openssh-body"}}},
+                {"label": "no value"}
+            ],
+            "notesPlain": "n"
+        });
+        let mut got = item_values(&item);
+        got.sort();
         assert_eq!(
-            scrub(&"x".repeat(900), &[""]).chars().count(),
-            MAX_ERROR + 1
+            got,
+            [
+                "246810",
+                "key-body",
+                "n",
+                "openssh-body",
+                "otpauth://x",
+                "pw-now",
+                "pw-old-1",
+                "pw-old-2"
+            ]
         );
-        let item = json!({"fields": [{"value": "a1"}, {"label": "no value"}], "notesPlain": "n"});
-        assert_eq!(item_values(&item), ["a1", "n"]);
+    }
+
+    // N6: an item op found in another vault is refused.
+    #[test]
+    fn items_must_be_in_the_asked_vault() {
+        let v1 = Named {
+            id: "v1".into(),
+            name: "Agents".into(),
+        };
+        assert!(in_vault(&json!({"vault": {"id": "v1"}}), &v1).is_ok());
+        for item in [
+            json!({"vault": {"id": "v2", "name": "Other"}}),
+            json!({"id": "i9"}),
+        ] {
+            let e = in_vault(&item, &v1).unwrap_err();
+            assert!(e.downcast_ref::<Denied>().is_some());
+            assert!(!e.to_string().contains("Other"));
+        }
+    }
+
+    // N5: a stored value may only hold references into allowed vaults.
+    #[test]
+    fn stored_references_stay_in_allowed_vaults() {
+        let vaults = [Named {
+            id: "v1".into(),
+            name: "Agents".into(),
+        }];
+        for ok in [
+            "plain",
+            "op://Agents/i/f",
+            "OP://agents/i/f",
+            "x={{ op://v1/i/f }}",
+            "https://example.com",
+        ] {
+            assert!(check_references(&vaults, ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "op://Private/i/f",
+            "A=op://Agents/i/f\nB=op://Other/i/f",
+            "op://Agents",
+            "op:///i/f",
+        ] {
+            let e = check_references(&vaults, bad).unwrap_err();
+            assert!(e.downcast_ref::<Denied>().is_some(), "{bad}");
+        }
+    }
+
+    // N20: a burst, then one run per refill interval, with the wait named.
+    #[test]
+    fn budget_limits_op_runs() {
+        let b = Budget::new(2.0, 60.0);
+        let t0 = Instant::now();
+        assert!(b.take_at(t0).is_ok());
+        assert!(b.take_at(t0).is_ok());
+        let e = b.take_at(t0).unwrap_err();
+        assert!(e.downcast_ref::<Denied>().is_some());
+        assert!(e.to_string().contains("retry in 1s"), "{e}");
+        assert!(b.take_at(t0 + Duration::from_millis(1100)).is_ok());
+        assert!(b.take_at(t0 + Duration::from_millis(1200)).is_err());
+        // Refill never goes past the burst.
+        let later = t0 + Duration::from_secs(3600);
+        assert!(b.take_at(later).is_ok() && b.take_at(later).is_ok());
+        assert!(b.take_at(later).is_err());
+    }
+
+    #[test]
+    fn names_reject_flags_and_control_characters() {
+        for bad in ["-x", "--tags=a", "a\nb", " ", ""] {
+            assert!(check_name(bad, "tag").is_err(), "{bad:?}");
+        }
+        assert!(check_name("staging", "tag").is_ok());
     }
 
     #[test]

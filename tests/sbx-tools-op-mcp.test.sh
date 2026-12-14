@@ -13,7 +13,10 @@ setup() {
 # is baked in: it gets calls (argv), envs (OP_* and HOME per call),
 # stdin-* (piped input), edit-template (the --template file). Files
 # fake-type, fake-stable and fake-fail change its answers; fake-fail makes
-# writes fail and echo what they were given, and the token, on stderr.
+# writes fail and echo what they were given, and the token, on stderr;
+# fake-bump makes the item's version go up on every read, as if someone
+# else edited it. Item i9 (or a link to it) is in vault Other, whatever
+# --vault says.
 d=@DIR@
 printf '%s\n' "$*" >> "$d/calls"
 { echo "--- $1 $2"; env | grep -E '^(OP_|HOME=)' | sort; } >> "$d/envs"
@@ -29,10 +32,19 @@ case "$1 $2" in
     else echo '[{"id":"v1","name":"Agents"},{"id":"v2","name":"Other"}]'; fi ;;
   "item list") echo '[{"id":"i1","title":"Stripe test","category":"API_CREDENTIAL","tags":["staging"]}]' ;;
   "item get")
-    cat <<'J'
-{"id":"i1","title":"Stripe test","category":"API_CREDENTIAL","fields":[
+    case "$3" in
+      i9|*v=v2*)
+        echo '{"id":"i9","title":"Prod DB","category":"DATABASE","version":1,"vault":{"id":"v2","name":"Other"},"fields":[{"id":"password","label":"password","type":"CONCEALED","value":"other-vault-secret","reference":"op://Other/Prod DB/password"}]}'
+        exit 0 ;;
+    esac
+    ver="$(cat "$d/fake-version" 2>/dev/null || echo 3)"
+    [ -f "$d/fake-bump" ] && echo $((ver + 1)) > "$d/fake-version"
+    cat <<J
+{"id":"i1","title":"Stripe test","category":"API_CREDENTIAL","version":$ver,"vault":{"id":"v1","name":"Agents"},"fields":[
  {"id":"notesPlain","label":"notesPlain","type":"STRING","value":""},
- {"id":"credential","label":"credential","type":"CONCEALED","value":"secret-value","reference":"op://Agents/Stripe test/credential"},
+ {"id":"credential","label":"credential","type":"CONCEALED","value":"secret-value","reference":"op://Agents/Stripe test/credential",
+  "password_details":{"strength":"FANTASTIC","history":["old-secret-history"]}},
+ {"id":"otp","label":"one-time password","type":"OTP","value":"otpauth-secret-seed","totp":"totp-code-246810","reference":"op://Agents/Stripe test/one-time password?attribute=otp"},
  {"id":"abc","label":"region","type":"STRING","value":"eu","section":{"id":"s1","label":"extra"},"reference":"op://Agents/Stripe test/extra/region"}]}
 J
     ;;
@@ -94,7 +106,8 @@ no_leak() {
   local f v
   for f in "$@"; do
     [ -f "$f" ] || continue
-    for v in "$TOKEN" secret-value env-secret-k1 env-plain-value value-of-; do
+    for v in "$TOKEN" secret-value env-secret-k1 env-plain-value value-of- \
+      old-secret-history totp-code-246810 otpauth-secret-seed other-vault-secret; do
       assert_not_contains "$f" "$v"
     done
   done
@@ -215,7 +228,7 @@ test_list_and_describe_show_no_values() {
   opmcp -- "$init" "$(call 2 op_list_items '{"vault":"Agents","tag":"staging"}')" \
     "$(call 3 op_describe_item '{"vault":"Agents","item":"Stripe test"}')"
   assert_eq "$(reply_text 2)" "Stripe test (i1) API_CREDENTIAL tags: staging"
-  assert_contains "$T/calls" "item list --vault v1 --format json --tags staging"
+  assert_contains "$T/calls" "item list --vault v1 --format json --tags=staging"
   reply_text 3 > "$T/desc"
   assert_contains "$T/desc" "credential (CONCEALED) op://Agents/Stripe test/credential"
   assert_contains "$T/desc" "region (STRING, section extra) op://Agents/Stripe test/extra/region"
@@ -300,10 +313,21 @@ test_update_item_goes_through_a_named_pipe() {
   assert_eq "$(find "$T/cache" -name 'edit-*' | wc -l | tr -d ' ')" 0
 }
 
+# no_token_piece FILE: no 16-character piece of $TOKEN is in FILE.
+no_token_piece() {
+  awk -v tok="$TOKEN" '{ text = text $0 "\n" } END {
+    for (i = 1; i + 15 <= length(tok); i++)
+      if (index(text, substr(tok, i, 16))) { print "token piece at " i; exit 1 }
+  }' "$1" || fail "$1 holds part of the token"
+}
+
 # op's error text reaches the agent only with the values the call handled
-# (given, generated, the item's own) and the token cut out.
+# (given, generated, the item's own, nested ones too: password history,
+# the TOTP code) and the token cut out, even a token long enough to cross
+# the 500-character cut (N16, N17).
 test_errors_never_carry_values() {
   setup
+  TOKEN="ops_$(seq 1000 1200 | tr -d '\n')"
   touch "$T/fake-fail"
   opmcp --allow-write --write-vault Agents --write-environment staging -- "$init" \
     "$(call 2 op_create_item '{"vault":"Agents","title":"t","category":"api_credential","fields":[{"label":"credential","value":"given-value-123"},{"label":"w","generate":true}]}')" \
@@ -316,8 +340,128 @@ test_errors_never_carry_values() {
     assert_contains "$T/e$i" "[hidden]"
   done
   for v in given-value-123 us-new-777 new-key-456; do assert_not_contains "$T/out" "$v"; done
-  # The item's other values were in the edit template op echoed.
+  # The item's other values, nested ones included, were in the edit
+  # template op echoed.
   no_leak "$T/out" "$T/err"
+  no_token_piece "$T/out"
+  for i in 2 3 4; do
+    [ "$(reply_text "$i" | wc -m | tr -d ' ')" -le 502 ] || fail "reply $i is longer than the cut"
+  done
+}
+
+# N6: a selector (an ID, a link) that op resolves to an item in another
+# vault is refused before anything is shown or written.
+test_items_outside_the_allowed_vault_are_refused() {
+  setup
+  opmcp --vault Agents --allow-write --write-vault Agents -- "$init" \
+    "$(call 2 op_describe_item '{"vault":"Agents","item":"i9"}')" \
+    "$(call 3 op_describe_item '{"vault":"Agents","item":"https://start.1password.com/open/i?a=ACCT&v=v2&i=i9&h=example"}')" \
+    "$(call 4 op_update_item '{"reference":"op://Agents/i9/password","value":"x"}')" \
+    "$(call 5 op_describe_item '{"vault":"Agents","item":"--vault=v2"}')" \
+    "$(call 6 op_update_item '{"reference":"op://Agents/-i9/password","value":"x"}')"
+  assert_eq "$(is_error 2)$(is_error 3)$(is_error 4)$(is_error 5)$(is_error 6)" truetruetruetruetrue
+  for i in 2 3 4; do
+    assert_eq "$(reply_text "$i")" "that item is not in vault Agents; only items in the allowed vaults can be used"
+  done
+  assert_not_contains "$T/out" "Prod DB"
+  assert_not_contains "$T/out" "op://Other"
+  assert_not_contains "$T/calls" "item edit"
+  assert_not_contains "$T/calls" "item get --vault=v2"
+  assert_not_contains "$T/calls" "item get -i9"
+  assert_eq "$(audit | jq -r 'select(.tool=="op_describe_item").result' | sort -u)" denied
+  no_leak "$T/out" "$T/err"
+}
+
+# N7: the edit sends the whole item, so the item's version is checked
+# again right before writing; a change in between stops the update.
+test_update_item_refuses_an_item_changed_meanwhile() {
+  setup
+  opmcp --allow-write --write-vault Agents -- "$init" \
+    "$(call 2 op_update_item '{"reference":"op://Agents/Stripe test/extra/region","value":"us"}')"
+  assert_eq "$(is_error 2)" false
+  assert_eq "$(grep -c '^item get' "$T/calls")" 2
+  assert_contains "$T/calls" "item get i1 --vault v1 --format json"
+  rm -f "$T/calls"
+  touch "$T/fake-bump"
+  opmcp --allow-write --write-vault Agents -- "$init" \
+    "$(call 2 op_update_item '{"reference":"op://Agents/Stripe test/extra/region","value":"us"}')"
+  assert_eq "$(is_error 2)" true
+  assert_contains "$T/out" "the item changed in 1Password while it was being updated; nothing was written"
+  assert_not_contains "$T/calls" "item edit"
+}
+
+# N5: whoever resolves a stored op:// reference later does it with their
+# own access, so a stored value may only point into the allowed vaults.
+test_stored_references_stay_in_allowed_vaults() {
+  setup
+  opmcp --vault Agents --allow-write --write-vault Agents --write-environment staging -- "$init" \
+    "$(call 2 op_set_environment_variable '{"environment":"staging","name":"DB","value":"op://Other/Prod DB/password"}')" \
+    "$(call 3 op_create_item '{"vault":"Agents","title":"t","category":"secure_note","fields":[{"label":"tpl","value":"pw: {{ op://Private/Bank/password }}"}]}')" \
+    "$(call 4 op_update_item '{"reference":"op://Agents/Stripe test/extra/region","value":"op://Other/i9/password"}')" \
+    "$(call 5 op_set_environment_variable '{"environment":"staging","name":"KEY","value":"op://Agents/Stripe test/credential"}')"
+  assert_eq "$(is_error 2)$(is_error 3)$(is_error 4)$(is_error 5)" truetruetruefalse
+  assert_contains "$T/out" 'reference to vault \"Other\", which is not allowed here (allowed: Agents)'
+  assert_contains "$T/out" 'reference to vault \"Private\"'
+  assert_not_contains "$T/calls" "secret create DB"
+  assert_not_contains "$T/calls" "item create"
+  assert_not_contains "$T/calls" "item get"
+  assert_contains "$T/calls" "secret create KEY"
+}
+
+# Tag and category filters are one argv entry each and can't be a flag.
+test_list_filters_cant_be_flags() {
+  setup
+  opmcp -- "$init" "$(call 2 op_list_items '{"vault":"Agents","tag":"--vault=v2"}')" \
+    "$(call 3 op_list_items '{"vault":"Agents","category":"Login"}')" \
+    "$(call 4 op_create_item '{"vault":"Agents","title":"t","category":"password","tags":["-x"],"fields":[{"label":"password","generate":true}]}')"
+  assert_eq "$(is_error 2)$(is_error 3)$(is_error 4)" truefalsetrue
+  assert_not_contains "$T/calls" "--vault=v2"
+  assert_contains "$T/calls" "item list --vault v1 --format json --categories=Login"
+}
+
+# N20: a budget of op runs per server; past it, a clear wait time.
+test_op_runs_are_rate_limited() {
+  setup
+  local reqs=("$init") i
+  for i in $(seq 2 41); do reqs+=("$(call "$i" op_list_items '{"vault":"Agents"}')"); done
+  opmcp -- "${reqs[@]}"
+  assert_eq "$(is_error 2)" false
+  assert_eq "$(is_error 41)" true
+  assert_contains "$T/out" "rate limited: this server makes at most 30 1Password requests a minute"
+  reply_text 41 | grep -qE 'retry in [0-9]+s' || fail "no retry time"
+  [ "$(grep -c '^item list' "$T/calls")" -le 30 ] || fail "too many op runs"
+}
+
+# N20 and the Environment allowlist: names resolve to IDs at start, so
+# allowed and denied calls make no extra `op environment list`, and the
+# full list is reused for a while.
+test_environment_allowlist_resolves_at_start() {
+  setup
+  opmcp --environment staging --write-environment staging --allow-write -- "$init" \
+    "$(call 2 op_describe_environment '{"environment":"staging"}')" \
+    "$(call 3 op_describe_environment '{"environment":"prod"}')" \
+    "$(call 4 op_describe_environment '{"environment":"prod"}')" \
+    "$(call 5 op_set_environment_variable '{"environment":"e1","name":"A","value":"v"}')"
+  assert_eq "$(is_error 2)$(is_error 3)$(is_error 4)$(is_error 5)" falsetruetruefalse
+  assert_eq "$(grep -c '^environment list' "$T/calls")" 1
+  rm -f "$T/calls"
+  opmcp -- "$init" "$(call 2 op_list_environments '{}')" "$(call 3 op_list_environments '{}')" \
+    "$(call 4 op_describe_environment '{"environment":"prod"}')"
+  assert_eq "$(is_error 4)" false
+  assert_eq "$(grep -c '^environment list' "$T/calls")" 1
+  opmcp --environment nope -- "$init"
+  assert_eq "$(cat "$T/rc")" 2
+  assert_contains "$T/err" "--environment nope: the service account can't see an Environment by that name or ID"
+}
+
+# A server ended by a signal leaves its run folder; the next start removes
+# folders whose process is gone.
+test_stale_run_folders_are_removed() {
+  setup
+  mkdir -p "$T/cache/sbx-tools/op-mcp/run-999999" "$T/cache/sbx-tools/op-mcp/run-$$"
+  opmcp -- "$init"
+  assert_no_file "$T/cache/sbx-tools/op-mcp/run-999999"
+  [ -d "$T/cache/sbx-tools/op-mcp/run-$$" ] || fail "a live server's folder was removed"
 }
 
 # --- phase 3: Environments
