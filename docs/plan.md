@@ -384,6 +384,19 @@ leave green.
   latest output while the agent works. A failed run returns the end of
   its log (for example "not signed in"). 7 shell tests with a fake `sbx`
   plus Rust unit tests.
+  *Finding (December 2026, Rex 1.0.1):* where the `--rex` pane shows
+  depends on the host. Rex for Mac runs the server on the Mac and shows the
+  pane. Linux, FreeBSD and Windows get only the Rex server (a Linux app
+  isn't out; the Windows app is an alpha for testers), so there the pane
+  shows only in a Rex app on another computer connected to that server.
+  On every host, `rex run` without `-s` or `REX_BLOCK` picks the only
+  session and fails with exit 3 on none ("session target default not
+  found: no sessions") or several ("session target default is ambiguous");
+  sbx starts the server, so it has no `REX_BLOCK`. Checked against a
+  scratch Rex server with 0, 2 and 1 sessions: only 1 opened a pane. Runs
+  carry on either way: the `rex` call is best effort and its error is
+  dropped. Open: give the pane a session of its own (`-s`), and log why no
+  pane opened.
 - [x] **6.2** The templates register the gateway (`MCP_GATEWAY_URL`) with omp
   and agy at launch, so host-registered MCP servers reach them.
   *Result:* `sbx-launch` adds an `sbx-gateway` entry to

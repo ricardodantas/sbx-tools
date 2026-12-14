@@ -364,7 +364,11 @@ your prompt. It has no MCP servers, so it can't delegate further. A sandbox
 is only reused for the folder it was made for. The tools never run a host
 command and only touch sandboxes for folders the server allows. One server
 runs at most 4 tasks at once and keeps at most 12 sandboxes. Add `--rex` to
-watch each run in a Rex pane.
+watch each run in a Rex pane. That works with Rex for Mac. On Linux, Rex is
+only a server, so the pane shows only in a Rex app on another computer
+connected to it. Either way, Rex must have exactly one session, since sbx starts
+sbx-tools outside any Rex pane; otherwise no pane opens and runs go on
+as usual.
 
 **Use a sandbox you already have.** Register the server with
 `--allow-sandbox NAME` (repeatable), then ask, for example, "ask omp-sbx to
