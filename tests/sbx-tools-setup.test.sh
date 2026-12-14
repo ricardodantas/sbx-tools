@@ -15,10 +15,13 @@ exit 0
 SH
   chmod +x "$T/sbx"
   echo '["docker.io/","dhi.io/"]' > "$T/sources"
-  # Fake npx: records the skills CLI call.
-  printf '#!/bin/sh\necho "$*" >> "%s/npx-calls"\n' "$T" > "$T/npx"
+  # Fake npx: records the skills CLI call and the folder it ran in.
+  printf '#!/bin/sh\necho "$*" >> "%s/npx-calls"\npwd -P > "%s/npx-cwd"\n' "$T" "$T" > "$T/npx"
   chmod +x "$T/npx"
 }
+
+# real DIR: DIR with symlinks resolved (mktemp's folder may be behind one).
+real() { (cd "$1" && pwd -P); }
 
 # run_setup [ARGS...]: SHELL from $SH (default zsh).
 run_setup() {
@@ -32,6 +35,39 @@ test_wires_zsh_with_path() {
   assert_contains "$T/home/.zshrc" 'eval "$(sbx-tools shell-init)"'
   assert_contains "$T/home/.zshrc" 'export PATH="$HOME/.local/bin:$PATH"'
   assert_not_contains "$T/home/.zshrc" "$T"
+}
+
+# Runs setup from $T/cwd (created), with ARGS.
+run_setup_in_cwd() {
+  mkdir -p "$T/cwd"
+  (cd "$T/cwd" && run_setup "$@")
+}
+
+test_relative_path_dir_is_made_absolute() {
+  setup
+  run_setup_in_cwd --path-dir bin --no-sbx-settings --no-skill > "$T/out"
+  assert_contains "$T/home/.zshrc" "export PATH=\"$(real "$T/cwd")/bin:\$PATH\""
+}
+
+test_dot_path_dir_is_made_absolute() {
+  setup
+  run_setup_in_cwd --path-dir . --no-sbx-settings --no-skill > "$T/out"
+  assert_contains "$T/home/.zshrc" "export PATH=\"$(real "$T/cwd"):\$PATH\""
+}
+
+test_relative_path_dir_under_home_stays_symbolic() {
+  setup
+  (cd "$T/home" && run_setup --path-dir .local/bin --no-sbx-settings --no-skill) > "$T/out"
+  assert_contains "$T/home/.zshrc" 'export PATH="$HOME/.local/bin:$PATH"'
+}
+
+test_path_dir_with_shell_characters_is_refused() {
+  setup
+  if run_setup --path-dir '/opt/$(id)/bin' --no-sbx-settings --no-skill > "$T/out" 2>&1; then
+    fail "setup accepted a PATH folder with shell characters"
+  fi
+  assert_contains "$T/out" "can't go in a shell rc line"
+  assert_no_file "$T/home/.zshrc"
 }
 
 test_is_idempotent() {
@@ -110,9 +146,21 @@ test_flags_skip_each_step() {
 test_installs_agent_skill() {
   setup
   run_setup --no-modify-rc --no-sbx-settings > "$T/out"
-  assert_eq "$(cat "$T/npx-calls")" "-y skills add ricardodantas/sbx-tools --skill sbx-tools -g -y"
+  local version
+  version="$("$SCRIPT" --version | awk '{print $2}')"
+  # The skills CLI is pinned, and the skill comes from this release's tag.
+  assert_eq "$(cat "$T/npx-calls")" \
+    "-y skills@1.11.0 add ricardodantas/sbx-tools#cli-v$version --skill sbx-tools -g -y"
   assert_contains "$T/out" "skill: installed"
   assert_contains "$T/out" "Done. Open a new terminal"
+}
+
+test_skills_cli_runs_in_home_not_the_working_folder() {
+  setup
+  # npx would run a skills bin planted in the working folder or a parent.
+  mkdir -p "$T/cwd/node_modules/.bin"
+  run_setup_in_cwd --no-modify-rc --no-sbx-settings > "$T/out"
+  assert_eq "$(cat "$T/npx-cwd")" "$(real "$T/home")"
 }
 
 test_missing_npx_only_warns() {
@@ -120,6 +168,7 @@ test_missing_npx_only_warns() {
   rm "$T/npx"
   run_setup --no-modify-rc --no-sbx-settings > "$T/out"
   assert_contains "$T/out" "npx not found"
+  assert_contains "$T/out" "add 'ricardodantas/sbx-tools#cli-v"
 }
 
 test_appends_kits_keeping_entries() {
@@ -127,6 +176,15 @@ test_appends_kits_keeping_entries() {
   echo '["docker.io/","example.com/"]' > "$T/sources"
   run_setup --no-modify-rc > /dev/null
   assert_contains "$T/sbx-calls" "settings set kit.allowedSources [\"docker.io/\",\"example.com/\",\"$KITS\"]"
+}
+
+test_keeps_an_empty_allowed_sources_list() {
+  setup
+  # sbx prints its defaults when the setting is unset, so [] was set on purpose.
+  echo '[]' > "$T/sources"
+  run_setup --no-modify-rc --no-skill > "$T/out"
+  assert_not_contains "$T/sbx-calls" 'settings set'
+  assert_contains "$T/out" "kit.allowedSources is []"
 }
 
 test_refuses_unreadable_settings() {

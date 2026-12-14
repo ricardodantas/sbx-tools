@@ -73,6 +73,13 @@ jobs:
             release=false
             echo "::notice::cli-v$version is already released; bump the version in cli/Cargo.toml to release"
           fi
+          # Never publish a version below the newest release.
+          newest=$(git tag -l "cli-v*" --sort=-v:refname | head -n1)
+          newest=${newest#cli-v}
+          if [ "$release" = true ] && [ -n "$newest" ] &&
+             [ "$(printf '%s\n' "$newest" "$version" | sort -V | tail -n1)" != "$version" ]; then
+            echo "::error::cli/Cargo.toml version $version is lower than the newest release $newest; bump it above $newest"; exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "release=$release" >> "$GITHUB_OUTPUT"
 
@@ -151,7 +158,7 @@ jobs:
             echo '```console'
             echo "brew install ricardodantas/tap/sbx-tools"
             echo "mise use -g 'github:ricardodantas/sbx-tools[version_prefix=cli-v]@$VERSION'"
-            echo "cargo binstall sbx-tools@$VERSION   # or: cargo install sbx-tools"
+            echo "cargo binstall sbx-tools@$VERSION   # or: cargo install --locked sbx-tools"
             echo '```'
             echo
             echo "## Changes"

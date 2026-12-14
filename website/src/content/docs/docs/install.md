@@ -45,7 +45,7 @@ Options go after `sh -s --`:
 | Option | Default | Use it when |
 | --- | --- | --- |
 | `--version X.Y.Z` | The newest CLI release | You need a known version, such as on several machines or in CI |
-| `--dir DIR` | `~/.local/bin` | You keep binaries elsewhere. Setup adds `DIR` to `PATH` in your rc file if it isn't there |
+| `--dir DIR` | `~/.local/bin` | You keep binaries elsewhere. Setup adds `DIR` to `PATH` in your rc file if it isn't there. A relative `DIR` is taken from the current folder |
 | `--no-modify-rc` | Off | You manage your shell rc yourself |
 | `--no-sbx-settings` | Off | Someone else manages your `sbx` settings |
 | `--no-skill` | Off | You don't want the agent skill, or have no Node.js |
@@ -89,7 +89,7 @@ old.
 
 ```console
 $ cargo binstall sbx-tools     # prebuilt binary, with cargo-binstall
-$ cargo install sbx-tools      # or build from source
+$ cargo install --locked sbx-tools   # or build from source
 $ sbx-tools setup
 ```
 
@@ -112,12 +112,13 @@ on a Mac with Apple silicon:
 $ curl -LO https://github.com/ricardodantas/sbx-tools/releases/download/cli-v1.8.1/sbx-tools-1.8.1-aarch64-apple-darwin.tar.gz
 $ curl -LO https://github.com/ricardodantas/sbx-tools/releases/download/cli-v1.8.1/SHA256SUMS.txt
 $ grep sbx-tools-1.8.1-aarch64-apple-darwin.tar.gz SHA256SUMS.txt | shasum -a 256 -c -
-$ tar -xzf sbx-tools-1.8.1-aarch64-apple-darwin.tar.gz sbx-tools
+$ tar -xzf sbx-tools-1.8.1-aarch64-apple-darwin.tar.gz
 $ mv sbx-tools ~/.local/bin/
 $ sbx-tools setup
 ```
 
-`shasum` should print `OK`. On Linux, `sha256sum -c -` does the same.
+`shasum` should print `OK`. On Linux, `sha256sum -c -` does the same. The
+archive also holds `LICENSE` and `README.md`.
 
 ## What setup does
 
@@ -136,8 +137,10 @@ existing settings. Each step has a flag that skips it; the
 
 2. **Allows the images.** `sbx` installs remote kits from Docker Hub only by
    default. Setup adds `ghcr.io/ricardodantas/sbx-tools/` to
-   `kit.allowedSources` and keeps your entries. `--no-sbx-settings` skips
-   it. By hand (the setting replaces the whole list, so keep the defaults):
+   `kit.allowedSources` and keeps your entries. An empty list (`[]`, no
+   remote kits at all) is your choice, so setup leaves it alone and prints
+   the command to allow the images. `--no-sbx-settings` skips it. By hand
+   (the setting replaces the whole list, so keep the defaults):
 
    ```console
    $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardodantas/sbx-tools/"]'
@@ -145,7 +148,10 @@ existing settings. Each step has a flag that skips it; the
 
 3. **Installs the agent skill** with the skills CLI, for the coding agents
    it finds on your machine. It needs `npx` (Node.js); without it, setup
-   prints the command. `--no-skill` skips it.
+   prints the command. Setup pins the skills CLI version, takes the skill
+   from the release tag of your sbx-tools version, and runs `npx` from your
+   home folder, so a project folder can't swap in its own `skills`.
+   `--no-skill` skips it.
 
    ```console
    $ npx skills add ricardodantas/sbx-tools --skill sbx-tools -g

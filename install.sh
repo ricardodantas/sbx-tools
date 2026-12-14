@@ -52,7 +52,8 @@ esac
 
 if [ -z "$version" ]; then
   # The repo also releases images (omp-v…), so pick the newest cli-v tag.
-  version="$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=100" \
+  version="$(curl --proto '=https' --proto-redir '=https' -fsSL \
+    "https://api.github.com/repos/$REPO/releases?per_page=100" \
     | sed -n 's/.*"tag_name": *"cli-v\([0-9][0-9.]*\)".*/\1/p' | head -n 1)"
   [ -n "$version" ] || die "couldn't find the latest release; pass --version X.Y.Z"
 fi
@@ -60,14 +61,19 @@ version="${version#v}"
 
 # 2. Download and check.
 asset="sbx-tools-$version-$arch-$os.tar.gz"
-# SBX_TOOLS_BASE_URL serves the release from elsewhere (the tests use file://).
+# SBX_TOOLS_BASE_URL serves the release from elsewhere (the tests use
+# file://); downloads from GitHub refuse anything but https.
 base="${SBX_TOOLS_BASE_URL:-https://github.com/$REPO/releases/download/cli-v$version}"
+proto='=https'
+case "$base" in file://*) proto='=file' ;; esac
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 say "Installing sbx-tools $version ($arch-$os) into $dir"
-curl -fsSL -o "$tmp/$asset" "$base/$asset" || die "download failed: $base/$asset"
-curl -fsSL -o "$tmp/SHA256SUMS.txt" "$base/SHA256SUMS.txt" || die "download failed: SHA256SUMS.txt"
+curl --proto "$proto" --proto-redir '=https' -fsSL -o "$tmp/$asset" "$base/$asset" \
+  || die "download failed: $base/$asset"
+curl --proto "$proto" --proto-redir '=https' -fsSL -o "$tmp/SHA256SUMS.txt" "$base/SHA256SUMS.txt" \
+  || die "download failed: SHA256SUMS.txt"
 want="$(awk -v f="$asset" '$2 == f { print $1 }' "$tmp/SHA256SUMS.txt")"
 if command -v sha256sum >/dev/null 2>&1; then
   got="$(sha256sum "$tmp/$asset" | cut -d' ' -f1)"
@@ -76,8 +82,15 @@ else
 fi
 [ -n "$want" ] && [ "$want" = "$got" ] || die "checksum mismatch for $asset"
 
-tar -xzf "$tmp/$asset" -C "$tmp" sbx-tools
+# The release archives hold ./sbx-tools (cli-release.yml packs `.`); GNU tar
+# only extracts a member by its exact name, so look the name up first.
+member="$(tar -tzf "$tmp/$asset" | grep -E '^(\./)?sbx-tools$' | head -n 1)" || true
+[ -n "$member" ] || die "$asset has no sbx-tools binary"
+tar -xzf "$tmp/$asset" -C "$tmp" "$member"
 mkdir -p "$dir"
+# Absolute, so setup never writes a PATH entry relative to the folder each
+# new shell starts in.
+dir="$(CDPATH='' cd -- "$dir" && pwd)" || die "can't use $dir"
 mv "$tmp/sbx-tools" "$dir/sbx-tools"
 chmod 0755 "$dir/sbx-tools"
 say "  binary: $dir/sbx-tools"
