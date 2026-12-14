@@ -168,6 +168,7 @@ test_missing_npx_only_warns() {
   rm "$T/npx"
   run_setup --no-modify-rc --no-sbx-settings > "$T/out"
   assert_contains "$T/out" "npx not found"
+  assert_contains "$T/out" "add 'ricardodantas/sbx-tools#cli-v"
 }
 
 test_appends_kits_keeping_entries() {

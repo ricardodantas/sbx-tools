@@ -286,7 +286,8 @@ fn install_skill() {
         "-g",
         "-y",
     ];
-    let manual = format!("npx {SKILLS_CLI} add {source} --skill sbx-tools -g");
+    // Quoted: `#` is a glob operator in zsh with EXTENDED_GLOB.
+    let manual = format!("npx {SKILLS_CLI} add '{source}' --skill sbx-tools -g");
     // npx runs a `skills` it finds in the working folder or any parent
     // (node_modules/.bin, a matching node_modules/skills, a project .npmrc)
     // before the registry one. The caller's folder may be a project a
