@@ -281,7 +281,12 @@ sbx-tools op-mcp [--token-ref op://...] [--token-file PATH]
   printed a value: the checks compared SHA-256 prefixes. Test secrets,
   sandboxes and policy rules were removed. Recheck on the next sbx release;
   if the swap works, document it as the way to use a secret in a sandbox.
-- [ ] **6.4** Docs, skill and release as CLI 1.7.0.
+- [x] **6.4** Docs, skill and release as CLI 1.7.0.
+  *Result:* the guide, README, `cli/README.md`, the skill and AGENTS.md say
+  no tool returns a value and show the reference workflow (`.env.op` with
+  `op run` / `op inject` outside the sandbox); D-OP5 now rules out `op` in
+  the sandbox. Released as `cli-v1.7.0` (GitHub release, crates.io,
+  Homebrew tap) with every job green.
 
 ## Risks
 
