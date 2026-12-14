@@ -1,0 +1,4 @@
+# Test files run code under test inside single-quoted sh -c strings on
+# purpose, and count files with ls in assertions.
+disable=SC2016,SC2012
+source-path=SCRIPTDIR

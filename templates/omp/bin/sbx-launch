@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# sbx-launch: the templates' entrypoint. `sbx-launch omp [ARGS...]`
+#
+# 0. Exports the KEY=VALUE lines in SBX_AGENT_ENV (default /etc/sbx/agent.env).
+# 1. Runs sbx-config-sync, so host config is in place before the agent reads
+#    it (a lifecycle startup hook would race the agent).
+# 2. Restores sign-ins from the auth store, a host mount sbx keeps across
+#    sandboxes of the same template (/home/agent/.sbx-auth), or from
+#    /run/host-auth when the wrapper ran with --with-credentials.
+# 3. Runs the agent in the foreground (a TUI needs the terminal), saving
+#    sign-ins back to the store every SBX_AUTH_INTERVAL seconds and on exit.
+#
+# Files are copied, never symlinked: agents replace token files with
+# write-temp-then-rename, which would swap a symlink for a plain file.
+#
+# What to persist comes from SBX_AUTH_FILES (default /etc/sbx/auth-files):
+# one path relative to $HOME per line, or `@omp` for omp's credential store,
+# which lives in a SQLite database and moves with `omp auth export/import`.
+# Files holding a proxy-managed sentinel (sbx's own credential injection)
+# are not saved.
+# `a && b || log` is used on purpose: log when any step fails.
+# shellcheck disable=SC2015
+set -uo pipefail
+
+[ $# -ge 1 ] || { echo "usage: sbx-launch AGENT [ARGS...]" >&2; exit 2; }
+
+store="${SBX_AUTH_DIR:-$HOME/.sbx-auth}"
+host_auth="${SBX_HOST_AUTH:-/run/host-auth}"
+list="${SBX_AUTH_FILES:-/etc/sbx/auth-files}"
+interval="${SBX_AUTH_INTERVAL:-30}"
+omp_every="${SBX_AUTH_OMP_EVERY:-10}"
+config_sync="${SBX_CONFIG_SYNC:-sbx-config-sync}"
+omp_marker="$HOME/.omp/agent/.sbx-auth-imported"
+
+log() { printf 'sbx-launch: %s\n' "$*" >&2; }
+
+entries() { [ -f "$list" ] && grep -v '^[[:space:]]*\(#\|$\)' "$list"; }
+
+if [ -e "$list" ] && [ ! -r "$list" ]; then
+  log "cannot read $list; sign-ins will not be kept"
+fi
+
+# The newest of the candidate files that exist, or nothing.
+newest() {
+  local best="" f
+  for f in "$@"; do
+    [ -f "$f" ] || continue
+    if [ -z "$best" ] || [ "$f" -nt "$best" ]; then best="$f"; fi
+  done
+  printf '%s' "$best"
+}
+
+restore() {
+  local rel from target
+  while IFS= read -r rel; do
+    if [ "$rel" = "@omp" ]; then
+      from="$(newest "$host_auth/omp-auth.json" "$store/omp-auth.json")"
+      [ -n "$from" ] && command -v omp >/dev/null 2>&1 || continue
+      if [ ! -f "$omp_marker" ] || [ "$from" -nt "$omp_marker" ]; then
+        if omp auth import "$from" >/dev/null 2>&1; then
+          mkdir -p "$(dirname "$omp_marker")" && touch -r "$from" "$omp_marker"
+        else
+          log "omp auth import failed; sign in with: omp login"
+        fi
+      fi
+      continue
+    fi
+    from="$(newest "$host_auth/$rel" "$store/$rel")"
+    [ -n "$from" ] || continue
+    target="$HOME/$rel"
+    # A file sbx wrote with proxy-managed sentinels stays: sbx's own
+    # credential injection is in use for that agent.
+    grep -q 'proxy-managed' "$target" 2>/dev/null && continue
+    if [ ! -f "$target" ] || [ "$from" -nt "$target" ]; then
+      mkdir -p "$(dirname "$target")" && cp -p "$from" "$target" && chmod 600 "$target" \
+        || log "could not restore $rel"
+    fi
+  done < <(entries)
+}
+
+save_file() {
+  local rel="$1" target="$HOME/$1"
+  [ -f "$target" ] || return 0
+  grep -q 'proxy-managed' "$target" 2>/dev/null && return 0
+  cmp -s "$target" "$store/$rel" && return 0
+  mkdir -p "$(dirname "$store/$rel")" \
+    && cp -p "$target" "$store/$rel.tmp" && chmod 600 "$store/$rel.tmp" \
+    && mv "$store/$rel.tmp" "$store/$rel" \
+    || log "could not save $rel"
+}
+
+save_omp() {
+  command -v omp >/dev/null 2>&1 || return 0
+  local tmp="$store/omp-auth.json.tmp"
+  mkdir -p "$store"
+  if omp auth export > "$tmp" 2>/dev/null && [ -s "$tmp" ] && ! cmp -s "$tmp" "$store/omp-auth.json"; then
+    chmod 600 "$tmp" && mv "$tmp" "$store/omp-auth.json"
+    mkdir -p "$(dirname "$omp_marker")" && touch -r "$store/omp-auth.json" "$omp_marker"
+  fi
+  rm -f "$tmp"
+}
+
+# save [with-omp]
+save() {
+  local rel
+  while IFS= read -r rel; do
+    if [ "$rel" = "@omp" ]; then
+      [ "${1:-}" = with-omp ] && save_omp
+    else
+      save_file "$rel"
+    fi
+  done < <(entries)
+}
+
+# KEY=VALUE lines the template's install hooks wrote (e.g. the sbx
+# credential placeholder an agent should use). A value already set wins.
+agent_env="${SBX_AGENT_ENV:-/etc/sbx/agent.env}"
+if [ -f "$agent_env" ]; then
+  while IFS='=' read -r key value; do
+    case "$key" in ''|\#*) continue ;; esac
+    [ -n "${!key+x}" ] || export "$key=$value"
+  done < "$agent_env"
+fi
+
+if command -v "$config_sync" >/dev/null 2>&1; then
+  "$config_sync" || log "config sync failed; starting with the sandbox's own config"
+fi
+
+if [ -z "$(entries)" ]; then
+  exec "$@"
+fi
+
+mkdir -p "$store" 2>/dev/null && chmod 700 "$store" 2>/dev/null
+restore
+
+(
+  tick=0
+  while sleep "$interval"; do
+    tick=$((tick + 1))
+    if [ $((tick % omp_every)) -eq 0 ]; then save with-omp; else save; fi
+  done
+) &
+saver=$!
+
+"$@"
+rc=$?
+
+kill "$saver" 2>/dev/null
+wait "$saver" 2>/dev/null
+save with-omp
+exit "$rc"

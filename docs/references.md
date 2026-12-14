@@ -1,0 +1,59 @@
+# References
+
+The sources these docs rely on, checked on 2026-12-14. Docker Sandboxes and
+its kit spec are still experimental (a final spec is planned for Q4 2026), so
+check the page again before relying on a detail.
+
+## Docker Sandboxes (`sbx`)
+
+- Overview: <https://docs.docker.com/ai/sandboxes/>
+- Running sandboxes, extra workspaces (`PATH[:TARGET][:ro]`):
+  <https://docs.docker.com/ai/sandboxes/usage/>
+- Why user-level agent config is not imported (FAQ):
+  <https://docs.docker.com/ai/sandboxes/faq/>
+- Kits overview and the v3 requirement (sbx v0.45 or later):
+  <https://docs.docker.com/ai/sandboxes/customize/>
+- Using kits: `--kit`, `--mount`, `kit.allowedSources`, tags and digests:
+  <https://docs.docker.com/ai/sandboxes/customize/use-kits/>
+- Credentials (`credential@1`, `sbx secret set`):
+  <https://docs.docker.com/ai/sandboxes/configuration/credentials/>
+- Environment files (`sbxenv.yaml`, `mounts:`):
+  <https://docs.docker.com/ai/sandboxes/configuration/environment-files/>
+- Settings (`kit.allowedSources`, `kit.allowLocalKits`):
+  <https://docs.docker.com/ai/sandboxes/configuration/settings/>
+- Shared skills (`sbx skills`):
+  <https://docs.docker.com/ai/sandboxes/workflows/agent-skills/>
+- CLI reference: `sbx run` <https://docs.docker.com/reference/cli/sbx/run/>,
+  `sbx kit` <https://docs.docker.com/reference/cli/sbx/kit/>,
+  `sbx template` <https://docs.docker.com/reference/cli/sbx/template/>
+
+## Kit spec (v3)
+
+- Repo and README: <https://github.com/docker/sandbox-kit-spec>
+- Spec: `docs/spec/SPEC-v3.md` in that repo
+- Capabilities used here, under `docs/spec/capabilities/com.docker.sandbox/`:
+  `sbx@1`, `lifecycle@1`, `host-mount@1`, `network-policy@1`,
+  `credential@1`, `agent-context@2`
+- Examples this plan copies from, under `examples/`:
+  - `claude/` (workload: credential, lifecycle seeds, network policy)
+  - `claude-mixin/` (a `FROM scratch` overlay)
+  - `dev-tools/` (a binaries-only mixin)
+  - `shared-cache/` (a `host-mount@1` cache)
+  - `shell/` (the smallest workload)
+
+## Tools
+
+- mise system installs for Docker images (`mise install --system`):
+  <https://mise.jdx.dev/mise-cookbook/docker.html>,
+  <https://mise.jdx.dev/dev-tools/system-installs.html>
+- Oh My Pi releases (`omp-linux-<arch>`, `SHA256SUMS.txt`):
+  <https://github.com/can1357/oh-my-pi/releases>
+- `docker/metadata-action` (`type=semver` with `value`):
+  <https://github.com/docker/metadata-action>
+- `docker/build-push-action`: <https://github.com/docker/build-push-action>
+
+## Local facts
+
+Checked on the author's Mac on 2026-12-14: `sbx` v0.56.0 is installed. The
+config layouts in [config-sync.md](config-sync.md) come from listing (not
+reading) `~/.omp/agent`, `~/.claude` and `~/.gemini`.

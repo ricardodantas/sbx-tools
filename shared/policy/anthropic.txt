@@ -1,0 +1,7 @@
+# Anthropic API and sign-in (omp's `/login anthropic` and API keys).
+# The browser half of the sign-in runs on the host.
+api.anthropic.com:443
+platform.claude.com:443
+console.anthropic.com:443
+claude.ai:443
+mcp-proxy.anthropic.com:443

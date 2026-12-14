@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# sync-shared: copy the pieces in shared/ into each template, so every
+# template directory builds on its own (sbx kit validate and local
+# `sbx run ./templates/<name>` use the kit directory as the build context).
+#
+#   scripts/sync-shared           update the templates
+#   scripts/sync-shared --check   fail if any template is out of date
+#
+# What it writes, per template in templates/*/:
+#   - shared/bin/*                 -> templates/<t>/bin/
+#   - shared/base.dockerfile       -> the block in <t>.dockerfile between
+#       "# --- begin shared/base.dockerfile ---" and "# --- end shared ---"
+#   - shared/policy/<a>.txt ...    -> the block in <t>.yaml between
+#       "# --- begin shared/policy: a b c ---" and "# --- end shared ---",
+#       one "- host:port" line per entry, indented like the begin line.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+check=0
+[ "${1:-}" = --check ] && check=1
+
+# render_block FILE: print FILE with its generated blocks rebuilt.
+render() {
+  local file="$1"
+  awk -v root="$PWD" '
+    function emit_file(path,   line) {
+      while ((getline line < path) > 0) print line
+      close(path)
+    }
+    function emit_policy(names, indent,   n, i, arr, path, line) {
+      n = split(names, arr, " ")
+      for (i = 1; i <= n; i++) {
+        path = root "/shared/policy/" arr[i] ".txt"
+        while ((getline line < path) > 0) {
+          if (line ~ /^[[:space:]]*(#|$)/) continue
+          print indent "- " line
+        }
+        close(path)
+      }
+    }
+    /# --- begin shared\/base\.dockerfile ---/ {
+      print; emit_file(root "/shared/base.dockerfile"); skip = 1; next
+    }
+    /# --- begin shared\/policy: / {
+      print
+      names = $0; sub(/.*# --- begin shared\/policy: /, "", names); sub(/ ---.*/, "", names)
+      indent = $0; sub(/#.*/, "", indent)
+      emit_policy(names, indent); skip = 1; next
+    }
+    /# --- end shared ---/ { skip = 0 }
+    !skip { print }
+  ' "$file"
+}
+
+status=0
+for dir in templates/*/; do
+  t="$(basename "$dir")"
+  for f in "$dir$t.dockerfile" "$dir$t.yaml"; do
+    [ -f "$f" ] || continue
+    out="$(render "$f")"
+    if [ "$check" = 1 ]; then
+      if [ "$out" != "$(cat "$f")" ]; then echo "out of date: $f" >&2; status=1; fi
+    else
+      printf '%s\n' "$out" > "$f"
+    fi
+  done
+  for src in shared/bin/*; do
+    dst="$dir/bin/$(basename "$src")"
+    if [ "$check" = 1 ]; then
+      cmp -s "$src" "$dst" || { echo "out of date: $dst" >&2; status=1; }
+    else
+      mkdir -p "$dir/bin"; cp -p "$src" "$dst"
+    fi
+  done
+done
+[ "$check" = 0 ] || [ "$status" = 0 ] || echo "run scripts/sync-shared to update" >&2
+exit "$status"

@@ -1,0 +1,6 @@
+# Written by the sbx mise kit because this project had no mise config.
+# These versions are already installed in the sandbox, so nothing downloads.
+# Edit freely: `mise use <tool>@<version>` adds or changes a tool.
+[tools]
+node = "26"
+python = "3.14"

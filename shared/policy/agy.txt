@@ -1,0 +1,8 @@
+# Google Antigravity CLI: Google sign-in plus the Cloud Code and Vertex
+# backends. Hostnames read from the agy binary.
+accounts.google.com:443
+oauth2.googleapis.com:443
+www.googleapis.com:443
+cloudcode-pa.googleapis.com:443
+aiplatform.googleapis.com:443
+antigravity.google.com:443

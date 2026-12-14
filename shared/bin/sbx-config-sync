@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# sbx-config-sync: copy the host agent config that the host wrapper staged
+# (bin/sbx-omp, bin/sbx-agy) into this sandbox's home. Runs inside the
+# sandbox, as the agent user, from sbx-launch before the agent starts, on
+# every launch, so a reattached sandbox picks up host changes.
+#
+# Input: the staging folder, mounted read-only (default /run/host-config).
+# Its layout mirrors $HOME (.omp/agent/, .gemini/...), holding only what the
+# wrapper's allowlist let out of the host, plus .sbx-meta
+# (host_home=<host $HOME>). The host home path in copied text files becomes
+# this sandbox's $HOME.
+#
+# Never fails the launch: problems are logged and the agent still starts.
+# Overrides for tests: SBX_HOST_CONFIG (staging dir), HOME.
+set -uo pipefail
+
+src="${SBX_HOST_CONFIG:-/run/host-config}"
+dst="${HOME:?}"
+log() { printf 'sbx-config-sync: %s\n' "$*" >&2; }
+
+[ -d "$src" ] || exit 0
+
+host_home=""
+if [ -f "$src/.sbx-meta" ]; then
+  host_home="$(sed -n 's/^host_home=//p' "$src/.sbx-meta" | head -n 1)"
+fi
+
+# 1. Copy the tree, except the meta file.
+#    Existing sandbox files are replaced; files only in the sandbox stay.
+copy_tree() {
+  (cd "$src" && find . -mindepth 1 \( -type f -o -type l \) -print) | while IFS= read -r rel; do
+    rel="${rel#./}"
+    case "$rel" in
+      .sbx-meta) continue ;;
+    esac
+    if ! { mkdir -p "$dst/$(dirname "$rel")" && cp -fL "$src/$rel" "$dst/$rel" 2>/dev/null \
+           && chmod u+w "$dst/$rel"; }; then
+      log "could not copy $rel"
+    fi
+  done
+}
+copy_tree
+
+# 2. Rewrite the host home path in copied text files.
+rewrite_paths() {
+  [ -n "$host_home" ] && [ "$host_home" != "$dst" ] || return 0
+  local esc_from esc_to
+  esc_from="$(printf '%s' "$host_home" | sed 's/[][\.*^$|/]/\\&/g')"
+  esc_to="$(printf '%s' "$dst" | sed 's/[\&|/]/\\&/g')"
+  (cd "$src" && find . -type f \( -name '*.json' -o -name '*.yml' -o -name '*.yaml' \
+      -o -name '*.toml' -o -name '*.md' -o -name '*.sh' -o -name '*.txt' \) -print) |
+    while IFS= read -r rel; do
+      rel="${rel#./}"
+      f="$dst/$rel"
+      if [ ! -f "$f" ] || ! grep -qF "$host_home" "$f" 2>/dev/null; then continue; fi
+      # Not `sed -i`: its syntax differs between GNU and BSD (tests run on macOS).
+      if sed "s|$esc_from|$esc_to|g" "$f" > "$f.sbx-tmp"; then
+        cat "$f.sbx-tmp" > "$f"; rm -f "$f.sbx-tmp"
+      else
+        rm -f "$f.sbx-tmp"; log "could not rewrite paths in $rel"
+      fi
+    done
+}
+rewrite_paths
+
+exit 0

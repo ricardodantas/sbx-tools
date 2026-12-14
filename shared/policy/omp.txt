@@ -1,0 +1,17 @@
+# Oh My Pi: the model providers it supports out of the box (Anthropic is in
+# claude.txt). Anything else: sbx policy allow network "<host>:443".
+api.openai.com:443
+auth.openai.com:443
+chatgpt.com:443
+openrouter.ai:443
+generativelanguage.googleapis.com:443
+api.deepseek.com:443
+api.z.ai:443
+api.githubcopilot.com:443
+github.com:443
+api.github.com:443
+gateway.ai.cloudflare.com:443
+omp.sh:443
+# GitHub release downloads (omp fetches native add-ons on first use)
+objects.githubusercontent.com:443
+release-assets.githubusercontent.com:443

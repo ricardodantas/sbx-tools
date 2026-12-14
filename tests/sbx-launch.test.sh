@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Tests for shared/bin/sbx-launch.
+source "$(dirname "$0")/lib.sh"
+SCRIPT="$ROOT/shared/bin/sbx-launch"
+TOK=.gemini/antigravity-cli/antigravity-oauth-token
+
+setup() {
+  mkdir -p "$T/home" "$T/store" "$T/hostauth" "$T/bin"
+  printf '%s\n' "# tokens" "$TOK" "@omp" > "$T/auth-files"
+  # Fake config sync: records that it ran.
+  printf '#!/bin/sh\necho synced >> "%s/events"\n' "$T" > "$T/bin/fake-sync"
+  chmod +x "$T/bin/fake-sync"
+}
+
+# launch [ARGS...]: run sbx-launch with the test dirs.
+launch() {
+  HOME="$T/home" PATH="$T/bin:$PATH" SBX_AUTH_DIR="$T/store" SBX_HOST_AUTH="$T/hostauth" \
+    SBX_AUTH_FILES="$T/auth-files" SBX_CONFIG_SYNC=fake-sync SBX_AGENT_ENV="$T/agent.env" SBX_AUTH_INTERVAL=1 \
+    "$SCRIPT" "$@"
+}
+
+fake_omp() {
+  cat > "$T/bin/omp" <<SH
+#!/bin/sh
+case "\$1 \$2" in
+  "auth import") echo "import \$3" >> "$T/events"; cp "\$3" "$T/omp-db" ;;
+  "auth export") [ -f "$T/omp-db" ] && cat "$T/omp-db" ;;
+esac
+SH
+  chmod +x "$T/bin/omp"
+}
+
+test_runs_sync_before_agent_and_passes_exit_code() {
+  setup
+  set +e
+  launch sh -c 'echo agent >> "$0/events"; exit 7' "$T"
+  rc=$?
+  set -e
+  assert_eq "$rc" 7 "exit code"
+  assert_eq "$(tr '\n' ' ' < "$T/events")" "synced agent "
+}
+
+test_restores_token_from_store() {
+  setup
+  mkdir -p "$T/store/$(dirname $TOK)"; echo stored > "$T/store/$TOK"
+  launch sh -c 'cat "$HOME/'"$TOK"'" > "$0/seen"' "$T"
+  assert_eq "$(cat "$T/seen")" stored
+}
+
+test_host_credentials_win_when_newer() {
+  setup
+  mkdir -p "$T/store/$(dirname $TOK)" "$T/hostauth/$(dirname $TOK)"
+  echo stored > "$T/store/$TOK"; touch -t 202601010000 "$T/store/$TOK"
+  echo host > "$T/hostauth/$TOK"
+  launch sh -c 'cat "$HOME/'"$TOK"'" > "$0/seen"' "$T"
+  assert_eq "$(cat "$T/seen")" host
+}
+
+test_saves_new_sign_in_on_exit() {
+  setup
+  launch sh -c 'mkdir -p "$(dirname "$HOME/'"$TOK"'")"; echo fresh > "$HOME/'"$TOK"'"'
+  assert_eq "$(cat "$T/store/$TOK")" fresh
+  assert_eq "$(stat -f %Lp "$T/store/$TOK" 2>/dev/null || stat -c %a "$T/store/$TOK")" 600
+}
+
+test_saves_periodically_while_agent_runs() {
+  setup
+  launch sh -c 'mkdir -p "$(dirname "$HOME/'"$TOK"'")"; echo early > "$HOME/'"$TOK"'"; sleep 3; cat "$0/store/'"$TOK"'" > "$0/seen-during"' "$T"
+  assert_eq "$(cat "$T/seen-during")" early
+}
+
+test_does_not_save_proxy_sentinels() {
+  setup
+  launch sh -c 'mkdir -p "$HOME/.claude"; echo "{\"accessToken\":\"sk-ant-oat01-proxy-managed\"}" > "$HOME/.claude/.credentials.json"'
+  echo .claude/.credentials.json >> "$T/auth-files"
+  launch sh -c 'true'
+  assert_no_file "$T/store/.claude/.credentials.json"
+}
+
+test_keeps_proxy_managed_files_in_place() {
+  setup
+  echo .claude/.credentials.json >> "$T/auth-files"
+  mkdir -p "$T/store/.claude" "$T/home/.claude"
+  echo real > "$T/store/.claude/.credentials.json"
+  echo proxy-managed > "$T/home/.claude/.credentials.json"; touch -t 202601010000 "$T/home/.claude/.credentials.json"
+  launch true
+  assert_eq "$(cat "$T/home/.claude/.credentials.json")" proxy-managed
+}
+
+test_omp_credentials_round_trip() {
+  setup; fake_omp
+  echo creds-v1 > "$T/hostauth/omp-auth.json"
+  launch true
+  assert_contains "$T/events" "import $T/hostauth/omp-auth.json"
+  assert_eq "$(cat "$T/store/omp-auth.json")" creds-v1
+  # Second launch: nothing newer than the marker, so no second import.
+  : > "$T/events"
+  launch true
+  assert_not_contains "$T/events" "import"
+}
+
+test_exports_agent_env_without_overriding() {
+  setup
+  printf '%s\n' '# placeholder' 'ANTHROPIC_OAUTH_TOKEN=sk-ant-oat01-proxy-managed' 'KEEP=from-file' > "$T/agent.env"
+  KEEP=from-caller launch sh -c 'echo "$ANTHROPIC_OAUTH_TOKEN $KEEP" > "$0/seen"' "$T"
+  assert_eq "$(cat "$T/seen")" "sk-ant-oat01-proxy-managed from-caller"
+}
+
+test_without_auth_list_execs_agent() {
+  setup
+  rm "$T/auth-files"
+  launch sh -c 'echo ran > "$0/seen"' "$T"
+  assert_eq "$(cat "$T/seen")" ran
+  assert_eq "$(ls -A "$T/store" | wc -l | tr -d ' ')" 0
+}
+
+run_tests

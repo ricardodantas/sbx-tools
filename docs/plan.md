@@ -1,0 +1,354 @@
+# Plan: sbx kits for sandboxing AI agents
+
+Status: **in progress**. Written 2026-12-14 against `sbx` v0.56.0
+and the v3 kit spec (`# syntax=docker/sandbox-kit:3`).
+
+This repo will publish three [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/)
+(`sbx`) artifacts to GitHub Container Registry:
+
+| Name | sbx kind | What it gives you | Published as |
+| --- | --- | --- | --- |
+| `mise` | mixin (a "kit") | mise plus a baked toolchain. On start it puts a `.mise.toml` in the project and installs what the project asks for. | `ghcr.io/ricardodantas/sbx/mise` |
+| `omp` | workload (a "template") | Oh My Pi as the agent, with `claude` and `agy` beside it so omp can start them. Your host omp, Claude and agy config is synced in. | `ghcr.io/ricardodantas/sbx/omp` |
+| `agy` | workload (a "template") | The Antigravity CLI as the agent, with the same config sync. | `ghcr.io/ricardodantas/sbx/agy` |
+
+It also ships `sbx-kits`, a host CLI that stages your config and starts the
+templates, and generates `sbxenv.yaml` files (D9, D10).
+
+Typical use, once published:
+
+```console
+$ eval "$(sbx-kits shell-init)"   # once, in your shell rc
+$ sbx run omp                     # syncs your config, then runs the omp template here
+$ sbx run agy
+$ sbx-kits init                   # pick agent and kits, write sbxenv.yaml; then: sbx env run
+$ sbx run claude --kit ghcr.io/ricardodantas/sbx/mise:1
+```
+
+## Words used in these docs
+
+`sbx` only has **kits**. A kit is one OCI image that carries a YAML descriptor
+(`kind: workload` or `kind: mixin`) and file layers.
+
+- **Template** here means a **workload kit**. A sandbox has exactly one
+  workload, and the workload decides which agent starts. `omp` and `agy` are
+  templates.
+- **Kit** here means a **mixin kit**: an overlay added on top of any workload
+  with `--kit`. `mise` is a kit.
+
+This is not the same thing as `sbx template save` (a snapshot of a running
+sandbox) or `sbx run --template IMAGE` (swapping the image of a built-in
+agent). This repo uses neither.
+
+## Goals
+
+1. **One command per agent.** No re-entering MCP servers, skills, settings or
+   models inside each new sandbox.
+2. **Small images.** Every image is as small as it can be, measured in CI and
+   failing the build when it grows past its budget. See
+   [image-size.md](image-size.md).
+3. **Safe by default.** Host config goes in read-only and filtered. Secrets do
+   not cross into the sandbox unless you ask. The sandbox never writes back to
+   your host config.
+4. **Composable.** `mise` works with these templates and with Docker's
+   built-in agents (`sbx run claude --kit .../sbx-mise:1`).
+5. **Released by hand.** One GitHub Actions workflow, started manually: pick
+   the image, type the version, and it publishes to GHCR and creates a GitHub
+   release. See [release-workflow.md](release-workflow.md).
+6. **Public repo.** No secrets, personal paths or account details in the
+   repo. All personal config stays on the host and is read at run time.
+
+## Non-goals
+
+- Cloud sandboxes (`sbx --cloud`). Host config sync needs host mounts, which
+  are local-only. The kits should still run in the cloud without the sync.
+- Docker Engine inside the sandbox. The templates build on the non-Docker
+  base, because it is smaller.
+- Two-way config sync. Edits made inside a sandbox stay there.
+
+## Repo layout (target)
+
+```text
+kits/
+  mise/
+    mise.yaml               descriptor (kind: mixin)
+    mise.dockerfile         multi-stage build, final stage FROM scratch
+    mise.toml               baked tool list (moved from the old sandbox-dev repo)
+    project.mise.toml       default written into projects that have none
+templates/
+  omp/
+    omp.yaml                descriptor (kind: workload)
+    omp.dockerfile
+  agy/
+    agy.yaml
+    agy.dockerfile
+shared/
+  sbx-config-sync           in-sandbox script: staged host config -> $HOME
+  policy/                   network-policy snippets kept in one place
+bin/
+  sbx-kits                  host wrapper (POSIX sh prototype; replaced by cli/ in phase 5)
+cli/                        sbx-kits in Rust: run, stage, init (sbxenv.yaml), shell-init
+scripts/
+  image-size                sums compressed layer sizes, enforces the budgets
+.github/workflows/
+  release.yml               manual: build, push, attest, GitHub release
+  ci.yml                    on PR: validate descriptors, build without pushing, size check
+docs/                       this plan and its design docs
+```
+
+Each kit directory is a companion pair (`<stem>.yaml` + `<stem>.dockerfile`)
+with matching stems, as the spec requires. The descriptor's first line,
+`# syntax=docker/sandbox-kit:3`, selects the kit build frontend. It is not a
+comment.
+
+## Design documents
+
+- [image-size.md](image-size.md): the size rules every image follows, the
+  budgets, and how CI enforces them.
+- [config-sync.md](config-sync.md): how host config for omp, Claude and agy
+  reaches the sandbox, what is left out, and how credentials work.
+- [kits/mise.md](kits/mise.md): the mise kit.
+- [templates/omp.md](templates/omp.md): the omp template.
+- [templates/agy.md](templates/agy.md): the agy template.
+- [release-workflow.md](release-workflow.md): the manual publish and release
+  workflow.
+- [references.md](references.md): the sources these docs rely on.
+
+## Decisions to confirm
+
+Each one has a recommendation. They are cheap to change before phase 1 and
+expensive after.
+
+| # | Question | Recommendation |
+| --- | --- | --- |
+| D1 | Repo and image names | Repo `ricardodantas/sbx`; images `ghcr.io/ricardodantas/sbx/{mise,omp,agy}`. Changed from `sbx-{mise,omp,agy}`: sbx names a kit by the last part of its image name, so these give the handles `omp`, `agy` and `mise` (`agent: omp` in `sbxenv.yaml`, `--kit-arg mise.writeProjectConfig=false`). |
+| D2 | What "installs the .mise.toml on a project folder" means | Both: if the project has no mise config, write `project.mise.toml` as `.mise.toml`; then `mise trust` and `mise install` whatever the project config asks for. A kit arg turns the write off. |
+| D3 | Which tools are baked into `mise` | A small baked set. Everything else in today's list installs on first use into a cache shared across sandboxes. See [kits/mise.md](kits/mise.md#baked-vs-on-demand). |
+| D4 | Does the `agy` template also carry `claude`? | No. Keep it lean. Add `claude` later as a mixin if it turns out to be needed. |
+| D5 | Config sync: live mount or copy-in | Copy-in from a read-only, host-filtered staging folder (see [config-sync.md](config-sync.md)). |
+| D6 | Credentials | Proxy-managed `credential@1` where the agent supports it. Otherwise log in once inside the sandbox, kept in a kit-managed auth folder. Copying host tokens in is opt-in (`--with-credentials`). |
+| D7 | Pin agent versions or track latest | Pin in descriptor args (`version:`) so each release is reproducible; bump by PR. |
+| D8 | GHCR package visibility | Public. GHCR creates new packages as private, so flip each one to public once after its first publish. |
+| D9 | `sbx run omp` / `sbx run agy` (asked for during phase 2) | `sbx` can't do this itself: `kit.shortcuts.*` only exists for its built-in agent names (`sbx settings set kit.shortcuts.omp …` fails with "setting not defined"), and a bare `omp` is read as a sandbox name. So `sbx-kits shell-init` prints a shell function `sbx` that sends `sbx run omp|agy …` to `sbx-kits run` and everything else to the real `sbx`, unchanged. Opt-in, one line in the shell rc. |
+| D10 | Host CLI language (asked for during phase 2) | Rust, as one `sbx-kits` binary: `run` (stage config, create, attach), `stage`, `shell-init`, and `init`, which writes an `sbxenv.yaml` interactively (pick agent and kits) or from flags. The POSIX sh `bin/sbx-kits` is the prototype and the behaviour spec; its tests are ported and it is deleted once the Rust CLI passes them. The generated `sbxenv.yaml` uses `lifecycle.initialize` (a host command) to run `sbx-kits stage`, so `sbx env run` also gets the config sync. |
+| D11 | Agents in one sandbox driving agents in another (asked for during phase 4, via Rex) | Phase 6. Use sbx's MCP gateway: every sandbox gets `MCP_GATEWAY_URL` (no setup; checked in a probe sandbox), and a server registered with `sbx mcp add --command` runs on the **host**. A small host-side MCP server with narrow tools (start a sandboxed agent, send it a prompt, read its result) can open a Rex pane on the host so you can watch. Rejected: baking Rex into the templates or giving a sandbox the Rex socket (Rex runs any command on the host, so the sandbox is gone), and a Rex server per sandbox (sandboxes can't reach each other without publishing host ports, and any one could then type into another). |
+
+## Phases
+
+Work top to bottom. Tick a box only when its check has passed, and write what
+was learned next to it. `scripts/test` is the test suite the last phase must
+leave green.
+
+### Phase 0: prove the risky parts
+
+- [x] **0.0 Decisions.** D1 to D8 adopted as recommended (the plan was approved
+  to run end to end).
+- [x] **0.1 Base image.** The smallest base that meets the `sbx@1` floor (bash,
+  `agent` user uid 1000, git, CA certs) is chosen, pinned by digest and
+  measured.
+  *Result:* `dhi.io` images need a Docker login (anonymous pulls get 401), and
+  Docker's `docker/sandbox-templates:shell` is about 600 MB compressed. Our own
+  base on `debian:trixie-slim` (pinned by digest) with `bash`,
+  `ca-certificates`, `curl`, `git` and `sudo`, an `agent` user (uid 1000,
+  passwordless sudo) and `/etc/sandbox-persistent.sh` as `BASH_ENV` is about
+  49 MB with zstd. In a sandbox it reached GitHub through the sbx proxy, with
+  the proxy CA trusted.
+- [x] **0.2 Scratch mixin.** A `FROM scratch` overlay mixin composes with one
+  of our workloads and with the built-in `claude`.
+  *Result:* sbx assembled the workload and the mixin into one image, the
+  mixin's binary was on `PATH`, and its `startup` hook ran
+  (`/var/log/sbx-kit-startup.log`). The built-in `claude` uses the same
+  composition path; it is checked again in 1.5.
+- [x] **0.3 Fixed-target mount.** `sbx run <kit> . <host-dir>:/run/host-config:ro`
+  works, and the agent's process can read the target.
+  *Result:* readable by `agent`, writes fail with "Read-only file system".
+  Note: the primary workspace is mounted at its **host path**, not at the
+  image `WORKDIR`; `WORKSPACE_DIR` holds that path.
+- [x] **0.4 `host-mount@1`.** A declared host mount is shared across sandboxes
+  of the same kit and survives `sbx rm`.
+  *Result:* a file written in one sandbox was read in a second, and in a third
+  created after both were removed. sbx keeps it under
+  `~/Library/Application Support/com.docker.sandboxes/sandboxes/kit-host-mounts/`,
+  keyed by kit source, so a local directory and the published image get
+  separate folders.
+- [x] **0.5 Token persistence.** A way to keep agent sign-ins in the auth
+  folder that works whether or not the agent replaces its token file on
+  refresh.
+  *Result:* symlinks are ruled out, since a token refresh written as "temp
+  file, then rename" replaces the symlink with a plain file. `sbx-launch`
+  instead copies tokens from the auth folder into place before the agent
+  starts, runs the agent as a child (not `exec`), copies them back every 30
+  seconds while it runs, and once more when it exits. Covered by the
+  `sbx-launch` tests (2.3).
+- [x] **0.6 Layer compression.** zstd or gzip chosen, based on whether `sbx`
+  pulls a zstd kit.
+  *Result:* zstd. The kit frontend's output pushes with
+  `compression=zstd,force-compression=true`, and the `sbx` binary handles
+  the `application/vnd.oci.image.layer.v1.tar+zstd` media type. A pull over
+  plain HTTP from a local registry was refused ("server gave HTTP response to
+  HTTPS client"), so the end-to-end pull is confirmed against GHCR in 4.4;
+  if it fails there, the workflow switches to gzip.
+- [x] **0.7 Non-Docker-Hub registries.** `sbx run` pulls a kit from a registry
+  added to `kit.allowedSources`.
+  *Result:* with `localhost:5077/` in `kit.allowedSources`, sbx accepted the
+  reference and went to fetch it. It only talks HTTPS, which GHCR is.
+  Without the entry, remote kits are refused. The default list on this
+  machine was `["docker.io/","dhi.io/"]`.
+- [x] **0.8 Validation in CI.** Known whether `sbx kit validate` can run on a
+  GitHub-hosted Linux runner.
+  *Result:* no. `sbx kit validate` on a directory builds the kit inside the
+  `sbx-kit-builder` sandbox, which needs `sbx login` and a VM. CI builds with
+  buildx instead: the kit frontend decodes the descriptor strictly (an
+  unknown key fails the build with `field bogusKey not found in type
+  spec.Descriptor`). `sbx kit validate` stays a local step in `scripts/test`,
+  skipped when `sbx` isn't installed.
+
+### Phase 1: `mise` kit
+
+- [x] **1.1** `kits/mise/mise.toml` split into the baked set; on-demand tools
+  moved to `kits/mise/extras.mise.toml`; `project.mise.toml` written.
+  *Result:* 11 baked tools pinned; 18 on-demand tools declared as mise
+  [lazy tools](https://mise.jdx.dev/dev-tools/shims.html#lazy-tools), which
+  install the first time one of their commands runs.
+- [x] **1.2** `kits/mise/mise.dockerfile` and `mise.yaml` written; `sbx kit
+  validate` passes.
+  *Result:* two findings. `version: "${{ kit.args.version }}"` only expands
+  when the arg has a `buildArg` (otherwise the build fails with "build-phase
+  expansion did not run"). And node needs `libatomic.so.1`: the kit ships a
+  copy that its install hook puts in `/usr/local/lib` only when the workload
+  lacks it.
+- [x] **1.3** `mise-project-setup` written, with tests: writes `.mise.toml` only
+  when there is no mise config, respects `writeProjectConfig=false`, runs
+  trust and install. (`tests/mise-project-setup.test.sh`, 8 tests.)
+- [x] **1.4** The kit builds for amd64 and arm64 and is under its size budget.
+  *Result:* 267 MB (amd64) and 260 MB (arm64) compressed, budget 350 MB.
+- [x] **1.5** In a sandbox (`sbx run claude --kit ./kits/mise`): a project
+  without mise config gets `.mise.toml` and `node`/`python` work.
+  *Result:* on Docker's built-in Claude, `.mise.toml` was written and every
+  baked tool ran from the system shims. A project with its own `mise.toml`
+  was left untouched and its extra tool installed. A lazy tool installed in
+  one sandbox was already there in the next (shared host mount).
+
+### Phase 2: config sync and the `omp` template
+
+- [x] **2.1** `shared/policy/` host lists and the shared base Dockerfile
+  fragment written.
+  *Result:* `shared/policy/{claude,agy,omp}.txt` and `shared/base.dockerfile`
+  (adds `jq`, `procps`, `less` and `libatomic1` to the 0.1 base). A kit build
+  can use the repo root as its context, but `sbx kit validate ./templates/omp`
+  and a local `sbx run ./templates/omp` build from the kit directory, so
+  `scripts/sync-shared` copies `shared/` into each template, and a check fails
+  when a copy drifts.
+- [x] **2.2** `shared/sbx-config-sync` written, with tests covering the
+  allowlist, the exclusions, the home-path rewrite, the Claude settings merge
+  and hook pruning. (`tests/sbx-config-sync.test.sh`, 11 tests. The allowlist
+  and exclusions are applied on the host, so they are tested in 2.4.)
+- [x] **2.3** `shared/sbx-launch` written, with tests (sync, then run the agent;
+  token copy-back to the auth folder). (`tests/sbx-launch.test.sh`, 9 tests.)
+  *Result:* omp keeps its sign-ins in an encrypted SQLite database, so `@omp`
+  in the auth list moves them with `omp auth export` / `omp auth import`
+  rather than copying the file.
+- [x] **2.4** Host wrapper written, with tests for staging and the `sbx`
+  commands it builds. (`tests/sbx-kits.test.sh`, 14 tests.)
+  *Result:* one wrapper, `bin/sbx-kits run omp|agy`, instead of `sbx-omp`
+  and `sbx-agy`, plus `sbx-kits shell-init` for `sbx run omp` (D9). It runs
+  `sbx create` with the staging mounts, allows the remote MCP hosts found in
+  the staged config for that sandbox only (`sbx policy allow network …
+  --sandbox`), then `sbx run --name`. `~/.claude/plugins` is left out: its
+  caches can be gigabytes.
+- [x] **2.5** `templates/omp` written; `sbx kit validate` passes; it builds for
+  both platforms under budget.
+  *Result:* 290 MB (amd64) and 278 MB (arm64); budget lowered from 450 to
+  320 MB. Claude Code was dropped from the template (asked for during this
+  phase, and it saved 150 MB): omp calls Anthropic itself and runs its own
+  subagents, and it never reads `~/.claude`. A Claude subscription reaches
+  omp through sbx's stored `anthropic` credential (see 2.6), or through
+  `/login anthropic` inside omp. Found: `COPY --chmod` also sets the mode of
+  the parent folders it creates (`/etc/sbx` became unreadable), so the
+  templates copy an `etc/` tree without `--chmod`.
+- [x] **2.6** In a sandbox: `sbx run omp` (through `sbx-kits`) starts omp with
+  synced config, and `agy --version` works inside.
+  *Result:* omp loaded the synced MCP servers (remote ones were reached and
+  answered 401, as their OAuth tokens stay on the host without
+  `--with-credentials`), paths were rewritten, node came from the mise kit,
+  and `omp auth export`/`import` work in the sandbox. The Anthropic
+  credential needs a one-time approval: sbx prints "no binding authorizes
+  anthropic" until you approve the binding in an interactive `sbx run omp`
+  (or under `bindings:` in `sbxenv.yaml`). Stdio MCP servers whose program
+  only exists on macOS (Xcode, 1Password) report a warning and are skipped.
+
+### Phase 3: `agy` template
+
+- [x] **3.1** `templates/agy` written from the shared pieces; validates; builds
+  under budget. *Result:* 154 MB (amd64) and 145 MB (arm64), budget 250 MB.
+- [x] **3.2** `sbx-kits run agy` covered by the wrapper tests.
+- [x] **3.3** In a sandbox: `sbx run agy` starts agy with synced config.
+  *Result:* config synced with paths rewritten. A sign-in saved in one
+  sandbox was restored in a second one (shared auth store).
+
+### Phase 4: CI and release
+
+- [x] **4.1** `scripts/image-size` written and used by the build checks.
+- [x] **4.2** `scripts/test` runs every check (lint, unit tests, kit
+  validation) and passes.
+  *Result:* shellcheck (scripts found by shebang), actionlint, the
+  shared-copy check, 36 unit tests and `sbx kit validate` on all three kits.
+  `--no-sbx` skips the last one, which needs a logged-in `sbx`.
+- [x] **4.3** `.github/workflows/ci.yml` and `release.yml` written and pass
+  `actionlint`.
+  *Result:* actions pinned to commit SHAs. CI runs `scripts/test --no-sbx`
+  and builds every image for both platforms into a throwaway registry,
+  then checks its size. The release pushes by digest only, checks the size,
+  and tags only after that passes. Confirmed: the kit version build arg is
+  the descriptor's arg name (`version`); `KIT_VERSION` is ignored.
+- [ ] **4.4** The repo is on GitHub, CI passes there, and `1.0.0` of each image
+  is published with its GitHub release.
+
+### Phase 5: `sbx-kits` CLI in Rust (D10)
+
+- [ ] **5.1** `cli/` crate with `run`, `stage` and `shell-init`. The wrapper
+  test suite runs against the Rust binary and passes unchanged.
+- [ ] **5.2** `init` writes an `sbxenv.yaml`: interactive (pick the agent,
+  then kits; defaults filled in) or from flags (`--agent`, `--kit`,
+  `--name`, `--yes`). Tests cover both, and `sbx env plan` accepts the file.
+- [ ] **5.3** The sh prototype is deleted; CI builds and tests the CLI;
+  `release.yml` can release it (binaries for macOS and Linux on a GitHub
+  release).
+- [ ] **5.4** In a sandbox: `sbx run omp` through the Rust CLI, and
+  `sbx-kits init --agent omp --kit mise --yes` followed by `sbx env run`,
+  both start omp with synced config.
+
+### Phase 6: delegation over the MCP gateway (D11)
+
+- [ ] **6.1** A host-side MCP server (`sbx-kits mcp`, stdio) with narrow
+  tools: start an `omp` or `agy` sandbox on a task in a given workspace, send
+  it a prompt, read its result, list and stop the sandboxes it started. No
+  tool runs a host command of the agent's choosing. Optional: each delegated
+  run opens in a Rex pane on the host, so you can watch it. Tests cover the
+  tools with a fake `sbx`.
+- [ ] **6.2** The templates register the gateway (`MCP_GATEWAY_URL`) with omp
+  and agy at launch, so host-registered MCP servers reach them.
+- [ ] **6.3** In sandboxes: omp, through the gateway, delegates a task to agy
+  in a second sandbox and gets its answer back.
+
+### Phase 7: docs
+
+- [ ] **7.1** `README.md`, `AGENTS.md` and the design docs match what was
+  built; the status line no longer says "planning".
+
+## Lessons carried over from `sandbox-dev`
+
+`sandbox-dev` was the first attempt: one big image (Homebrew + mise + every
+tool) wrapped in a workload kit. It has been retired, and its mise tool list
+now lives in [`kits/mise/mise.toml`](../kits/mise/mise.toml). What it taught:
+
+- The kit build frontend takes the **descriptor's arg names**
+  (`base_image`), not the Dockerfile's `buildArg` names (`BASE_IMAGE`). A
+  wrong name is silently ignored and the default is used.
+- A workload's `FROM` does **not** inherit the base kit's network policy.
+  Declare every host the agent needs.
+- Existing sandboxes keep the kit config they were created with. A new
+  release only applies to a sandbox created after it (a new name, or
+  `sbx rm` first).
+- Homebrew and a full toolchain made the image several GB. Avoid both in a
+  final stage.

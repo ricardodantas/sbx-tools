@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# image-size: print the compressed size of each linux platform of an image,
+# as a Markdown table, and fail when one is over the image's budget.
+#
+#   scripts/image-size <image-ref> <name>
+#
+# <name> is mise, omp or agy; budgets are below and in docs/image-size.md.
+# Needs `docker buildx imagetools` and `jq`.
+set -euo pipefail
+
+budget_mb() {
+  case "$1" in
+    mise) echo 350 ;;
+    omp)  echo 320 ;;
+    agy)  echo 250 ;;
+    *)    echo "image-size: no budget for '$1'" >&2; return 1 ;;
+  esac
+}
+
+[ $# -eq 2 ] || { echo "usage: $0 <image-ref> <name>" >&2; exit 2; }
+ref="$1"; name="$2"
+budget="$(budget_mb "$name")"
+repo="${ref%@*}"; repo="${repo%:*}"
+# Keep the registry port: only strip a tag after the last slash.
+case "${ref##*/}" in *:*) ;; *) repo="${ref%@*}" ;; esac
+
+index="$(docker buildx imagetools inspect --raw "$ref")"
+over=0
+echo "| Platform | Compressed | Budget |"
+echo "| --- | --- | --- |"
+while read -r platform digest; do
+  bytes="$(docker buildx imagetools inspect --raw "$repo@$digest" | jq '[.layers[].size] | add')"
+  mb=$(( (bytes + 1048575) / 1048576 ))
+  mark=""
+  if [ "$mb" -gt "$budget" ]; then mark=" (over)"; over=1; fi
+  echo "| $platform | ${mb} MB${mark} | ${budget} MB |"
+done < <(jq -r '.manifests[] | select(.platform.os == "linux")
+               | "\(.platform.os)/\(.platform.architecture) \(.digest)"' <<<"$index")
+
+if [ "$over" -ne 0 ]; then
+  echo "image-size: $name is over its ${budget} MB budget" >&2
+  exit 1
+fi

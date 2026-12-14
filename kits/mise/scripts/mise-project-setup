@@ -1,0 +1,56 @@
+#!/bin/sh
+# mise-project-setup: run by the sbx mise kit on every sandbox start, as the
+# agent user, in the background.
+#
+# 1. Installs the on-demand tool list into the user's mise config, once.
+# 2. Writes .mise.toml into the workspace when it has no mise config and
+#    SBX_MISE_WRITE_PROJECT_CONFIG is "true" (the default). Never overwrites.
+# 3. Trusts and installs whatever the workspace's mise config asks for.
+# 4. Rebuilds the user shims, so new and lazy tools appear on PATH.
+#
+# Paths can be overridden for tests: SBX_MISE_ETC (default /etc/mise),
+# MISE (default: mise on PATH).
+set -u
+
+etc="${SBX_MISE_ETC:-/etc/mise}"
+mise="${MISE:-mise}"
+ws="${WORKSPACE_DIR:-}"
+write_config="${SBX_MISE_WRITE_PROJECT_CONFIG:-true}"
+
+log() { printf 'mise-project-setup: %s\n' "$*"; }
+
+has_mise_config() {
+  for f in mise.toml .mise.toml mise.local.toml .mise.local.toml \
+           mise/config.toml .mise/config.toml .config/mise.toml \
+           .config/mise/config.toml .tool-versions; do
+    [ -e "$1/$f" ] && return 0
+  done
+  return 1
+}
+
+conf_d="${HOME}/.config/mise/conf.d"
+if [ -f "$etc/extras.mise.toml" ] && [ ! -e "$conf_d/sbx-extras.toml" ]; then
+  mkdir -p "$conf_d" && cp "$etc/extras.mise.toml" "$conf_d/sbx-extras.toml" \
+    && log "added on-demand tools to $conf_d/sbx-extras.toml"
+fi
+
+if [ -n "$ws" ] && [ -d "$ws" ]; then
+  if ! has_mise_config "$ws"; then
+    if [ "$write_config" = "true" ] && [ -f "$etc/project.mise.toml" ]; then
+      if cp "$etc/project.mise.toml" "$ws/.mise.toml"; then
+        log "wrote $ws/.mise.toml"
+      else
+        log "could not write $ws/.mise.toml"
+      fi
+    else
+      log "no mise config in $ws; leaving it alone"
+    fi
+  fi
+  if has_mise_config "$ws"; then
+    (cd "$ws" && "$mise" trust --quiet && "$mise" install) \
+      || log "mise install failed in $ws; run it by hand to see why"
+  fi
+fi
+
+"$mise" reshim || log "mise reshim failed"
+exit 0

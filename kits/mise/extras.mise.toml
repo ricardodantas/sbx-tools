@@ -1,0 +1,30 @@
+# On-demand tools for the mise kit. Copied to
+# ~/.config/mise/conf.d/sbx-extras.toml on first start, where you can edit it.
+#
+# Every tool is `lazy`: mise only creates a small shim, and installs the tool
+# the first time one of its commands runs. Installs land in
+# ~/.local/share/mise, a host mount sbx shares across sandboxes of this kit,
+# so each tool downloads once per machine and never grows the image.
+#
+# Tools with an explicit backend (github:, npm:) need `lazy_bins`.
+# ruby compiles from source unless precompiled builds are available for the
+# platform, so it may need build tools added to the sandbox first.
+[tools]
+ruby = { version = "latest", lazy = true }
+rust = { version = "latest", lazy = true }
+terraform = { version = "latest", lazy = true }
+opentofu = { version = "latest", lazy = true }
+tflint = { version = "latest", lazy = true }
+gcloud = { version = "latest", lazy = true }
+supabase = { version = "latest", lazy = true }
+sentry-cli = { version = "latest", lazy = true }
+sops = { version = "latest", lazy = true }
+helm = { version = "latest", lazy = true }
+hcloud = { version = "latest", lazy = true }
+rtk = { version = "latest", lazy = true }
+vhs = { version = "latest", lazy = true }
+oxipng = { version = "latest", lazy = true }
+zoxide = { version = "latest", lazy = true }
+"github:dmno-dev/varlock" = { version = "latest", lazy = true, lazy_bins = ["varlock"] }
+"github:PollyGlot/google-play-cli" = { version = "latest", lazy = true, lazy_bins = ["gplay"] }
+"npm:@bunny.net/cli" = { version = "latest", lazy = true, lazy_bins = ["bunny"] }

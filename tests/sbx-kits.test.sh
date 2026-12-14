@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Tests for bin/sbx-kits (host wrapper).
+source "$(dirname "$0")/lib.sh"
+SCRIPT="$ROOT/bin/sbx-kits"
+
+# A fake host home with config for all three agents, secrets included.
+fake_home() {
+  H="$T/home"
+  mkdir -p "$H/.claude" "$H/.omp/agent/agents" "$H/.omp/agent/sessions" \
+           "$H/.gemini/antigravity-cli" "$H/.gemini/config" "$T/elsewhere"
+  echo '{"model":"opus"}' > "$H/.claude/settings.json"
+  echo '# agent' > "$T/elsewhere/a1.md"
+  ln -s "$T/elsewhere/a1.md" "$H/.omp/agent/agents/a1.md"
+  echo s > "$H/.omp/agent/sessions/s.jsonl"
+  echo 'theme: dark' > "$H/.omp/agent/config.yml"
+  echo '{"mcpServers":{"a":{"url":"https://api.example.com:8443/mcp"},"b":{"url":"http://localhost:3000"},"c":{"type":"http","url":"https://mcp.context7.com/mcp"}}}' > "$H/.omp/agent/mcp.json"
+  echo db > "$H/.omp/agent/agent.db"
+  echo '{"mcpServers":{"g":{"serverUrl":"https://gmailmcp.googleapis.com/mcp/v1"}}}' > "$H/.gemini/config/mcp_config.json"
+  echo tok > "$H/.gemini/antigravity-cli/antigravity-oauth-token"
+  echo '{}' > "$H/.gemini/antigravity-cli/settings.json"
+  mkdir -p "$T/ws/My Project"
+}
+
+# A fake sbx that logs each call; `inspect` succeeds when $T/exists is there.
+fake_sbx() {
+  cat > "$T/sbx" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" >> "$T/calls"
+[ "\$1" = inspect ] && { [ -f "$T/exists" ]; exit \$?; }
+exit 0
+SH
+  chmod +x "$T/sbx"
+}
+
+kits() { (cd "$T/ws/My Project" && HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" "$SCRIPT" "$@"); }
+
+test_stage_omp_copies_allowlist_only() {
+  fake_home
+  HOME="$T/home" "$SCRIPT" stage omp "$T/out"
+  assert_file "$T/out/.omp/agent/config.yml"
+  assert_file "$T/out/.omp/agent/agents/a1.md"
+  assert_file "$T/out/.gemini/config/mcp_config.json"
+  assert_file "$T/out/.gemini/antigravity-cli/settings.json"
+  assert_no_file "$T/out/.claude"
+  assert_no_file "$T/out/.omp/agent/agent.db"
+  assert_no_file "$T/out/.omp/agent/sessions"
+  assert_no_file "$T/out/.gemini/antigravity-cli/antigravity-oauth-token"
+  assert_contains "$T/out/.sbx-meta" "host_home=$T/home"
+}
+
+test_stage_dereferences_symlinks() {
+  fake_home
+  HOME="$T/home" "$SCRIPT" stage omp "$T/out"
+  { [ -f "$T/out/.omp/agent/agents/a1.md" ] && [ ! -L "$T/out/.omp/agent/agents/a1.md" ]; } || fail "agent not copied as a file"
+}
+
+test_stage_agy_has_no_omp() {
+  fake_home
+  HOME="$T/home" "$SCRIPT" stage agy "$T/out"
+  assert_file "$T/out/.gemini/antigravity-cli/settings.json"
+  assert_no_file "$T/out/.omp"
+}
+
+test_stage_removes_stale_files_and_is_private() {
+  fake_home
+  HOME="$T/home" "$SCRIPT" stage omp "$T/out"
+  rm "$T/home/.omp/agent/config.yml"
+  HOME="$T/home" "$SCRIPT" stage omp "$T/out"
+  assert_no_file "$T/out/.omp/agent/config.yml"
+  assert_eq "$(stat -f %Lp "$T/out" 2>/dev/null || stat -c %a "$T/out")" 700
+}
+
+test_run_creates_then_attaches() {
+  fake_home; fake_sbx
+  kits run omp -e FOO=1 -- --model x
+  c="$T/calls"
+  assert_contains "$c" "create --name omp-my-project -e FOO=1 --kit ghcr.io/ricardodantas/sbx/mise:1 ghcr.io/ricardodantas/sbx/omp:1 . $T/cache/sbx-kits/omp-my-project/config:/run/host-config:ro $T/cache/sbx-kits/omp-my-project/auth:/run/host-auth:ro"
+  assert_contains "$c" "run --name omp-my-project -- --model x"
+  assert_file "$T/cache/sbx-kits/omp-my-project/config/.omp/agent/config.yml"
+}
+
+test_run_allows_remote_mcp_hosts_for_the_sandbox() {
+  fake_home; fake_sbx
+  kits run omp
+  assert_contains "$T/calls" "policy allow network api.example.com:8443,gmailmcp.googleapis.com:443,mcp.context7.com:443 --sandbox omp-my-project"
+  assert_not_contains "$T/calls" localhost
+}
+
+test_run_existing_sandbox_skips_create() {
+  fake_home; fake_sbx; touch "$T/exists"
+  kits run agy --name mine
+  assert_not_contains "$T/calls" create
+  assert_contains "$T/calls" "run --name mine"
+}
+
+test_run_paths_flags_and_options() {
+  fake_home; fake_sbx
+  mkdir -p "$T/other"
+  SBX_AGY_KIT=./templates/agy kits run agy --no-mise --name=n1 --cpus 4 "$T/other" "$T/extra:ro"
+  assert_contains "$T/calls" "create --name n1 --cpus 4 ./templates/agy $T/other $T/extra:ro $T/cache"
+  assert_not_contains "$T/calls" sbx/mise
+}
+
+test_run_without_credentials_leaves_auth_empty() {
+  fake_home; fake_sbx
+  kits run agy
+  assert_eq "$(ls -A "$T/cache/sbx-kits/agy-my-project/auth" | wc -l | tr -d ' ')" 0
+}
+
+test_run_with_credentials_stages_tokens() {
+  fake_home; fake_sbx
+  kits run agy --with-credentials
+  a="$T/cache/sbx-kits/agy-my-project/auth"
+  assert_eq "$(cat "$a/.gemini/antigravity-cli/antigravity-oauth-token")" tok
+}
+
+test_run_no_sync_stages_nothing() {
+  fake_home; fake_sbx
+  kits run agy --no-sync
+  assert_eq "$(ls -A "$T/cache/sbx-kits/agy-my-project/config" | wc -l | tr -d ' ')" 0
+}
+
+test_unknown_template_fails() {
+  fake_home; fake_sbx
+  if kits run codex 2>/dev/null; then fail "accepted codex"; fi
+}
+
+test_shell_init_routes_only_omp_and_agy() {
+  fake_home
+  mkdir -p "$T/bin"
+  printf '#!/bin/sh\necho "kits $*"\n' > "$T/bin/sbx-kits"
+  printf '#!/bin/sh\necho "real $*"\n' > "$T/bin/sbx"
+  chmod +x "$T/bin/sbx-kits" "$T/bin/sbx"
+  out="$(PATH="$T/bin:$PATH" bash -c "$("$SCRIPT" shell-init)"'
+    sbx run omp . -- -c; sbx run claude; sbx ls')"
+  assert_eq "$out" "$(printf 'kits run omp . -- -c\nreal run claude\nreal ls')"
+}
+
+run_tests

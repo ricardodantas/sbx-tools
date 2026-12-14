@@ -1,0 +1,113 @@
+# syntax=docker/sandbox-kit:3
+#
+# sbx mise kit: mise plus a small baked toolchain, as a mixin.
+#   sbx run claude --kit ghcr.io/ricardodantas/sbx-mise:1
+# Design: docs/kits/mise.md
+schemaVersion: "3"
+kind: mixin
+displayName: mise toolchain
+description: >-
+  mise with a small baked toolchain (node, python, go, bun and common CLIs).
+  Writes a .mise.toml into projects that have none, installs what the
+  project asks for, and installs other tools on first use into a cache
+  shared across sandboxes.
+sourceUrl: https://github.com/ricardodantas/sbx
+licenses: [Apache-2.0]
+version: "${{ kit.args.version }}"
+provides: ["mise"]
+
+args:
+  version:
+    default: "0.0.0-dev"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+    description: Release version of this kit (set by the release workflow)
+    buildArg: KIT_VERSION
+  writeProjectConfig:
+    default: "true"
+    enum: ["true", "false"]
+    description: Write .mise.toml into a workspace that has no mise config
+    env: SBX_MISE_WRITE_PROJECT_CONFIG
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # mise itself, and GitHub release downloads (most tools)
+          - mise.jdx.dev:443
+          - mise-versions.jdx.dev:443
+          - github.com:443
+          - api.github.com:443
+          - codeload.github.com:443
+          - raw.githubusercontent.com:443
+          - objects.githubusercontent.com:443
+          - release-assets.githubusercontent.com:443
+          # runtimes and package registries
+          - nodejs.org:443
+          - registry.npmjs.org:443
+          - pypi.org:443
+          - files.pythonhosted.org:443
+          - go.dev:443
+          - dl.google.com:443
+          - proxy.golang.org:443
+          - sum.golang.org:443
+          - storage.googleapis.com:443
+          - static.rust-lang.org:443
+          - index.crates.io:443
+          - static.crates.io:443
+          - cache.ruby-lang.org:443
+          - rubygems.org:443
+          - releases.hashicorp.com:443
+
+  # On-demand tools and per-user installs. sbx backs this with a host folder
+  # shared by sandboxes using this kit, kept after `sbx rm`.
+  - type: com.docker.sandbox/host-mount@1
+    config:
+      path: /home/agent/.local/share/mise
+      mode: "0755"
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        # A mixin can't set image ENV, so hook into the files bash reads:
+        # BASH_ENV (/etc/sandbox-persistent.sh in Docker's templates and ours)
+        # for agent tool calls, /etc/bash.bashrc for interactive shells.
+        - command: |
+            set -e
+            line='[ -f /etc/profile.d/sbx-mise.sh ] && . /etc/profile.d/sbx-mise.sh'
+            for f in /etc/sandbox-persistent.sh /etc/bash.bashrc; do
+              [ -e "$f" ] || { touch "$f"; chmod 0644 "$f"; }
+              grep -qF '/etc/profile.d/sbx-mise.sh' "$f" || printf '%s\n' "$line" >> "$f"
+            done
+            # node needs libatomic.so.1; supply it if the workload lacks it.
+            if ! ldconfig -p 2>/dev/null | grep -q 'libatomic\.so\.1 '; then
+              cp /usr/local/lib/sbx-mise/libatomic.so.1 /usr/local/lib/ && ldconfig
+            fi
+            # The host mount can leave its parents root-owned.
+            mkdir -p /home/agent/.local/share /home/agent/.config
+            chown agent:agent /home/agent/.local /home/agent/.local/share /home/agent/.config
+          user: "0"
+          description: Put mise shims on PATH for agent and interactive shells
+      startup:
+        - command: [/usr/local/bin/mise-project-setup]
+          user: agent
+          background: true
+          env: [WORKSPACE_DIR, SBX_MISE_WRITE_PROJECT_CONFIG]
+          description: Write .mise.toml if missing, then install the project's tools
+
+  - type: com.docker.sandbox/agent-context@2
+    optional: true
+    config:
+      filename: MISE.md
+      directory: /home/agent/.config/sbx
+      content: |
+        ## Tools: mise
+
+        Tools in this sandbox are managed by mise (https://mise.jdx.dev).
+
+        - Baked in: node, pnpm, bun, python, uv, go, gh, ripgrep, fd, fzf, just.
+        - Many more (rust, terraform, gcloud, helm, ...) install on first use:
+          just run the command.
+        - Add a tool to the project with `mise use <tool>@<version>`.
+        - If a command is missing right after the sandbox starts, the
+          project's tools may still be installing: run `mise install` and wait.

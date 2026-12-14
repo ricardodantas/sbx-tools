@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# test: every check this repo has. CI runs it with --no-sbx.
+#
+#   scripts/test            lint, unit tests, shared-copy check, sbx kit validate
+#   scripts/test --no-sbx   skip `sbx kit validate` (needs sbx login and a VM)
+#
+# Needs: bash, jq, rsync, shellcheck; actionlint when .github/workflows exists.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+
+run_sbx=1
+[ "${1:-}" = --no-sbx ] && run_sbx=0
+failed=()
+
+step() {
+  local name="$1"; shift
+  printf '\n== %s\n' "$name"
+  if "$@"; then printf 'ok: %s\n' "$name"; else printf 'FAILED: %s\n' "$name"; failed+=("$name"); fi
+}
+
+# Shell scripts, found by shebang so new ones are not missed.
+shell_files() {
+  local f
+  while IFS= read -r f; do
+    head -n 1 "$f" | grep -qE '^#!.*\b(ba)?sh\b' && echo "$f"
+  done < <(git ls-files --cached --others --exclude-standard -- bin scripts shared kits templates tests 2>/dev/null \
+           || find bin scripts shared kits templates tests -type f)
+}
+
+lint_shell() {
+  local f rc=0
+  while IFS= read -r f; do
+    case "$f" in
+      templates/*/bin/*) continue ;;   # copies of shared/bin, checked there
+    esac
+    if head -n 1 "$f" | grep -q 'bin/sh'; then shellcheck -s sh "$f" || rc=1
+    else shellcheck -x "$f" || rc=1; fi
+  done < <(shell_files)
+  return "$rc"
+}
+
+lint_workflows() {
+  [ -d .github/workflows ] || return 0
+  command -v actionlint >/dev/null 2>&1 || { echo "actionlint not installed"; return 1; }
+  actionlint
+}
+
+unit_tests() {
+  local t rc=0
+  for t in tests/*.test.sh; do bash "$t" || rc=1; done
+  return "$rc"
+}
+
+kit_validate() {
+  if [ "$run_sbx" = 0 ]; then echo "skipped (--no-sbx)"; return 0; fi
+  if ! command -v sbx >/dev/null 2>&1; then echo "skipped (sbx not installed)"; return 0; fi
+  local k rc=0
+  for k in kits/*/ templates/*/; do
+    sbx kit validate "./${k%/}" > /tmp/sbx-validate.$$ 2>&1 || { cat /tmp/sbx-validate.$$; rc=1; }
+    grep -E 'valid|invalid' /tmp/sbx-validate.$$ | tail -n 1
+  done
+  rm -f /tmp/sbx-validate.$$
+  return "$rc"
+}
+
+step "shellcheck" lint_shell
+step "actionlint" lint_workflows
+step "shared copies up to date" scripts/sync-shared --check
+step "unit tests" unit_tests
+step "sbx kit validate" kit_validate
+
+echo
+if [ ${#failed[@]} -eq 0 ]; then echo "all checks passed"; else echo "failed: ${failed[*]}"; exit 1; fi
