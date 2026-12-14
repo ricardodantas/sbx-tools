@@ -397,6 +397,33 @@ leave green.
   carry on either way: the `rex` call is best effort and its error is
   dropped. Open: give the pane a session of its own (`-s`), and log why no
   pane opened.
+  *Result (CLI 1.16.0, Rex 1.0.1):* both done. Each run's pane is a tab in
+  a Rex session of its own, `sbx-tools`:
+  `rex window new -s sbx-tools --focus=false --shell=none <sandbox> -- /bin/sh -c <pane> sh <view> <done> <pid>`.
+  On exit 3 "not found", the run makes the session with the pane as its
+  first tab: `rex new sbx-tools --window <sandbox> --shell=none -- …`.
+  Rex lets two sessions share a label (a second `rex new sbx-tools`
+  succeeds) and `-s` then fails with exit 3 "is ambiguous", so two servers
+  that race leave two sessions. On that error the run reads
+  `rex ls --json` and uses the lowest `session_id` with that label
+  (UUIDv7, so the oldest), the one every server picks. Runs in one server
+  take a lock around this, so 4 runs that start together make one session.
+  The calls run on a thread beside the run, and a run that ends first
+  waits for them at most 15 seconds from its start (rex's own timeout is
+  10). When no pane opens, the run's log gets one line, `rex: <first line
+  of rex's error>`, or `rex: not found on PATH`. The pane also stops when
+  the server that started it is gone (`kill -0`, or `/proc/<pid>` for a
+  server running as another user), which before left `tail -f` running if
+  the server exited mid-run. Rex keeps the session, empty, after its last
+  tab closes. Checked against a scratch server (`rex server run --listen
+  unix://<tmp>`, every call through `-S` to it) with `work` and `play`
+  sessions: two runs got tabs `dlg-codex-codex` and `dlg-copilot-copilot`
+  in a new `sbx-tools` session, the first tab stayed active, both closed
+  when the runs ended. With two `sbx-tools` sessions the tab went to the
+  older one. With the server stopped, the log read `rex: no Rex server is
+  running at <socket>, and autostart is disabled` and the run answered.
+  `REX_RUNTIME_DIR` does not isolate a scratch server on macOS: `rex`
+  still reached the app's server, so use `-S`.
 - [x] **6.2** The templates register the gateway (`MCP_GATEWAY_URL`) with omp
   and agy at launch, so host-registered MCP servers reach them.
   *Result:* `sbx-launch` adds an `sbx-gateway` entry to

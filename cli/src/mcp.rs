@@ -15,10 +15,11 @@ use crate::run::{self, RunArgs, sandbox_exists, sanitize_name, sbx_bin};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const DEFAULT_TIMEOUT_MIN: u64 = 20;
@@ -40,9 +41,10 @@ pub struct Options {
     pub allow_roots: Vec<PathBuf>,
     /// Sandboxes the user made that `delegate` may run a task in.
     pub allow_sandboxes: Vec<String>,
-    /// Show each delegated run in a Rex pane: in Rex for Mac, or on a host
-    /// that only runs the Rex server (Linux), in a Rex app connected to it.
-    /// Best effort: with no `rex`, or no single Rex session, no pane opens.
+    /// Show each delegated run in a Rex pane, a tab in the `sbx-tools` Rex
+    /// session: in Rex for Mac, or on a host that only runs the Rex server
+    /// (Linux), in a Rex app connected to it. Best effort: when no pane
+    /// opens, the run's log gets a `rex:` line that says why.
     pub rex: bool,
 }
 
@@ -1114,18 +1116,27 @@ impl Server {
             view: view.map(std::fs::File::create).transpose()?.map(Mutex::new),
         });
         let done = view.map(|v| v.with_extension("done"));
+        let mut pane_attempt = None;
         if let (Some(view), Some(done)) = (view, &done) {
             let _ = std::fs::remove_file(done);
-            // Best effort: a host pane that follows the view and closes when
-            // the run ends.
-            let _ = Command::new("rex")
-                .args(["run", "--shell=none", "--", "/bin/sh", "-c", REX_PANE, "sh"])
-                .arg(view)
-                .arg(done)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            // Best effort, beside the run so it never waits on rex: a host
+            // pane that follows the view and stops when the run ends. Why
+            // none opened goes to the log, in one line.
+            let pane = RexPane {
+                name: name.to_string(),
+                view: view.to_path_buf(),
+                done: done.clone(),
+            };
+            let sink = sink.clone();
+            let (finished, rx) = std::sync::mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                if let Err(failure) = pane.open() {
+                    let mut log = sink.log.lock().unwrap_or_else(PoisonError::into_inner);
+                    let _ = writeln!(log, "rex: {}", failure.note());
+                }
+                drop(finished);
+            });
+            pane_attempt = Some((rx, Instant::now()));
         }
         let mut child = cmd
             .stdin(Stdio::null())
@@ -1160,6 +1171,13 @@ impl Server {
         self.children.lock().unwrap().remove(name);
         let tail = readers.0.join().unwrap_or_default();
         let _ = readers.1.join();
+        // A run that ends while rex is still at work waits for it, but at
+        // most REX_WAIT after the pane was asked for, so a long run never
+        // waits: the pane opens before it is told the run is done, and the
+        // log has the `rex:` line by the time the answer is read.
+        if let Some((rx, started)) = pane_attempt {
+            let _ = rx.recv_timeout(REX_WAIT.saturating_sub(started.elapsed()));
+        }
         if let Some(done) = done {
             let _ = std::fs::write(done, "");
         }
@@ -1227,10 +1245,203 @@ fn other_folder(name: &str) -> anyhow::Error {
     )
 }
 
-/// The Rex pane: follow the view, and stop once the run is done ($2 exists).
+/// The Rex pane: follow the view, and stop once the run is done ($2 exists)
+/// or the server that started it ($3) is gone, which then never writes $2.
+/// `kill -0` fails for another user's process, so `/proc` stands in where
+/// it exists (a Linux server that runs as its own user).
 const REX_PANE: &str = r#"tail -n +1 -f "$1" & t=$!
-while [ ! -e "$2" ]; do sleep 1; done
+while [ ! -e "$2" ] && { kill -0 "$3" 2>/dev/null || [ -d "/proc/$3" ]; }; do sleep 1; done
 sleep 1; kill "$t" 2>/dev/null; wait"#;
+
+/// The Rex session that holds the panes, one tab per run. The first run
+/// that finds none makes it; Rex keeps it, empty, once its tabs close.
+const REX_SESSION: &str = "sbx-tools";
+/// Longest wait for one `rex` call. rex gives up on its own after 10
+/// seconds (`--timeout`); this only stops one that hangs.
+const REX_WAIT: Duration = Duration::from_secs(15);
+/// Held while a run finds or makes the Rex session, so runs that start
+/// together in one server make it once.
+static REX_SESSION_LOCK: Mutex<()> = Mutex::new(());
+
+/// A run's Rex pane: a tab named for the sandbox in the `sbx-tools`
+/// session, opened without taking focus, that runs `REX_PANE`.
+struct RexPane {
+    name: String,
+    view: PathBuf,
+    done: PathBuf,
+}
+
+impl RexPane {
+    /// Open the pane in the session, making the session first if Rex has
+    /// none. Rex lets two sessions share a label, so two servers that both
+    /// made it leave two: then the oldest gets the pane, the one every
+    /// server picks.
+    fn open(&self) -> Result<(), RexFailure> {
+        let _held = REX_SESSION_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let failure = match rex(&self.window_in(REX_SESSION)) {
+            Ok(_) => return Ok(()),
+            Err(f) => f,
+        };
+        // Exit 3: the session target matched no session, or several.
+        if failure.code != Some(3) {
+            return Err(failure);
+        }
+        if failure.message.contains("ambiguous") {
+            let sessions = rex(&["ls".into(), "--json".into()])?;
+            let id = oldest_session(&sessions, REX_SESSION).ok_or(failure)?;
+            return rex(&self.window_in(&id)).map(drop);
+        }
+        rex(&self.new_session()).map(drop)
+    }
+
+    /// `rex window new`: a tab in SESSION.
+    fn window_in(&self, session: &str) -> Vec<OsString> {
+        let mut args: Vec<OsString> = ["window", "new", "-s", session]
+            .into_iter()
+            .chain(["--focus=false", "--shell=none", &self.name])
+            .map(OsString::from)
+            .collect();
+        args.extend(self.command());
+        args
+    }
+
+    /// `rex new`: the session, with this pane as its first tab.
+    fn new_session(&self) -> Vec<OsString> {
+        let mut args: Vec<OsString> = ["new", REX_SESSION, "--window", &self.name, "--shell=none"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        args.extend(self.command());
+        args
+    }
+
+    fn command(&self) -> Vec<OsString> {
+        let mut args: Vec<OsString> = ["--", "/bin/sh", "-c", REX_PANE, "sh"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        args.push(self.view.clone().into());
+        args.push(self.done.clone().into());
+        args.push(std::process::id().to_string().into());
+        args
+    }
+}
+
+/// Why a `rex` call failed: its exit code (None when it didn't run or was
+/// stopped) and what it said.
+#[derive(Debug)]
+struct RexFailure {
+    code: Option<i32>,
+    message: String,
+}
+
+impl RexFailure {
+    /// The line for the run's log: the first line of the message without
+    /// rex's `Error: `, kept short.
+    fn note(&self) -> String {
+        let line = self
+            .message
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or_default();
+        let line = line.strip_prefix("Error: ").unwrap_or(line);
+        match line.char_indices().nth(NOTE_CHARS) {
+            Some((cut, _)) => format!("{}…", &line[..cut]),
+            None if line.is_empty() => match self.code {
+                Some(code) => format!("exited with code {code}"),
+                None => "failed".to_string(),
+            },
+            None => line.to_string(),
+        }
+    }
+}
+
+/// Longest `rex:` note in a run's log, in characters.
+const NOTE_CHARS: usize = 300;
+
+/// Run `rex ARGS` and return its stdout, waiting at most `REX_WAIT`.
+fn rex(args: &[OsString]) -> Result<String, RexFailure> {
+    let mut child = Command::new("rex")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| RexFailure {
+            code: None,
+            message: if e.kind() == std::io::ErrorKind::NotFound {
+                "not found on PATH".to_string()
+            } else {
+                format!("cannot run: {e}")
+            },
+        })?;
+    let read = |src: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut src) = src {
+                let _ = src.read_to_end(&mut buf);
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    };
+    let stdout = read(
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let stderr = read(
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let deadline = Instant::now() + REX_WAIT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let (stdout, stderr) = (
+        stdout.join().unwrap_or_default(),
+        stderr.join().unwrap_or_default(),
+    );
+    match status {
+        Some(s) if s.success() => Ok(stdout),
+        Some(s) => Err(RexFailure {
+            code: s.code(),
+            message: stderr,
+        }),
+        None => Err(RexFailure {
+            code: None,
+            message: format!("no answer in {} seconds", REX_WAIT.as_secs()),
+        }),
+    }
+}
+
+/// The ID of the oldest session labelled LABEL in `rex ls --json`. Rex
+/// session IDs are UUIDv7s, so the oldest sorts first.
+fn oldest_session(ls_json: &str, label: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(ls_json).ok()?;
+    v.get("sessions")?
+        .as_array()?
+        .iter()
+        .filter(|s| s.get("label").and_then(Value::as_str) == Some(label))
+        .filter_map(|s| s.get("session_id").and_then(Value::as_str))
+        .min()
+        .map(str::to_string)
+}
 
 /// How a delegated run ended: exit code (None on timeout) and the end of
 /// its stdout, `cut` when the start was dropped.
@@ -1508,6 +1719,84 @@ mod tests {
         assert!(t.cut);
         assert_eq!(t.buf.len(), KEEP);
         assert!(t.buf.ends_with(b"xEND"));
+    }
+
+    fn failure(code: Option<i32>, message: &str) -> RexFailure {
+        RexFailure {
+            code,
+            message: message.to_string(),
+        }
+    }
+
+    #[test]
+    fn rex_note_is_the_first_line_without_the_error_prefix() {
+        let f = failure(
+            Some(3),
+            "\nError: session target \"sbx-tools\" is ambiguous\n  sbx-tools  …93320d\n",
+        );
+        assert_eq!(f.note(), "session target \"sbx-tools\" is ambiguous");
+    }
+
+    #[test]
+    fn rex_note_names_the_exit_code_when_rex_said_nothing() {
+        assert_eq!(failure(Some(5), " \n").note(), "exited with code 5");
+    }
+
+    #[test]
+    fn rex_note_is_cut_on_a_char_boundary() {
+        let note = failure(Some(1), &"é".repeat(NOTE_CHARS + 10)).note();
+        assert_eq!(note.chars().count(), NOTE_CHARS + 1);
+        assert!(note.ends_with('…'));
+    }
+
+    #[test]
+    fn oldest_session_picks_the_lowest_id_with_the_label() {
+        let ls = r#"{"sessions":[
+            {"session_id":"session:01a2-0002","label":"sbx-tools"},
+            {"session_id":"session:01a2-0000","label":"work"},
+            {"session_id":"session:01a2-0001","label":"sbx-tools"}]}"#;
+        assert_eq!(
+            oldest_session(ls, "sbx-tools").as_deref(),
+            Some("session:01a2-0001")
+        );
+    }
+
+    #[test]
+    fn oldest_session_is_none_without_a_match_or_json() {
+        assert_eq!(oldest_session(r#"{"sessions":[]}"#, "sbx-tools"), None);
+        assert_eq!(oldest_session("Error: nope", "sbx-tools"), None);
+    }
+
+    #[test]
+    fn rex_pane_args_open_a_named_tab_without_focus() {
+        let pane = RexPane {
+            name: "dlg-omp-proj".into(),
+            view: "/v.rex.log".into(),
+            done: "/v.rex.done".into(),
+        };
+        let args = pane.window_in("sbx-tools");
+        let words: Vec<&str> = args.iter().map(|a| a.to_str().unwrap()).collect();
+        let pid = std::process::id().to_string();
+        assert_eq!(
+            words,
+            [
+                "window",
+                "new",
+                "-s",
+                "sbx-tools",
+                "--focus=false",
+                "--shell=none",
+                "dlg-omp-proj",
+                "--",
+                "/bin/sh",
+                "-c",
+                REX_PANE,
+                "sh",
+                "/v.rex.log",
+                "/v.rex.done",
+                &pid,
+            ]
+        );
     }
 
     #[test]

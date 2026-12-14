@@ -271,23 +271,85 @@ test_long_output_keeps_the_end() {
   [ "$(wc -c < "$T/cache/sbx-tools/delegations/dlg-codex-codex.log")" -gt 3000000 ] || fail "log is short"
 }
 
+# rex_fake: a fake `rex` in $T/bin that acts like Rex 1.0.1 for the calls
+# --rex makes. $T/rex-calls gets one line per call: the words before `--`.
+# Sessions are lines "ID LABEL" in $T/rex-sessions: `new` adds one (labels
+# needn't be unique, as in Rex), and `window new -s S` fails with exit 3
+# when S matches no session or several. A pane runs detached from rex's
+# output, as a real Rex server runs it; its pid goes to $T/rex-panes. An
+# executable $T/rex-hook replaces all of this.
+rex_fake() {
+  mkdir -p "$T/bin"
+  cat > "$T/bin/rex" <<SH
+#!/bin/sh
+w=; for a in "\$@"; do [ "\$a" = -- ] && break; w="\$w\${w:+ }\$a"; done
+printf '%s\n' "\$w" >> "$T/rex-calls"
+[ -x "$T/rex-hook" ] && exec "$T/rex-hook" "\$@"
+pane() {
+  while [ "\$1" != -- ]; do shift; done; shift
+  ( "\$@" > "$T/pane"; touch "$T/pane.ended" ) < /dev/null > /dev/null 2>&1 &
+  echo \$! >> "$T/rex-panes"
+}
+touch "$T/rex-sessions"
+case "\$1" in
+  window) s=; prev=
+    for a in "\$@"; do [ "\$prev" = -s ] && s=\$a; prev=\$a; done
+    n=\$(awk -v s="\$s" '\$1 == s || \$2 == s' "$T/rex-sessions" | wc -l)
+    [ "\$n" -eq 0 ] && { echo "Error: session target \\"\$s\\" not found" >&2; exit 3; }
+    [ "\$n" -gt 1 ] && { printf 'Error: session target "%s" is ambiguous\n  %s  x\n' "\$s" "\$s" >&2; exit 3; }
+    pane "\$@" ;;
+  new) [ -f "$T/rex-slow-new" ] && sleep 1
+    echo "session:\$(wc -l < "$T/rex-sessions" | tr -d ' ')new \$2" >> "$T/rex-sessions"
+    pane "\$@" ;;
+  ls) jq -Rn '{sessions: [inputs | split(" ") | {session_id: .[0], label: .[1]}]}' < "$T/rex-sessions" ;;
+  *) echo "Error: unexpected call" >&2; exit 2 ;;
+esac
+SH
+  chmod +x "$T/bin/rex"
+}
+
+# mcp_rex JSON-LINES...: like mcp, with --rex and the fake rex first on PATH.
+mcp_rex() {
+  printf '%s\n' "$@" | PATH="$T/bin:$PATH" HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" \
+    "$SCRIPT" mcp --rex --allow-root "$T/roots/allowed" 2>/dev/null
+}
+
+# rex_line LOG: wait up to 5 seconds for a `rex:` line in LOG, then print
+# the `rex:` lines. The pane opens beside the run, not before it.
+rex_line() {
+  for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^rex: ' "$1" 2>/dev/null && break; sleep 0.5; done
+  grep '^rex: ' "$1" || true
+}
+
+# no_leftovers: every pane has ended and no process still uses $T: fails,
+# after killing them, if any is left.
+no_leftovers() {
+  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$T/" > /dev/null || return 0; sleep 0.5; done
+  pkill -f "$T/" || true
+  fail "processes left behind: $(pgrep -fl "$T/" | head -n 3)"
+}
+
+# The run's log.
+run_log() { echo "$T/cache/sbx-tools/delegations/$1.log"; }
+
+# Without $PATH entries that hold a rex.
+path_without_rex() {
+  local d out=
+  local IFS=:
+  for d in $PATH; do [ -x "$d/rex" ] || out="${out:+$out:}$d"; done
+  printf '%s' "$out"
+}
+
 # --rex: the pane sees no terminal control sequences, and stops following
 # the log when the run ends. The fake rex runs the pane command itself.
 test_rex_pane_is_terminal_safe_and_stops() {
   setup
-  mkdir -p "$T/bin"
-  cat > "$T/bin/rex" <<SH
-#!/bin/sh
-while [ "\$1" != -- ]; do shift; done; shift
-( "\$@" > "$T/pane"; touch "$T/pane.ended" ) > /dev/null 2>&1 &
-SH
-  chmod +x "$T/bin/rex"
+  rex_fake
   exec_hook 'printf "a\033]52;c;eA==\007b\033[2Jc\302\233d\304\233e\tf\n"; printf "err\033[31m\n" >&2'
-  printf '%s\n' "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" \
-    | PATH="$T/bin:$PATH" HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" "$SCRIPT" mcp --rex \
-      2>/dev/null > "$T/out"
+  mcp_rex "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" > "$T/out"
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/pane.ended" ] && break; sleep 1; done
   assert_file "$T/pane.ended"
+  no_leftovers
   # The caller gets the output as it was; the pane gets it without controls.
   assert_eq "$(jq -s -r '.[2].result.content[0].text' "$T/out" | od -c | head -n 1 | tr -s ' ')" \
     "$(printf 'a\033]52;c;eA==\007b\033[2Jc\302\233d\304\233e\tf' | od -c | head -n 1 | tr -s ' ')"
@@ -295,6 +357,118 @@ SH
   assert_contains "$T/pane" "err[31m"
   if LC_ALL=C grep -q "$(printf '[\001-\010\013-\037\177]')" "$T/pane"; then fail "control byte in the pane"; fi
   if LC_ALL=C grep -q "$(printf '\302[\200-\237]')" "$T/pane"; then fail "C1 control in the pane"; fi
+}
+
+# --rex: panes go to a session of their own, sbx-tools, made by the first
+# run and reused by the next, one tab per run named for the sandbox, opened
+# without taking focus.
+test_rex_makes_its_session_then_reuses_it() {
+  setup
+  rex_fake
+  mcp_rex "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" > /dev/null
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/pane.ended" ] && break; sleep 0.5; done
+  rm -f "$T/pane.ended"
+  # The next run, here from a new server process, finds the session.
+  mcp_rex "$init" "$(call 2 delegate '{"agent":"codex","task":"u"}')" "$(result 3 dlg-codex-codex)" > "$T/out"
+  case "$(jq -s -r '.[2].result.content[0].text' "$T/out")" in
+    "ANSWER: exec -w $(scratch codex) dlg-codex-codex codex exec "*" u") ;;
+    *) fail "second run: $(jq -s -c '.[2]' "$T/out")" ;;
+  esac
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/pane.ended" ] && break; sleep 0.5; done
+  assert_eq "$(cat "$T/rex-calls")" "window new -s sbx-tools --focus=false --shell=none dlg-codex-codex
+new sbx-tools --window dlg-codex-codex --shell=none
+window new -s sbx-tools --focus=false --shell=none dlg-codex-codex"
+  assert_eq "$(awk '{print $2}' "$T/rex-sessions")" sbx-tools
+  assert_eq "$(rex_line "$(run_log dlg-codex-codex)")" ""
+  no_leftovers
+}
+
+# The user's own sessions, however many, play no part.
+test_rex_ignores_other_sessions() {
+  setup
+  rex_fake
+  printf 'session:a work\nsession:b play\n' > "$T/rex-sessions"
+  mcp_rex "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" > /dev/null
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/pane.ended" ] && break; sleep 0.5; done
+  assert_file "$T/pane.ended"
+  assert_eq "$(cat "$T/rex-calls")" "window new -s sbx-tools --focus=false --shell=none dlg-codex-codex
+new sbx-tools --window dlg-codex-codex --shell=none"
+  no_leftovers
+}
+
+# Rex lets two sessions share a label, so two servers that both made the
+# session leave two: the pane goes to the oldest, by ID, the one every
+# server picks.
+test_rex_picks_one_of_two_sbx_tools_sessions() {
+  setup
+  rex_fake
+  printf 'session:02 sbx-tools\nsession:01 sbx-tools\n' > "$T/rex-sessions"
+  mcp_rex "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" > /dev/null
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/pane.ended" ] && break; sleep 0.5; done
+  assert_eq "$(cat "$T/rex-calls")" "window new -s sbx-tools --focus=false --shell=none dlg-codex-codex
+ls --json
+window new -s session:01 --focus=false --shell=none dlg-codex-codex"
+  assert_eq "$(wc -l < "$T/rex-sessions" | tr -d ' ')" 2
+  no_leftovers
+}
+
+# Runs that start together in one server make the session once.
+test_rex_concurrent_runs_make_one_session() {
+  setup
+  rex_fake
+  touch "$T/rex-slow-new"
+  exec_hook 'sleep 2; echo done'
+  mkdir -p "$T/roots/allowed/p1" "$T/roots/allowed/p2" "$T/roots/allowed/p3"
+  mcp_rex "$init" \
+    "$(call 2 delegate "$(with_ws codex t "$T/roots/allowed/p1")")" \
+    "$(call 3 delegate "$(with_ws codex t "$T/roots/allowed/p2")")" \
+    "$(call 4 delegate "$(with_ws codex t "$T/roots/allowed/p3")")" \
+    "$(result 5 dlg-codex-p1)" "$(result 6 dlg-codex-p2)" "$(result 7 dlg-codex-p3)" > "$T/out"
+  assert_eq "$(jq -s '[.[] | select(.result.content[0].text? == "done")] | length' "$T/out")" 3
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(grep -c '^window' "$T/rex-calls")" -ge 3 ] && break; sleep 0.5; done
+  assert_eq "$(grep -c '^new ' "$T/rex-calls")" 1
+  assert_eq "$(wc -l < "$T/rex-sessions" | tr -d ' ')" 1
+  no_leftovers
+}
+
+# No rex on PATH: one line in the run's log, and the run answers as usual.
+test_rex_missing_is_logged_and_the_run_answers() {
+  setup
+  printf '%s\n' "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" \
+    | PATH="$(path_without_rex)" HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" \
+      "$SCRIPT" mcp --rex 2>/dev/null > "$T/out"
+  assert_contains "$T/out" "ANSWER: exec -w"
+  assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
+  assert_eq "$(rex_line "$(run_log dlg-codex-codex)")" "rex: not found on PATH"
+}
+
+# rex fails: the first line of its error goes to the run's log, and the run
+# answers as usual.
+test_rex_failure_is_logged_and_the_run_answers() {
+  setup
+  rex_fake
+  printf '#!/bin/sh\necho "Error: no Rex server is running at /x/rex.sock, and autostart is disabled" >&2\necho "  more detail" >&2\nexit 4\n' \
+    > "$T/rex-hook"
+  chmod +x "$T/rex-hook"
+  mcp_rex "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" > "$T/out"
+  assert_contains "$T/out" "ANSWER: exec -w"
+  assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
+  assert_eq "$(rex_line "$(run_log dlg-codex-codex)")" \
+    "rex: no Rex server is running at /x/rex.sock, and autostart is disabled"
+  # One try only: a failure that isn't about the session ends it.
+  assert_eq "$(cat "$T/rex-calls")" "window new -s sbx-tools --focus=false --shell=none dlg-codex-codex"
+}
+
+# The server goes away mid-run (the caller quit): the pane stops anyway.
+test_rex_pane_stops_when_the_server_exits() {
+  setup
+  rex_fake
+  exec_hook 'exec sleep 30'
+  mcp_rex "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" \
+    "$(call 3 delegation_result '{"name":"dlg-codex-codex","wait_seconds":2}')" > /dev/null
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/pane.ended" ] && break; sleep 0.5; done
+  assert_file "$T/pane.ended"
+  no_leftovers
 }
 
 # Stdio limits: a bad line gets an error and the server keeps answering.

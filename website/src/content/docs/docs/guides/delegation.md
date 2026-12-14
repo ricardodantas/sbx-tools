@@ -99,7 +99,7 @@ $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
 | --- | --- | --- |
 | `--allow-root DIR` | Delegated agents should work on your real projects under `DIR`. Repeat it for more folders | Every delegation works in an empty scratch folder, and a `workspace` argument is refused |
 | `--allow-sandbox NAME` | Tasks may run in `NAME`, a sandbox you made yourself, when the caller names it. Repeat it for more sandboxes | `delegate` refuses a `sandbox` argument and always uses its own `dlg-` sandboxes |
-| `--rex` | You want to watch each run live in a Rex pane: in Rex for Mac, or from a Rex app connected to a Linux host (below) | Runs only write to a log file (below) |
+| `--rex` | You want to watch each run live in a Rex pane, a tab in the `sbx-tools` session: in Rex for Mac, or from a Rex app connected to a Linux host (below) | Runs only write to a log file (below) |
 
 `--args` is one comma-separated list, so repeat the flag inside it:
 
@@ -117,7 +117,7 @@ reviews of text you paste into the task), leave the roots out:
 $ sbx mcp add sbx-tools --command sbx-tools --args mcp
 ```
 
-**Watch runs in Rex.** `--rex` runs `rex run` on the host for each
+**Watch runs in Rex.** `--rex` opens a Rex pane on the host for each
 delegated run, so it needs `rex` on the host's `PATH`:
 
 ```console
@@ -134,11 +134,16 @@ Where you see the pane depends on the host:
   machine added as a host. With no app connected, nobody sees it. FreeBSD
   and Windows are the same, apart from the Windows app in alpha for testers.
 
-On any host, Rex must have exactly one session. sbx starts the server, not
-a Rex pane, so `rex` can't tell which session is yours: with one it uses
-that, with none or several it refuses and no pane opens. When `rex` is
-missing or refuses, delegation works as usual and the log (below) has the
-output.
+The panes go to a Rex session of their own, `sbx-tools`, whatever other
+sessions you have. The first run makes it; each run then gets a tab named
+for its sandbox (`dlg-omp-myproject`), opened without taking focus, and the
+tab closes when the run ends. Rex keeps the session, empty, between runs;
+close it whenever you like, and the next run makes it again.
+
+When no pane opens, because `rex` isn't on `PATH` or fails (for example,
+no Rex server is running and autostart is off), the run's log (below) gets
+one line that says why, such as `rex: not found on PATH`, and the run goes
+on as usual.
 
 **Change the flags later.** Remove the registration and add it again:
 
