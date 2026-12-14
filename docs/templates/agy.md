@@ -67,8 +67,9 @@ servers in your synced config, for that sandbox only.
 
 agy uses Google OAuth. Inside the sandbox, run `agy` once and finish the
 sign-in. `sbx-launch` copies the token files listed in
-`etc/sbx/auth-files` (`.gemini/antigravity-cli/antigravity-oauth-token`
-and `mcp_oauth_tokens.json`) to the auth store, so other `agy` sandboxes on
+`etc/sbx/auth-files` (`.gemini/antigravity-cli/antigravity-oauth-token`,
+`antigravity-oauth-token-unified` and its `-session` file, which agy 1.5
+uses on Linux, and `mcp_oauth_tokens.json`) to the auth store, so other `agy` sandboxes on
 the machine reuse the sign-in, and it survives `sbx rm`. To reuse your host
 sign-in instead, pass `--with-credentials`; see
 [config-sync.md](../config-sync.md#credentials).

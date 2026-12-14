@@ -165,4 +165,19 @@ test_without_auth_list_execs_agent() {
   assert_eq "$(ls -A "$T/store" | wc -l | tr -d ' ')" 0
 }
 
+test_template_lists_keep_agy_linux_sign_in() {
+  setup
+  U=.gemini/antigravity-cli/antigravity-oauth-token-unified
+  for t in agy omp; do
+    rm -rf "${T:?}/store" "${T:?}/home"; mkdir -p "$T/store" "$T/home/$(dirname "$U")"
+    echo signed-in > "$T/home/$U"
+    SBX_AUTH_FILES_REAL="$ROOT/templates/$t/etc/sbx/auth-files"
+    env -u ANTHROPIC_API_KEY -u ANTHROPIC_OAUTH_TOKEN -u SBX_CRED_ANTHROPIC_MODE \
+      HOME="$T/home" PATH="$T/bin:$PATH" SBX_AUTH_DIR="$T/store" SBX_HOST_AUTH="$T/hostauth" \
+      SBX_AUTH_FILES="$SBX_AUTH_FILES_REAL" SBX_CONFIG_SYNC=fake-sync SBX_AGENT_ENV="$T/agent.env" \
+      SBX_AUTH_INTERVAL=1 SBX_ANTHROPIC_PROBE=off "$SCRIPT" true
+    assert_eq "$(cat "$T/store/$U" 2>/dev/null)" signed-in "$t keeps the agy sign-in"
+  done
+}
+
 run_tests

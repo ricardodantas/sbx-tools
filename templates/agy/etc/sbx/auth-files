@@ -1,3 +1,6 @@
 # Sign-ins sbx-launch keeps in the auth store (see shared/bin/sbx-launch).
 .gemini/antigravity-cli/antigravity-oauth-token
+# agy 1.5 on Linux keeps its Google sign-in here instead.
+.gemini/antigravity-cli/antigravity-oauth-token-unified
+.gemini/antigravity-cli/antigravity-oauth-token-unified-session
 .gemini/antigravity-cli/mcp_oauth_tokens.json

@@ -221,7 +221,9 @@ stay untouched.
 What `sbx-launch` keeps is listed in `/etc/sbx/auth-files` (in the repo:
 `templates/<t>/etc/sbx/auth-files`), one path relative to `$HOME` per line:
 
-- both templates: `.gemini/antigravity-cli/antigravity-oauth-token` and
+- both templates: `.gemini/antigravity-cli/antigravity-oauth-token`,
+  `antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session`
+  (agy 1.5 on Linux signs in to these, the macOS build to the first), and
   `.gemini/antigravity-cli/mcp_oauth_tokens.json`.
 - `omp` also has `@omp`: omp keeps sign-ins in an encrypted SQLite
   database, so they move as `omp-auth.json` with `omp auth export` and

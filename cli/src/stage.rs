@@ -57,8 +57,11 @@ const EXCLUDES: [&str; 9] = [
 ];
 
 /// Host sign-ins, staged only with --with-credentials.
-const CREDENTIAL_FILES: [&str; 2] = [
+const CREDENTIAL_FILES: [&str; 4] = [
     ".gemini/antigravity-cli/antigravity-oauth-token",
+    // agy 1.5 on Linux uses these names.
+    ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+    ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
     ".gemini/antigravity-cli/mcp_oauth_tokens.json",
 ];
 
