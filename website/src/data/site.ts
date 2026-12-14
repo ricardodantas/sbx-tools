@@ -220,7 +220,8 @@ export const footer = {
       heading: "Project",
       links: [
         { label: "Source", href: REPO_URL },
-        { label: "Plan", href: `${BLOB}/docs/plan.md` },
+        // The home page's Markdown twin (D-W15), for agents that read the footer.
+        { label: "For agents", href: pages.home.markdownPath },
         { label: "Apache-2.0", href: `${BLOB}/LICENSE` },
         { label: "Ricardo Dantas", href: site.author.url },
       ],
