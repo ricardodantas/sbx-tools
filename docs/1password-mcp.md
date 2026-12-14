@@ -603,6 +603,7 @@ only what the job needs.
 | "a vault called X already exists" | `op_create_vault` only makes new vaults. Pick another name, or add the vault with `--vault`. |
 | "sbx already has an MCP server called 1password" | Add `--replace` to register it again, or `--name` to register another one. |
 | "need the 1Password CLI beta" | Install the beta and pass `--op-bin` with its path. |
+| "mise ERROR ... config.toml are not trusted" | `op` is a mise shim. sbx-tools 1.15.0 and later ask mise for the real `op` at start; on older versions pass `--op-bin "$(mise which op)"` and register with `--replace`. |
 | "policy denied ...: backend registration changed or was revoked" | You registered the server again (`--replace`). `sbx mcp unload` and `sbx mcp load` it in that sandbox. |
 | The tools don't show up in the agent | Load it (`sbx mcp load 1password --sandbox NAME`), or create the sandbox with `--static-mcp 1password`. |
 | An unlock prompt for every new sandbox | sbx starts one server per sandbox and `--token-ref` reads the token in each. Use `--token-file` with a 0600 file if that's too often. |
