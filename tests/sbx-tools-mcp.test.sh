@@ -7,9 +7,13 @@ SCRIPT="${SBX_TOOLS:-$ROOT/cli/target/debug/sbx-tools}"
 setup() {
   mkdir -p "$T/home/.omp/agent" "$T/roots/allowed/proj" "$T/roots/other"
   echo 'theme: dark' > "$T/home/.omp/agent/config.yml"
+  # calls: one line per run, words joined; argv: each argument in [] so a
+  # test can tell one argument from several.
   cat > "$T/sbx" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" >> "$T/calls"
+for a in "\$@"; do printf '[%s]' "\$a"; done >> "$T/argv"
+echo >> "$T/argv"
 case "\$1" in
   inspect) exit 1 ;;
   exec) echo "ANSWER: \$*" ;;
@@ -37,6 +41,11 @@ result() { call "$1" delegation_result "{\"name\":\"$2\",\"wait_seconds\":10}"; 
 # with_ws AGENT TASK WORKSPACE: delegate arguments.
 with_ws() { jq -cn --arg g "$1" --arg t "$2" --arg w "$3" '{agent:$g,task:$t,workspace:$w}'; }
 
+# exec_argv: the bracketed argv of the first `sbx exec` a delegation ran.
+exec_argv() { grep '^\[exec\]' "$T/argv" | head -n 1; }
+# scratch AGENT: the scratch workspace the server made for AGENT.
+scratch() { (cd "$T/cache/sbx-tools/delegations/scratch/$1" && pwd -P); }
+
 test_lists_four_tools() {
   setup
   mcp "$init" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' > "$T/out"
@@ -54,6 +63,88 @@ test_delegate_runs_agent_in_its_own_sandbox() {
   assert_contains "$T/calls" "create --name dlg-omp-proj --static-mcp none --kit mise-kit omp-kit $ws "
   assert_file "$T/cache/sbx-tools/dlg-omp-proj/config/.omp/agent/config.yml"
   assert_eq "$(ls -A "$T/cache/sbx-tools/dlg-omp-proj/auth" | wc -l | tr -d ' ')" 0
+}
+
+test_schema_offers_every_agent() {
+  setup
+  mcp "$init" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' > "$T/out"
+  assert_eq "$(jq -s -r '.[1].result.tools[0].inputSchema.properties.agent.enum | join(",")' "$T/out")" \
+    "omp,agy,claude,codex,copilot,cursor,devin,docker-agent,droid,kiro,opencode"
+}
+
+# A task with spaces, quotes and shell syntax: it must reach the agent as
+# one argument, untouched (no shell reads it).
+TASK='-x say "hi"; rm -rf / && echo $HOME'
+
+test_builtin_agents_run_headless_with_the_task_as_one_argument() {
+  setup
+  while IFS='|' read -r agent want; do
+    rm -f "$T/argv" "$T/calls"
+    mcp "$init" "$(call 2 delegate "$(jq -cn --arg g "$agent" --arg t "$TASK" '{agent:$g,task:$t}')")" \
+        "$(result 3 "dlg-$agent-$agent")" > "$T/out"
+    assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false "$agent isError"
+    ws="$(scratch "$agent")"
+    assert_eq "$(exec_argv)" "[exec][-w][$ws][dlg-$agent-$agent]$want" "$agent argv"
+    # sbx's agent as sbx ships it: no kit, no staging mounts.
+    assert_contains "$T/calls" "create --name dlg-$agent-$agent --static-mcp none $agent $ws"
+    assert_not_contains "$T/calls" "--kit"
+  done <<ROWS
+codex|[codex][exec][--dangerously-bypass-approvals-and-sandbox][--skip-git-repo-check][--][$TASK]
+copilot|[copilot][--yolo][--no-ask-user][-s][--prompt=$TASK]
+cursor|[cursor-agent][-p][--force][--trust][--output-format][text][--][$TASK]
+devin|[devin][--permission-mode][dangerous][--respect-workspace-trust=false][-p][--][$TASK]
+docker-agent|[docker-agent][run][default][--exec][--yolo][--last][--][$TASK]
+droid|[droid][exec][--skip-permissions-unsafe][--][$TASK]
+kiro|[kiro-cli][chat][--no-interactive][--trust-all-tools][--trust-workspace][--][$TASK]
+opencode|[opencode][run][--auto][--][$TASK]
+ROWS
+}
+
+test_claude_gets_the_sbx_tools_sandbox() {
+  setup
+  ws="$(cd "$T/roots/allowed/proj" && pwd -P)"
+  mcp "$init" "$(call 2 delegate "$(with_ws claude "$TASK" "$ws")")" "$(result 3 dlg-claude-proj)" > "$T/out"
+  assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
+  assert_eq "$(exec_argv)" "[exec][-w][$ws][dlg-claude-proj][claude][-p][--dangerously-skip-permissions][--][$TASK]"
+  # The way `sbx-tools run claude` makes it: mise kit and staging mounts.
+  assert_contains "$T/calls" "create --name dlg-claude-proj --static-mcp none --kit mise-kit claude $ws $T/cache/sbx-tools/dlg-claude-proj/config:/run/host-config:ro"
+}
+
+test_builtin_agent_reuses_its_sandbox() {
+  setup
+  # inspect succeeds: the sandbox exists, so it is not created again.
+  sed -i.bak 's/  inspect) exit 1 ;;/  inspect) exit 0 ;;/' "$T/sbx"
+  mcp "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" > "$T/out"
+  assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
+  assert_not_contains "$T/calls" "create"
+  assert_contains "$T/calls" "exec -w"
+}
+
+test_builtin_agent_gets_the_model() {
+  setup
+  mcp "$init" "$(call 2 delegate '{"agent":"opencode","task":"t","model":"anthropic/claude-sonnet-5"}')" \
+      "$(result 3 dlg-opencode-opencode)" > "$T/out"
+  assert_contains "$T/argv" "[opencode][run][--auto][--model][anthropic/claude-sonnet-5][--][t]"
+}
+
+test_delegate_refuses_shell_and_unknown_agents() {
+  setup
+  mcp "$init" "$(call 2 delegate '{"agent":"shell","task":"t"}')" \
+      "$(call 3 delegate '{"agent":"gemini","task":"t"}')" > "$T/out"
+  assert_eq "$(jq -s -r '.[1].result.isError' "$T/out")" true
+  assert_contains "$T/out" "shell is sbx's sandbox with no agent"
+  assert_contains "$T/out" "agent must be one of omp, agy, claude, codex, copilot, cursor, devin, docker-agent, droid, kiro, opencode"
+  [ ! -f "$T/calls" ] || assert_not_contains "$T/calls" create
+}
+
+test_failed_run_says_how_that_agent_signs_in() {
+  setup
+  sed -i.bak 's/  exec) echo "ANSWER: \$\*" ;;/  exec) echo "Not logged in" >\&2; exit 1 ;;/' "$T/sbx"
+  mcp "$init" "$(call 2 delegate '{"agent":"kiro","task":"t"}')" "$(result 3 dlg-kiro-kiro)" > "$T/out"
+  assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" true
+  assert_contains "$T/out" "kiro exited with code 1 in sandbox dlg-kiro-kiro"
+  assert_contains "$T/out" "Not logged in"
+  assert_contains "$T/out" "sbx exec -it dlg-kiro-kiro kiro-cli login --use-device-flow"
 }
 
 test_delegate_passes_model() {

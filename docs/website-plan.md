@@ -875,6 +875,11 @@ the landing page is.
     unchanged. `pnpm install --frozen-lockfile && pnpm run build:ci` passes
     (`check-docs` ok, `links: ok, 60 checked`, including the new
     `#which-agents` anchor) and `scripts/test` passes.
+  - Later change (plan Phase 10): the agent that does the task can be any
+    agent sbx runs (all but `shell`), so "Which agents" gains a per-agent
+    table (sign-in, what was tested) and the MCP tools reference a table of
+    the command each agent runs. The landing line now reads "One sandbox
+    starts omp, agy, claude, codex or any other sbx agent in another".
   - Later change (after launch): the 1Password guide didn't say how else
     to give the server its token, or when to use each flag. It gains "Give
     it the token" (a 1Password item with `--token-ref`, recommended; a 0600

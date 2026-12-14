@@ -138,7 +138,7 @@ expensive after.
 | D8 | GHCR package visibility | Public. GHCR creates new packages as private, so flip each one to public once after its first publish. |
 | D9 | `sbx run omp` / `sbx run agy` (asked for during phase 2) | `sbx` can't do this itself: `kit.shortcuts.*` only exists for its built-in agent names (`sbx settings set kit.shortcuts.omp …` fails with "setting not defined"), and a bare `omp` is read as a sandbox name. So `sbx-tools shell-init` prints a shell function `sbx` that sends `sbx run omp|agy …` to `sbx-tools run` and everything else to the real `sbx`, unchanged. Opt-in, one line in the shell rc. |
 | D10 | Host CLI language (asked for during phase 2) | Rust, as one `sbx-tools` binary: `run` (stage config, create, attach), `stage`, `shell-init`, and `init`, which writes an `sbxenv.yaml` interactively (pick agent and kits) or from flags. A POSIX sh `sbx-tools` script was the prototype and the behaviour spec; its tests were ported, and it was deleted in 5.3 once the Rust CLI passed them. The generated `sbxenv.yaml` uses `lifecycle.initialize` (a host command) to run `sbx-tools stage`, so `sbx env run` also gets the config sync. |
-| D11 | Agents in one sandbox driving agents in another (asked for during phase 4, via Rex) | Phase 6. Use sbx's MCP gateway: every sandbox gets `MCP_GATEWAY_URL` (no setup; checked in a probe sandbox), and a server registered with `sbx mcp add --command` runs on the **host**. A small host-side MCP server with narrow tools (start a sandboxed agent, send it a prompt, read its result) can open a Rex pane on the host so you can watch. Rejected: baking Rex into the templates or giving a sandbox the Rex socket (Rex runs any command on the host, so the sandbox is gone), and a Rex server per sandbox (sandboxes can't reach each other without publishing host ports, and any one could then type into another). |
+| D11 | Agents in one sandbox driving agents in another (asked for during phase 4, via Rex) | Phases 6 and 10 (Phase 10: the task can go to any agent sbx runs, not only omp and agy). Use sbx's MCP gateway: every sandbox gets `MCP_GATEWAY_URL` (no setup; checked in a probe sandbox), and a server registered with `sbx mcp add --command` runs on the **host**. A small host-side MCP server with narrow tools (start a sandboxed agent, send it a prompt, read its result) can open a Rex pane on the host so you can watch. Rejected: baking Rex into the templates or giving a sandbox the Rex socket (Rex runs any command on the host, so the sandbox is gone), and a Rex server per sandbox (sandboxes can't reach each other without publishing host ports, and any one could then type into another). |
 | D12 | CLI name (asked for after the first CLI release) | `sbx-tools`, renamed from `sbx-kits`: the binary, the crate, the Homebrew formula, the MCP server name and the cache folder (`~/.cache/sbx-tools`). The repo followed (`ricardodantas/sbx-tools`; GitHub redirects the old URL). The images moved too, to `ghcr.io/ricardodantas/sbx-tools/<image>` from 1.3.0 (GHCR can't rename a package, so 1.0.0 to 1.2.0 were published under `ghcr.io/ricardodantas/sbx/<image>`; those packages were deleted on 2026-12-14). `kit.allowedSources` needs the new prefix. CLI 1.0.0, released mid-rename, points at the deleted image names; use 1.1.0 or later. |
 | D13 | Agents using 1Password (asked for after phase 9) | A host-side MCP server, `sbx-tools op-mcp`, signed in as a 1Password **service account** only, reached through sbx's MCP gateway, so the token never enters a sandbox. Read secrets and Environments; create and update items only with `--allow-write` in chosen vaults; nothing deleted. Rejected for now: `op` in the sandbox, because `op` decrypts locally and needs the real token, which sbx's credential proxy can't stand in for. Plan: [1password-mcp-plan.md](1password-mcp-plan.md). |
 
@@ -451,6 +451,85 @@ leave green.
   `sbx exec` before attaching. In a probe sandbox a server written that
   way survived sbx's launcher and showed in `claude mcp list` beside sbx's
   `mcp-gateway`. Design: [config-sync.md](config-sync.md#claude-code-sbx-run-claude).
+
+### Phase 10: delegate to every agent sbx runs (D11)
+
+- [x] **10.1** `delegate` accepts every agent sbx runs (`sbx run --help`
+  on 0.56: claude, codex, copilot, cursor, devin, docker-agent, droid,
+  kiro, opencode, shell) as well as omp and agy, each run headless with
+  tool use approved. Sources: Docker's per-agent pages under
+  <https://docs.docker.com/ai/sandboxes/agents/> (binary, default launch
+  flags, sign-in), each CLI's own `--help` read in a throwaway sandbox of
+  that agent (`sbx create --static-mcp none <agent>`, then `sbx exec`), and
+  for codex OpenAI's non-interactive guide
+  (<https://learn.chatgpt.com/docs/non-interactive-mode>: progress on
+  stderr, only the final message on stdout; `--skip-git-repo-check` outside
+  a Git repository).
+
+  Decision table. "Checked" means the command was run in a sandbox of that
+  agent: a task starting with `-` (or a subcommand name) stayed a prompt,
+  shown by a sign-in error or an answer instead of help or a subcommand.
+
+  | `agent` | Sandbox | Command after `sbx exec -w WS NAME` | Sign-in (hint on failure) | Status |
+  | --- | --- | --- | --- | --- |
+  | omp | `run::prepare` (template, host config, mise) | `sbx-launch omp [--model M] -p TASK` | approve `anthropic` with `sbx run omp` | answered (unchanged) |
+  | agy | `run::prepare` | `sbx-launch agy [--model M] -p TASK --dangerously-skip-permissions` | Google sign-in with `sbx run agy` | answered in 6.3 (unchanged) |
+  | claude | `run::prepare` (as `sbx-tools run claude`) | `claude -p --dangerously-skip-permissions [--model M] -- TASK` | `/login` in `sbx run claude`, or `sbx secret set anthropic` | answered |
+  | codex | `sbx create codex` | `codex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check [--model M] -- TASK` | `sbx secret set openai --oauth` or `sbx secret set openai` | checked; "Not logged in" end to end |
+  | copilot | `sbx create copilot` | `copilot --yolo --no-ask-user -s [--model M] --prompt=TASK` | `sbx secret set github --command 'gh auth token'` | answered |
+  | cursor | `sbx create cursor` | `cursor-agent -p --force --trust --output-format text [--model M] -- TASK` | `sbx secret set cursor`, or sign in with `sbx run cursor` | checked |
+  | devin | `sbx create devin` | `devin --permission-mode dangerous --respect-workspace-trust=false [--model M] -p -- TASK` | sign in with `sbx run devin` (or `sbx secret set devin`) | checked |
+  | docker-agent | `sbx create docker-agent` | `docker-agent run default --exec --yolo --last [--model M] -- TASK` | an API key per provider (`sbx secret set openai`, `anthropic`, ...) | checked; reached the provider, 401 without a key |
+  | droid | `sbx create droid` | `droid exec --skip-permissions-unsafe [--model M] -- TASK` | `sbx secret set droid`, or sign in with `sbx run droid` | checked |
+  | kiro | `sbx create kiro` | `kiro-cli chat --no-interactive --trust-all-tools --trust-workspace [--model M] -- TASK` | per sandbox: `sbx exec -it NAME kiro-cli login --use-device-flow` | checked |
+  | opencode | `sbx create opencode` | `opencode run --auto [--model M] -- TASK` | an API key per provider (`sbx secret set anthropic`, ...) | checked; reached the provider, 401 without a key |
+  | shell | none | refused: "shell is sbx's sandbox with no agent" | | |
+
+  Choices behind the table:
+  - **Sandbox.** claude reuses `run::prepare`, so a delegated claude
+    sandbox matches `sbx-tools run claude` (mise kit, staging mounts). The
+    other built-ins get plain `sbx create <agent>`, since sbx-tools has no
+    `run` path for them; every delegated sandbox keeps `--static-mcp none`.
+  - **Task placement.** `--` ends the options before the task wherever the
+    CLI takes it as a positional; copilot takes it as `--prompt=TASK`, one
+    argument. The model stays `--model M` (`valid_model` refuses a leading
+    dash).
+  - **docker-agent** needs an agent file as its first positional before a
+    message, so it runs the built-in `default` coding agent; a project's
+    own agent file is not used.
+  - **devin** and **docker-agent** were the ones in doubt. Both have a
+    documented headless mode in their own help (`devin -p`, `docker-agent
+    run --exec --last`; docker-agent has no `exec` subcommand), and both
+    read a task after `--` as a prompt, so both are supported.
+  - **cursor** dispatches its subcommands even after `--`: a task that is
+    exactly `ls` started the `ls` subcommand. Naming the `agent` subcommand
+    avoided that, but whether `-p` still applies there couldn't be seen
+    without a sign-in, so the root form stays and the docs ask for tasks
+    written as sentences.
+  - **kiro** keeps its device-flow sign-in in the sandbox
+    (`~/.local/share/kiro-cli/data.sqlite3`), so each delegated kiro
+    sandbox signs in once; the hint names the sandbox.
+  - **Credentials.** A Claude subscription signed in through sbx serves
+    claude and omp. opencode and docker-agent call the Anthropic API with a
+    key, and returned "invalid x-api-key" with only the subscription
+    stored, so they need an API-key secret or another provider.
+
+  *Result:* `AGENTS` in `cli/src/mcp.rs` is the table (binary and flags,
+  task placement, flags after the task, sandbox kind, sign-in line); the
+  schema enum and the refusal list come from it, and a unit test ties it
+  to `TEMPLATES` plus `init::BUILTIN_AGENTS` minus shell. Rust tests check
+  each agent's exact argv with a task holding spaces, quotes and `;`;
+  `tests/sbx-tools-mcp.test.sh` (15 tests) has the fake `sbx` record each
+  argument in brackets, so the task is shown to be one argument with no
+  shell, and covers creation, reuse, model, refusals and the kiro sign-in
+  hint. End to end, through the built binary over stdio with the real
+  `sbx` (each `delegation_result` call returned within 40 s): claude
+  answered "391" (17 x 23) and, with `model: haiku` in the same sandbox,
+  "Haiku 5.5"; copilot answered "391"; omp answered "399" (19 x 21); codex
+  returned "Not logged in" with its sign-in line. Not run end to end, as
+  each needs a sign-in the test host doesn't have: agy (done in 6.3),
+  cursor, devin, docker-agent, droid, kiro, opencode. The callers are
+  unchanged: omp is the only caller tested (6.3).
 
 ## Lessons carried over from `sandbox-dev`
 

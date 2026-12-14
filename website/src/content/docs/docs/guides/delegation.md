@@ -1,11 +1,12 @@
 ---
 title: Delegation
-description: Hand a task from one sandboxed agent to omp or agy.
+description: Hand a task from one sandboxed agent to another coding agent in its own sandbox.
 ---
 
 `sbx-tools mcp` is an MCP server that runs on the host. Register it with
-`sbx` once, and an agent in one sandbox can hand a task to omp or agy in
-another sandbox and get the answer back.
+`sbx` once, and an agent in one sandbox can hand a task to another coding
+agent (omp, agy, or any agent sbx runs) in another sandbox and get the
+answer back.
 
 Use it to get a second opinion from another agent or model, or to run a
 long task beside your session. For work you want to watch, start that agent
@@ -18,8 +19,51 @@ the task.
 
 | Role | Agents |
 | --- | --- |
-| Does the task | `omp` or `agy` only. `delegate` rejects any other `agent`. |
+| Does the task | `omp`, `agy`, `claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`, `kiro` or `opencode`. `delegate` refuses `shell` (a sandbox with no agent) and any other name. |
 | Asks for it | An agent in an sbx sandbox that loads MCP servers from sbx's MCP gateway |
+
+### Agents that do the task
+
+Each one runs headless in its sandbox with tool use approved: the sandbox
+is the permission boundary. It needs a sign-in you set up once on the host;
+sbx's credential proxy hands it to every sandbox of that agent, except for
+kiro, which keeps its sign-in inside the sandbox.
+
+| `agent` | Sign in once | Tested with sbx-tools |
+| --- | --- | --- |
+| `omp` | Approve the `anthropic` binding with `sbx run omp` | End to end: answered |
+| `agy` | Sign in to Google with `sbx run agy` | End to end: answered (host sign-in copied in) |
+| `claude` | `/login` in `sbx run claude`, or an API key with `sbx secret set anthropic` | End to end: answered, also with `model` |
+| `codex` | `sbx secret set openai --oauth` (ChatGPT sign-in, runs on the host) or an API key with `sbx secret set openai` | Command checked in a sandbox; no sign-in here, so it returned "Not logged in" with the hint |
+| `copilot` | A GitHub token with Copilot access: `sbx secret set github --command 'gh auth token'` | End to end: answered |
+| `cursor` | An API key with `sbx secret set cursor`, or sign in with `sbx run cursor` | Command checked in a sandbox; not signed in |
+| `devin` | Sign in with `sbx run devin` | Command checked in a sandbox; not signed in |
+| `docker-agent` | An API key per model provider: `sbx secret set openai` (or `anthropic`, `google`, `xai`, `nebius`, `mistral`, `openrouter`) | Command checked; it reached the provider and was refused without an API key |
+| `droid` | A Factory API key with `sbx secret set droid`, or sign in with `sbx run droid` | Command checked in a sandbox; not signed in |
+| `kiro` | In each delegated sandbox: `sbx exec -it dlg-kiro-<folder> kiro-cli login --use-device-flow` | Command checked in a sandbox; not signed in |
+| `opencode` | An API key per model provider: `sbx secret set anthropic` (or `openai`, `google`, `xai`, `groq`, `aws`, `openrouter`; a `github` secret covers GitHub Copilot) | Command checked; it reached the provider and was refused without an API key |
+
+"Command checked" means the headless command, its flags and the way it
+reads the task were confirmed in a sandbox of that agent (sbx 0.56), but
+no answer came back, because that sign-in isn't set up on the test host.
+When a delegated agent isn't signed in, `delegation_result` returns the
+end of its output and the sign-in line above.
+
+A Claude subscription signed in with `/login` covers `claude` and `omp`
+only. `docker-agent` and `opencode` call the Anthropic API with a key, so
+give them an API key (`sbx secret set anthropic`) or another provider.
+
+Notes per agent:
+
+- **omp, agy and claude** get the sandbox `sbx-tools run` makes: your host
+  config for that agent and the mise kit. The others start as sbx ships
+  them, with no host config.
+- **docker-agent** runs its built-in `default` coding agent, not an agent
+  file from the workspace.
+- **cursor** reads a task that is exactly one of its command names (`ls`,
+  `login`, ...) as that command. Write tasks as sentences.
+
+### Agents that ask
 
 Which agents load the gateway:
 
@@ -114,8 +158,10 @@ it complete.
 
 Your agent passes `"model": "sonnet"`, which reaches the delegated agent's
 `--model`. Use it when one model's quota runs out or you want a second
-opinion from another model. For agy, use a name from `agy models`.
-Without `model`, the agent's own default applies.
+opinion from another model. Use a name that agent takes: for agy, one from
+`agy models`; for opencode and docker-agent, `provider/model` (for example
+`anthropic/claude-sonnet-5`). Without `model`, the agent's own default
+applies.
 
 ### Give a long task more time
 
@@ -127,7 +173,7 @@ longer is stopped and returns the end of its output.
 
 ### Ask a question that needs no files
 
-> Ask agy what the trade-offs of SQLite WAL mode are.
+> Ask codex what the trade-offs of SQLite WAL mode are.
 
 Without `workspace`, the agent works in an empty scratch folder kept on the
 host under `~/.cache/sbx-tools/delegations/scratch/`.
@@ -157,8 +203,9 @@ keeps everything.
 - Each agent and workspace pair gets its own sandbox (`dlg-<agent>-<folder>`)
   and keeps it between tasks, so later tasks can build on earlier work. One
   task runs per sandbox at a time.
-- Delegated sandboxes get your host config and the mise kit, like
-  `sbx run`, but never your host sign-ins.
+- Delegated omp, agy and claude sandboxes get your host config and the
+  mise kit, like `sbx run`; the other agents' sandboxes get neither. None
+  gets your host sign-ins; sign-ins come from sbx (above).
 - The tools never run a host command and only touch sandboxes this server
   started.
 - A delegated agent sees only its workspace and the task text, nothing else
@@ -166,8 +213,9 @@ keeps everything.
 
 ## Sign-ins
 
-The delegated agent needs its own sign-in: approve the `anthropic` binding
-once with `sbx run omp`, or sign in to agy once with `sbx run agy`. Sandboxes
-of the same template share sign-ins, so this covers every delegated sandbox
-too. When one model's quota runs out, pass another in the `model` argument
-(for agy, a name from `agy models`).
+The delegated agent needs its own sign-in, set up once on the host: see
+the table in [Agents that do the task](#agents-that-do-the-task). For omp
+and agy, sandboxes of the same template share sign-ins; for the other
+agents sbx's credential proxy serves the stored secret to every sandbox,
+except kiro, which signs in per sandbox. When one model's quota runs out,
+pass another in the `model` argument.

@@ -14,7 +14,8 @@ sandboxed agent works like the one on your machine:
 - **More agents.** Templates for Oh My Pi (`omp`) and Google Antigravity
   (`agy`), plus sbx's own Claude Code with your MCP servers.
 - **Agents work together.** An agent in one sandbox can hand a task to
-  omp or agy in a sandbox of its own and get the answer back.
+  another agent (omp, agy, claude, codex, copilot and the rest of sbx's
+  agents) in a sandbox of its own and get the answer back.
 - **1Password without revealing secrets.** Agents find secrets by name and
   store new ones through a service account; no secret value and no token
   ever reaches them.

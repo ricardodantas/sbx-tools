@@ -151,7 +151,7 @@ export const secrets = {
 
 export const delegation = {
   heading: "Agents hand work to agents.",
-  intro: "One sandbox starts omp or agy in another and gets the answer back.",
+  intro: "One sandbox starts omp, agy, claude, codex or any other sbx agent in another and gets the answer back.",
   commands: [
     { base: "sbx mcp add sbx-tools --command sbx-tools", arg: "--args mcp,--allow-root,$HOME/dev" },
     { base: "sbx run omp", arg: "--static-mcp sbx-tools" },

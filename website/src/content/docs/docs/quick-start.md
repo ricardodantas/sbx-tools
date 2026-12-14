@@ -59,6 +59,6 @@ It prints the `sbx create` and `sbx run` commands instead of running them.
   [Running agents](/docs/guides/running-agents/#sign-in-once).
 - Keep the project's setup in a file:
   [Projects and sbxenv.yaml](/docs/guides/projects/).
-- Let an agent hand work to omp or agy:
+- Let an agent hand work to another agent:
   [Delegation](/docs/guides/delegation/).
 - Every flag of `sbx run`: [CLI reference](/docs/reference/cli/#sbx-tools-run).

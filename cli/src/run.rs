@@ -250,6 +250,17 @@ fn sync_claude_mcp(name: &str, dry_run: bool) -> Result<()> {
     Ok(())
 }
 
+/// Whether sbx has a sandbox called `name`.
+pub fn sandbox_exists(name: &str) -> bool {
+    Command::new(sbx_bin())
+        .args(["inspect", name])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 /// Stage config, create the sandbox unless it exists, and allow its MCP
 /// hosts. Returns the sandbox name and whether it already existed.
 pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
@@ -289,13 +300,7 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
     }
 
     let sbx = sbx_bin();
-    let exists = Command::new(&sbx)
-        .args(["inspect", &name])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    let exists = sandbox_exists(&name);
     if !exists || r.dry_run {
         let mut cmd = vec![sbx.clone(), "create".into(), "--name".into(), name.clone()];
         cmd.extend(r.create_flags.iter().cloned());
