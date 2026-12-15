@@ -73,7 +73,10 @@ $ sbx-tools run codex                       # sbx's Codex, plus the mise kit and
 ```
 
 Each run copies your host config again, creates the sandbox if it doesn't
-exist, allows the remote MCP hosts in that config, then attaches. For
+exist, allows the remote MCP hosts in that config, then attaches. On
+re-attach it also checks the sandbox against the current mise kit: if the
+kit now allows hosts the sandbox was created without, it names them and
+prints the `sbx policy allow network` command that adds them. For
 `claude` it also merges your MCP servers into the sandbox's
 `~/.claude.json`.
 

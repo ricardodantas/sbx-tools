@@ -100,6 +100,44 @@ test_run_allows_remote_mcp_hosts_for_the_sandbox() {
 # exists WORKSPACE: sbx has the sandbox, made for WORKSPACE.
 exists() { jq -cn --arg w "$1" '{workspace:$w}' > "$T/exists"; }
 
+# A sandbox made before a mise kit release lacks the hosts it added: a
+# re-attach names them (sbx kit inspect vs the sandbox's policy rules).
+# $1: the sandbox its policy rule applies to; $2: that rule's hosts (JSON).
+fake_sbx_kit_drift() {
+  cat > "$T/sbx" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" >> "$T/calls"
+case "\$1 \$2" in
+  "kit inspect") echo '{"permissions":{"network":{"allow":["mise.jdx.dev:443","api.hetzner.cloud:443","api.bunny.net:443"]}}}' ;;
+  "policy ls") echo '{"rules":[{"applies_to":"sandbox:$1","resource_type":"network","decision":"allow","status":"active","resources":$2}]}' ;;
+  inspect*) cat "$T/exists" ;;
+esac
+exit 0
+SH
+  chmod +x "$T/sbx"
+}
+
+test_run_reattach_names_hosts_an_older_kit_lacks() {
+  fake_home; fake_sbx_kit_drift omp-my-project '["mise.jdx.dev:443"]'
+  jq -cn --arg w "$T/ws/My Project" '{workspace:$w, kits:["ghcr.io/ricardodantas/sbx-tools/mise:1"]}' > "$T/exists"
+  kits run omp 2> "$T/err"
+  assert_contains "$T/err" "omp-my-project was created with an older mise kit: the current kit also allows api.hetzner.cloud:443, api.bunny.net:443"
+  assert_contains "$T/err" 'sbx policy allow network "api.hetzner.cloud:443,api.bunny.net:443" --sandbox omp-my-project'
+  assert_not_contains "$T/calls" create
+  # A sandbox without the mise kit gets no note.
+  jq -cn --arg w "$T/ws/My Project" '{workspace:$w, kits:["claude"]}' > "$T/exists"
+  kits run omp 2> "$T/err"
+  assert_not_contains "$T/err" "older mise kit"
+}
+
+test_run_reattach_with_every_kit_host_says_nothing() {
+  fake_home
+  fake_sbx_kit_drift omp-my-project '["mise.jdx.dev:443","api.hetzner.cloud:443","api.bunny.net:443"]'
+  jq -cn --arg w "$T/ws/My Project" '{workspace:$w, kits:["ghcr.io/ricardodantas/sbx-tools/mise:1"]}' > "$T/exists"
+  kits run omp 2> "$T/err"
+  assert_not_contains "$T/err" "older mise kit"
+}
+
 test_run_existing_sandbox_skips_create() {
   fake_home; fake_sbx; exists "$T/ws/My Project"
   kits run agy --name mine

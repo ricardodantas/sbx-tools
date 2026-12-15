@@ -66,7 +66,9 @@ plain `sbx run claude` needs `sbx rm` once.
 - **agy**: no credential sbx can hold. The user signs in once inside
   `sbx run agy`; sandboxes of that template share the sign-in.
 - **Blocked host**: the sandbox allows a fixed network list. The user runs
-  `sbx policy allow network <host>` on the host.
+  `sbx policy allow network "<host>:443" --sandbox NAME` on the host. A
+  sandbox created before a mise kit release lacks the hosts that release
+  added; `sbx-tools run` names them when it re-attaches.
 
 ## Project file
 
