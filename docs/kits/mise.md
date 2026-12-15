@@ -180,7 +180,10 @@ sbx copies the kit's rules into a sandbox policy when it creates the
 sandbox (`sbx policy ls --source kit` shows one per sandbox). A sandbox
 made before a kit release keeps the old list, so a host added later shows
 up there as "Approval required" until it gets a rule
-(`--sandbox NAME`) or the sandbox is recreated.
+(`--sandbox NAME`) or the sandbox is recreated. On re-attach, `sbx-tools
+run` compares the sandbox's allow rules with `sbx kit inspect` of the
+current kit and prints the missing hosts with that command (best effort,
+at most 10 seconds, silent on any failure).
 
 ## Shell setup
 

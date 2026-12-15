@@ -14,6 +14,7 @@ use std::ffi::OsStr;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// Major version of the published images this CLI starts by default.
 pub const KITS_VERSION: &str = "1";
@@ -433,6 +434,86 @@ pub fn reusable_sandbox(name: &str, ws: &Path) -> Result<bool, OtherWorkspace> {
     }
 }
 
+/// How long the kit drift check may take before `run` goes on without it.
+const KIT_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `sbx ARGS --json`, parsed; `None` on any failure.
+fn sbx_json(args: &[&str]) -> Option<serde_json::Value> {
+    let out = Command::new(sbx_bin())
+        .args(args)
+        .arg("--json")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    serde_json::from_slice(&out.stdout).ok()
+}
+
+/// sbx copies a kit's network rules into a sandbox when it creates it, so a
+/// sandbox made before a mise kit release lacks the hosts the release
+/// added. On re-attach, name them and say how to allow them. Best effort:
+/// any failure, or a check slower than `KIT_CHECK_TIMEOUT`, says nothing.
+fn kit_drift_note(name: &str) -> Option<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let owned = name.to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(missing_kit_hosts(&owned));
+    });
+    let missing = rx.recv_timeout(KIT_CHECK_TIMEOUT).ok()??;
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{name} was created with an older mise kit: the current kit also allows {}. \
+         To allow them: sbx policy allow network \"{}\" --sandbox {name} \
+         (or recreate the sandbox: sbx rm {name})",
+        missing.join(", "),
+        missing.join(",")
+    ))
+}
+
+/// The current mise kit's allowed hosts that no rule for sandbox `name`
+/// allows. `None` when the sandbox has no mise kit or sbx can't say.
+fn missing_kit_hosts(name: &str) -> Option<Vec<String>> {
+    let kit = mise_kit_ref();
+    let inspect = sbx_json(&["inspect", name])?;
+    let kits = inspect["kits"].as_array()?;
+    if !kits.iter().any(|k| k.as_str() == Some(kit.as_str())) {
+        return None;
+    }
+    let current = sbx_json(&["kit", "inspect", &kit])?;
+    let policy = sbx_json(&["policy", "ls"])?;
+    Some(not_allowed(&current, &policy, name))
+}
+
+/// Hosts in the kit's `permissions.network.allow` that no active network
+/// allow rule for sandbox `name` (or for every sandbox) lists.
+fn not_allowed(kit: &serde_json::Value, policy: &serde_json::Value, name: &str) -> Vec<String> {
+    let scope = format!("sandbox:{name}");
+    let allowed: std::collections::HashSet<&str> = policy["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| {
+            r["resource_type"] == "network"
+                && r["decision"] == "allow"
+                && r["status"].as_str().is_none_or(|s| s == "active")
+                && (r["applies_to"] == scope.as_str() || r["applies_to"] == "all")
+        })
+        .flat_map(|r| r["resources"].as_array().into_iter().flatten())
+        .filter_map(|h| h.as_str())
+        .collect();
+    kit["permissions"]["network"]["allow"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|h| h.as_str())
+        .filter(|h| !allowed.contains(h))
+        .map(str::to_string)
+        .collect()
+}
+
 /// sbx records the workspace as it was given, made absolute but not
 /// resolved, so compare where it leads now.
 fn same_folder(recorded: &str, ws: &Path) -> bool {
@@ -551,6 +632,12 @@ pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
              to change them: sbx rm {name}"
         ));
     }
+    if existed
+        && !r.dry_run
+        && let Some(note) = kit_drift_note(&name)
+    {
+        crate::log(&note);
+    }
     if template == "claude" && !r.no_sync {
         sync_claude_mcp(&name, r.dry_run)?;
     }
@@ -572,6 +659,34 @@ pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kit_hosts_a_sandbox_lacks_are_named() {
+        let kit = serde_json::json!({"permissions": {"network": {"allow": [
+            "mise.jdx.dev:443", "api.hetzner.cloud:443", "api.bunny.net:443", "*.bunny.net:443"
+        ]}}});
+        let policy = serde_json::json!({"rules": [
+            {"applies_to": "sandbox:s", "resource_type": "network", "decision": "allow",
+             "status": "active", "resources": ["mise.jdx.dev:443"]},
+            {"applies_to": "all", "resource_type": "network", "decision": "allow",
+             "resources": ["*.bunny.net:443"]},
+            {"applies_to": "sandbox:other", "resource_type": "network", "decision": "allow",
+             "resources": ["api.hetzner.cloud:443"]},
+            {"applies_to": "sandbox:s", "resource_type": "network", "decision": "deny",
+             "resources": ["api.bunny.net:443"]},
+            {"applies_to": "sandbox:s", "resource_type": "network", "decision": "allow",
+             "status": "inactive", "resources": ["api.hetzner.cloud:443"]}
+        ]});
+        assert_eq!(
+            not_allowed(&kit, &policy, "s"),
+            ["api.hetzner.cloud:443", "api.bunny.net:443"]
+        );
+        let all = serde_json::json!({"rules": [{"applies_to": "sandbox:s",
+            "resource_type": "network", "decision": "allow",
+            "resources": ["mise.jdx.dev:443", "api.hetzner.cloud:443", "api.bunny.net:443", "*.bunny.net:443"]}]});
+        assert!(not_allowed(&kit, &all, "s").is_empty());
+        assert!(not_allowed(&serde_json::json!({}), &policy, "s").is_empty());
+    }
 
     #[test]
     fn every_sbx_agent_runs_and_others_do_not() {

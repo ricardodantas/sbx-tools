@@ -141,4 +141,6 @@ A sandbox gets the kit's rules once, when it is created. One created before
 a kit release keeps the old list: an agent there gets "Approval required"
 for a host the new kit allows. Add the rule as above, or recreate the
 sandbox (`sbx rm omp-myproject`, then run again). `sbx policy ls
-omp-myproject` lists what it allows.
+omp-myproject` lists what it allows. When `sbx-tools run` re-attaches to
+such a sandbox, it names the missing hosts and prints the
+`sbx policy allow network ... --sandbox` command that adds them.

@@ -792,6 +792,14 @@ agent sbx ships, and for op-mcp to be gone from everything.
   mount, no policy calls, no staged folder), `run shell --no-mise`, an
   unknown agent and `codex --with-credentials` (both refused before sbx
   runs).
+- [x] **14.2** (CLI 1.19.0) On re-attach, `sbx-tools run` names the hosts
+  the current mise kit allows that the sandbox's rules lack (a sandbox
+  keeps the kit rules it was created with), with the `sbx policy allow
+  network ... --sandbox` command. It reads `sbx inspect` (the sandbox has
+  the mise kit), `sbx kit inspect` and `sbx policy ls`; best effort, 10
+  seconds at most. Unit test for the comparison; shell tests for the note
+  and for silence. On the real `claude-ricardodantas-me` (created after
+  mise-v1.5.0) the comparison found nothing missing.
 
 ## Lessons carried over from `sandbox-dev`
 
