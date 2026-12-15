@@ -203,7 +203,7 @@ export const footer = {
         { label: "Quick start", href: "/docs/quick-start/" },
         { label: "Running agents", href: "/docs/guides/running-agents/" },
         { label: "Config sync", href: "/docs/guides/config-sync/" },
-        { label: "1Password", href: "/docs/guides/1password/" },
+        { label: "API keys", href: "/docs/guides/secrets/" },
         { label: "CLI reference", href: "/docs/reference/cli/" },
       ],
     },

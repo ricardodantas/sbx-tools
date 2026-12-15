@@ -117,7 +117,8 @@ comment.
 - [release-workflow.md](release-workflow.md): the manual publish and release
   workflow.
 - [references.md](references.md): the sources these docs rely on.
-- [1password.md](1password.md): 1Password in the sandbox (D13, phase 13).
+- [secrets.md](secrets.md): API keys for agents as sbx custom secrets (D13,
+  phase 16).
 
 ## Decisions to confirm
 
@@ -138,7 +139,7 @@ expensive after.
 | D10 | Host CLI language (asked for during phase 2) | Rust, as one `sbx-tools` binary: `run` (stage config, create, attach), `stage`, `shell-init`, and `init`, which writes an `sbxenv.yaml` interactively (pick agent and kits) or from flags. A POSIX sh `sbx-tools` script was the prototype and the behaviour spec; its tests were ported, and it was deleted in 5.3 once the Rust CLI passed them. The generated `sbxenv.yaml` uses `lifecycle.initialize` (a host command) to run `sbx-tools stage`, so `sbx env run` also gets the config sync. |
 | D11 | Agents in one sandbox driving agents in another (asked for during phase 4, via Rex) | Phases 6, 10 and 11 (Phase 10: the task can go to any agent sbx runs, not only omp and agy; Phase 11: into a sandbox the user already has, opt-in with `--allow-sandbox`). Use sbx's MCP gateway: every sandbox gets `MCP_GATEWAY_URL` (no setup; checked in a probe sandbox), and a server registered with `sbx mcp add --command` runs on the **host**. A small host-side MCP server with narrow tools (start a sandboxed agent, send it a prompt, read its result) can open a Rex pane on the host so you can watch. Rejected: baking Rex into the templates or giving a sandbox the Rex socket (Rex runs any command on the host, so the sandbox is gone), and a Rex server per sandbox (sandboxes can't reach each other without publishing host ports, and any one could then type into another). |
 | D12 | CLI name (asked for after the first CLI release) | `sbx-tools`, renamed from `sbx-kits`: the binary, the crate, the Homebrew formula, the MCP server name and the cache folder (`~/.cache/sbx-tools`). The repo followed (`ricardodantas/sbx-tools`; GitHub redirects the old URL). The images moved too, to `ghcr.io/ricardodantas/sbx-tools/<image>` from 1.3.0 (GHCR can't rename a package, so 1.0.0 to 1.2.0 were published under `ghcr.io/ricardodantas/sbx/<image>`; those packages were deleted on 2026-12-14). `kit.allowedSources` needs the new prefix. CLI 1.0.0, released mid-rename, points at the deleted image names; use 1.1.0 or later. |
-| D13 | Agents using 1Password (asked for after phase 9; changed in CLI 1.17.0) | **`op` in the sandbox**, signed in as a 1Password **service account** whose token `sbx-tools run` passes in from the host environment (`-e OP_SERVICE_ACCOUNT_TOKEN`, by name; `--no-op-token` skips it); the mise kit installs `op` on first use and allows the 1Password hosts. The agent can read the token and every secret the service account reaches; the user limits that (one vault, read-only, an expiry, revoke). From CLI 1.6.0 to 1.16.0 this was a host-side MCP server, `sbx-tools op-mcp`, that kept the token on the host and never returned a value, so agents couldn't use a secret with a CLI such as `hcloud`; it was removed for that reason, and the hidden stub and migration notes left for it went in 1.18.0. Guide: [1password.md](1password.md). |
+| D13 | Agents using secrets (asked for after phase 9; changed in CLI 1.17.0 and again in 1.21.0) | **sbx custom secrets, no `op` in the sandbox.** The user stores each API key on the host with `sbx secret set-custom --host HOST --env VAR --ref op://...` (or `--value-stdin`, `--command`); the sandbox only sees an `sbx-cs-…` placeholder and sbx's proxy swaps the real value into the request headers to that host. sbx-tools passes nothing for it and works the same for every agent. Only HTTP headers are covered: database passwords over TCP, SSH keys and files stay with the user, on the host. From CLI 1.17.0 to 1.20.0 sbx-tools passed a 1Password service account token in (`-e OP_SERVICE_ACCOUNT_TOKEN`) and the mise kit installed `op`; dropped in 1.21.0 because `op` decrypts locally, so the agent could read the token and every secret it reached (phase 16). Rejected: 1Password Connect (keeps the token on the host, but two more containers to run), varlock's broker (the same as custom secrets with more setup). Before 1.17.0 it was a host-side MCP server, `sbx-tools op-mcp`, that never returned a value (removed in 1.17.0, its leftovers in 1.18.0). `--no-op-token` is still accepted, ignored, with a note. Guide: [secrets.md](secrets.md). |
 
 ## Phases
 
@@ -1181,6 +1182,88 @@ agent `sbx-tools run` accepts. Phase steps are that plan's steps.
   >   `sh`; it removes files earlier runs copied that are gone from the
   >   host, and never writes through a link). Files copied before 1.20
   >   stay until you remove them.
+
+### Phase 16: API keys as sbx custom secrets; `op` dropped (D13, CLI 1.21.0)
+
+`op` in the sandbox (phase 13) needs the real service account token:
+`op` decrypts on the machine it runs on, so no proxy can stand in for it,
+and the agent (or a dependency's install script, or a prompt-injected
+instruction) can read the token and every secret it reaches. The owner
+dropped it and chose sbx's custom secrets, which keep each key on the
+host. 1Password Connect would also keep the token on the host but adds two
+containers; varlock's broker does what custom secrets do with more setup.
+Both were rejected.
+
+| Question | Decision |
+| --- | --- |
+| Token | `sbx-tools run` and the delegation server never add `-e OP_SERVICE_ACCOUNT_TOKEN`, whatever their environment holds. `run::op_token_flags` and its helpers are gone; a `-e` the user passes still goes to `sbx create` like any other flag |
+| `--no-op-token` | Still parsed, so old scripts and aliases work; ignored, with one stderr line pointing at the secrets guide. Not in `--help`; the CLI reference lists it as ignored (`check-docs.mjs` takes every flag `run.rs` parses) |
+| Existing sandboxes | Keep a token they were created with until removed; the guide says to `sbx rm` them and revoke the service account |
+| mise kit | `1password-cli` removed from the on-demand tools, and the 1Password hosts (`app-updates.agilebits.com`, `cache.agilebits.com`, `*.1password.*`, `*.1passwordservices.com`, `*.1passwordusercontent.*`) from its network policy; nothing else used them. The image is unchanged (the tool was lazy) |
+| Docs | `docs/1password.md` and the site's 1Password guide replaced by `docs/secrets.md` and `/docs/guides/secrets/`; `/docs/guides/1password/` redirects there (an Astro `redirects` entry: a meta-refresh page on a static build). `1password-in-sandbox-plan.md` is marked superseded |
+| Skill | No `op`: keys arrive as placeholders and work for the hosts they are set for; agents never ask for a raw key, and ask the user to add a custom secret when one is missing |
+
+- [x] **16.0** Check custom secrets on sbx v0.56.0 (the owner, 2026-12-15).
+
+  *Result:* `sbx secret set-custom --host api.hetzner.cloud --env
+  HCLOUD_TOKEN --ref 'op://<vault>/<item>/credential'` works: in the
+  sandbox, `curl -H "Authorization: Bearer $HCLOUD_TOKEN"
+  https://api.hetzner.cloud/v1/servers` returned 200 with the server
+  list, and a bogus token got 401. The host's own `op` resolves the
+  reference; the sandbox only ever sees the `sbx-cs-…` placeholder.
+  Findings:
+  - **Network policy.** The host must be allowed (`sbx policy allow
+    network 'api.hetzner.cloud:443'`); otherwise the request is held with
+    "Approval required". That is most likely why the old guide said the
+    swap "didn't work" on v0.56.0; that note was wrong and is gone.
+  - **When the variable appears.** The `--env` placeholder is set only in
+    sandboxes created after the secret exists; a restart doesn't add it.
+    The swap itself works for a secret added later (use the placeholder
+    value directly, or recreate the sandbox). A secret without
+    `--sandbox` applies to every sandbox.
+  - **Headers only.** The proxy swaps the value in HTTP request headers
+    (sbx's default list, or `--header`). Database passwords over TCP, SSH
+    keys and files aren't covered; agents can't get those, and the user
+    runs those tasks on the host.
+
+- [x] **16.1** Code, kit, docs, website and skill.
+
+  *Result:* the Rust test `accepts_and_ignores_no_op_token` and the shell
+  tests `test_run_never_passes_an_op_token`,
+  `test_run_dry_run_has_no_op_token_flag`,
+  `test_run_no_op_token_is_ignored_with_a_note` (one note, no flag passed
+  on), `test_run_without_no_op_token_prints_no_note`,
+  `test_run_existing_sandbox_gets_no_op_token_note` and
+  `test_delegate_never_passes_the_servers_op_token` (omp and codex
+  sandboxes) run with a dummy token set and check it is in no sbx call or
+  output; they failed on 1.20.0 and pass now. `grep -rIn -i
+  '1password\|agilebits' kits templates shared` finds nothing. CLI
+  version 1.21.0 (`cli/Cargo.toml`, `cli/Cargo.lock`). Not checked end to
+  end here: no sandbox was created and no secret or policy was changed.
+
+  Release notes draft (sbx-tools 1.21.0, with the mise kit):
+
+  > **API keys without `op` in the sandbox.** sbx-tools no longer passes a
+  > 1Password service account token (`OP_SERVICE_ACCOUNT_TOKEN`) into
+  > sandboxes, and the mise kit no longer installs `op` or allows the
+  > 1Password hosts. `op` needs the real token in the sandbox, where an
+  > agent could read it and every secret it reaches. Give agents API keys
+  > as sbx custom secrets instead: the key stays on the host, the sandbox
+  > sees a placeholder, and sbx's proxy puts the real value in the request
+  > headers. New guide: https://sbxtools.dev/docs/guides/secrets/
+  >
+  > ```console
+  > $ sbx secret set-custom --host api.hetzner.cloud --env HCLOUD_TOKEN --ref 'op://Agents/Hetzner/credential'
+  > $ sbx policy allow network 'api.hetzner.cloud:443'
+  > ```
+  >
+  > - **`--no-op-token`** is still accepted, so scripts keep working. It
+  >   does nothing now and prints a note.
+  > - **Existing sandboxes** keep a token they were created with until you
+  >   `sbx rm` them. Revoke the service account if you no longer need it.
+  > - **Delegation:** sandboxes `sbx-tools mcp` creates get no token either.
+  > - **Only HTTP headers** are covered: database passwords, SSH keys and
+  >   files stay on the host.
 
 ## Lessons carried over from `sandbox-dev`
 

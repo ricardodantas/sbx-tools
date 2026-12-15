@@ -34,9 +34,8 @@ sandboxed agent works like the one on your machine:
   ship yet, as templates.
 - **Agents work together.** An agent in one sandbox can hand a task to
   another agent in its own sandbox and get the answer back.
-- **1Password in the sandbox.** Agents run `op` with a service account
-  token that `sbx-tools run` passes in, so CLIs such as `hcloud` get the
-  keys they need.
+- **API keys the agent never sees.** With sbx's custom secrets, CLIs such
+  as `hcloud` use your keys while the sandbox only holds a placeholder.
 - **Projects remember their setup.** `sbx-tools init` writes an
   `sbxenv.yaml` with the agent and kits for the project.
 
@@ -99,7 +98,7 @@ sandbox. Other ways to install are [below](#install).
 | [`mise`](docs/kits/mise.md) | kit (mixin) | Adds [mise](https://mise.jdx.dev) and a small baked toolchain (node, pnpm, bun, python, uv, go, gh, ripgrep, fd, fzf, just) to any sandbox. Writes a `.mise.toml` into projects that have none, and installs what the project asks for. Extra tools install on first use into a cache shared across sandboxes. |
 | [`omp`](docs/templates/omp.md) | template (workload) | Runs [Oh My Pi](https://github.com/can1357/oh-my-pi) as the agent, with `agy` installed too. Brings in your host omp and agy config (MCP servers, skills, agents, settings), and uses the Claude subscription or Anthropic key stored in `sbx`. |
 | [`agy`](docs/templates/agy.md) | template (workload) | Runs the Google Antigravity CLI as the agent, with your host agy config brought in the same way. |
-| `sbx-tools` | CLI | Starts any sbx agent, and the `omp` and `agy` templates, with your host config ([supported agents](#supported-agents)), sets up your shell and `sbx` in one step, writes `sbxenv.yaml` files, passes a 1Password service account token in, and runs a host-side MCP server that lets agents hand tasks to each other. |
+| `sbx-tools` | CLI | Starts any sbx agent, and the `omp` and `agy` templates, with your host config ([supported agents](#supported-agents)), sets up your shell and `sbx` in one step, writes `sbxenv.yaml` files, and runs a host-side MCP server that lets agents hand tasks to each other. |
 
 Here a *template* is a **workload kit** (it decides which agent starts) and a
 *kit* is a **mixin** (an overlay you add with `--kit`). Neither is
@@ -249,7 +248,7 @@ $ sbx run omp
 the sandbox `<agent>-<folder>` (for example `claude-myproject`) the first
 time and re-attach after that. Every run copies your host config in
 again: skills, subagents and MCP servers by default (`--sync` picks
-others), and every agent gets the mise kit and your 1Password token.
+others), and every agent gets the mise kit.
 `sbx run shell` stays plain sbx, and `command sbx run AGENT` is sbx's own
 command for any agent.
 
@@ -459,29 +458,27 @@ one model's quota runs out, pass another in `model` (for agy, a name from
 `agy models`; for opencode and docker-agent, `provider/model`). Details:
 [Delegation](https://sbxtools.dev/docs/guides/delegation/).
 
-### 1Password in the sandbox
+### API keys for agents
 
-Agents run the 1Password CLI, `op`, inside the sandbox, signed in as a
-**service account** you create for them. Export its token in your shell
-and `sbx-tools run` passes it into each sandbox it creates, by name
-(`-e OP_SERVICE_ACCOUNT_TOKEN`), so the value is never on a command line;
-`--no-op-token` skips it. The mise kit installs `op` on first use and allows
-the 1Password hosts.
+Store each API key on the host as an sbx **custom secret**. The sandbox
+gets a placeholder in the variable you name; sbx's proxy puts the real key
+into the request headers sent to that host, so the agent can use the key
+but never read it. With `--ref`, your own `op` on the host reads the value
+from 1Password.
 
 ```console
-$ op service-account create sbx-agents --vault Agents:read_items --expires-in 30d
-$ export OP_SERVICE_ACCOUNT_TOKEN="$(op read 'op://Private/sbx-agents/credential')"
+$ sbx secret set-custom --host api.hetzner.cloud --env HCLOUD_TOKEN --ref 'op://Agents/Hetzner/credential'
+$ sbx policy allow network 'api.hetzner.cloud:443'
 $ sbx-tools run claude
 ```
 
-In the sandbox, the agent runs tools with secrets resolved on the spot:
-`HCLOUD_TOKEN=op://Agents/Hetzner/credential op run -- hcloud server list`.
-
-**The agent can read the token**, and every secret the service account can
-reach, until you revoke it. Give agents a service account of their own,
-limited to one vault, read-only and with an expiry. The
-[1Password guide](docs/1password.md) covers the trade-off, sbx's
-custom secrets for keys the agent should never see, and rate limits.
+Create the secret before the sandbox (the variable is set when a sandbox
+is created) and allow the host in sbx's network policy. Only keys sent in
+HTTP headers work this way: database passwords, SSH keys and files stay
+on the host. sbx-tools no longer passes a 1Password token into sandboxes
+(1.17.0 to 1.20.0 did); `--no-op-token` is still accepted and ignored. The
+[secrets guide](docs/secrets.md) covers the details, how to check it
+works, and why `op` no longer runs in the sandbox.
 
 ## Agent skill
 
@@ -528,7 +525,7 @@ reference). The files below are the design and contributor docs.
   [agy template](docs/templates/agy.md)
 - [Releases and CI](docs/release-workflow.md): automatic image and CLI
   releases (GHCR, GitHub, Homebrew tap, crates.io) and CI
-- [1Password in the sandbox](docs/1password.md)
+- [API keys for agents](docs/secrets.md): sbx custom secrets
 - [References](docs/references.md): the sbx docs and spec these rely on
 
 ## Releases

@@ -21,11 +21,11 @@ $ sbx run agy
 `docker-agent`, `droid`, `kiro` and `opencode`. It creates the sandbox
 `<agent>-<folder>` the first time, for example `claude-myproject`, and
 re-attaches to it after that. Every agent gets the
-[mise kit](/docs/guides/mise-kit/) and your
-[1Password token](/docs/guides/1password/) by default, and its own host
+[mise kit](/docs/guides/mise-kit/) by default, and its own host
 config: [Supported agents](/docs/reference/agents/) lists what each one
 brings. `shell` has no config to bring, so `sbx run shell` stays plain
-`sbx`; `sbx-tools run shell` adds the kit and the token.
+`sbx`; `sbx-tools run shell` adds the kit. API keys reach any agent as
+[sbx custom secrets](/docs/guides/secrets/).
 
 In a shell where the hook isn't loaded yet (right after install, or in a
 script), call the command directly. It takes the same options:

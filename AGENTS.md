@@ -46,12 +46,13 @@ Before changing something, read the design doc for the part you touch:
   `--allow-sandbox` is only ever run in (`sbx exec`): never created,
   stopped or removed, and never written to the state file of sandboxes the
   server made
-- 1Password: agents run `op` in the sandbox with the service account token
-  `sbx-tools run` passes in (`run::op_token_flags`, also used by the
-  delegation server): [docs/1password.md](docs/1password.md), plan D13 and
-  phase 13. The token goes to `sbx create` as a bare
-  `-e OP_SERVICE_ACCOUNT_TOKEN`, never as a value on a command line or in
-  any output; notes go to stderr
+- API keys and secrets for agents: sbx custom secrets
+  (`sbx secret set-custom`), which keep each key on the host and give the
+  sandbox a placeholder: [docs/secrets.md](docs/secrets.md), plan D13 and
+  phase 16. sbx-tools passes no secrets of its own: never add
+  `OP_SERVICE_ACCOUNT_TOKEN` (or any token) to `sbx create`, and don't
+  bring `op` or the 1Password hosts back into the kits. `--no-op-token` is
+  kept only as an ignored flag that prints a note
 - any Dockerfile or base image change: [docs/image-size.md](docs/image-size.md)
 - CI, tags, versions, releases: [docs/release-workflow.md](docs/release-workflow.md)
 - the website (`website/`, Astro and Tailwind, deployed to https://sbxtools.dev

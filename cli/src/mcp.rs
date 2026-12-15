@@ -958,9 +958,8 @@ impl Server {
         }
         // No MCP servers in a delegated sandbox: it can't attach this
         // server and start more sandboxes. Made the way `sbx-tools run`
-        // makes it: host config staged and mounted, mise kit, 1Password
-        // token; then, for sbx's own agents, the config copied in and the
-        // MCP servers merged.
+        // makes it: host config staged and mounted, mise kit; then, for
+        // sbx's own agents, the config copied in and the MCP servers merged.
         let r = RunArgs {
             name: Some(name.to_string()),
             paths: vec![ws.display().to_string()],

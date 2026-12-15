@@ -85,7 +85,8 @@ these pages. Read the one for the part you change:
 - [mise kit](https://github.com/ricardodantas/sbx-tools/blob/main/docs/kits/mise.md),
   [omp template](https://github.com/ricardodantas/sbx-tools/blob/main/docs/templates/omp.md),
   [agy template](https://github.com/ricardodantas/sbx-tools/blob/main/docs/templates/agy.md)
-- [1Password in the sandbox](https://github.com/ricardodantas/sbx-tools/blob/main/docs/1password.md)
+- [API keys for agents](https://github.com/ricardodantas/sbx-tools/blob/main/docs/secrets.md):
+  sbx custom secrets, and why `op` no longer runs in the sandbox
 - [Releases and CI](https://github.com/ricardodantas/sbx-tools/blob/main/docs/release-workflow.md)
 - [Website plan](https://github.com/ricardodantas/sbx-tools/blob/main/docs/website-plan.md):
   this site, including these docs

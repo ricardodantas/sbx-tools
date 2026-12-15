@@ -11,8 +11,8 @@ default, its rules file with `--sync rules`. An agent gets its own config,
 never another agent's: Codex gets what is in `~/.codex` and
 `~/.agents/skills`, not what Claude Code has.
 
-Every agent also gets the [mise kit](/docs/guides/mise-kit/) and your
-[1Password token](/docs/guides/1password/).
+Every agent also gets the [mise kit](/docs/guides/mise-kit/). API keys
+reach any agent as [sbx custom secrets](/docs/guides/secrets/).
 [Config sync](/docs/guides/config-sync/) explains how the copy works and
 what never leaves the host.
 

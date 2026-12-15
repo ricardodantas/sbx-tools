@@ -17,9 +17,9 @@ sandboxed agent works like the one on your machine:
 - **Agents work together.** An agent in one sandbox can hand a task to
   another agent (omp, agy, claude, codex, copilot and the rest of sbx's
   agents) in a sandbox of its own and get the answer back.
-- **1Password in the sandbox.** Agents run `op` with a service account
-  token that `sbx-tools run` passes in, so CLIs such as `hcloud` get the
-  keys they need.
+- **API keys the agent never sees.** With sbx's
+  [custom secrets](/docs/guides/secrets/), CLIs such as `hcloud` use your
+  keys while the sandbox only holds a placeholder.
 - **Projects remember their setup.** `sbx-tools init` writes an
   `sbxenv.yaml` with the agent and kits for the project.
 
@@ -60,7 +60,7 @@ brings. Add `--dry-run` to see the `sbx` commands first.
 | `mise` | kit (mixin) | Adds mise and a baked toolchain to any sandbox. See [the mise kit](/docs/guides/mise-kit/). |
 | `omp` | template (workload) | Runs Oh My Pi, with `agy` installed too, and your host omp and agy config. |
 | `agy` | template (workload) | Runs the Google Antigravity CLI with your host agy config. |
-| `sbx-tools` | CLI | Starts any sbx agent, and the two templates, with your host config; sets up your shell and `sbx`, writes `sbxenv.yaml` files, passes a 1Password token in, and runs a host-side MCP server that lets agents hand tasks to each other. |
+| `sbx-tools` | CLI | Starts any sbx agent, and the two templates, with your host config; sets up your shell and `sbx`, writes `sbxenv.yaml` files, and runs a host-side MCP server that lets agents hand tasks to each other. |
 
 A *template* is a **workload kit**: it decides which agent starts. A *kit*
 is a **mixin**: an overlay you add with `--kit`. Neither is

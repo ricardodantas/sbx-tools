@@ -62,8 +62,8 @@ give them an API key (`sbx secret set anthropic`) or another provider.
 Notes per agent:
 
 - **Every agent** gets the sandbox `sbx-tools run` makes: your host
-  skills, subagents and MCP servers for that agent, the mise kit and your
-  1Password token, with `--static-mcp none` (no sbx gateway, so no way to
+  skills, subagents and MCP servers for that agent and the mise kit, with
+  `--static-mcp none` (no sbx gateway, so no way to
   reach this server and start more sandboxes). A server that runs
   `sbx-tools` is never copied in.
 - **cursor** loads an MCP server you added only once it is approved

@@ -24,8 +24,7 @@ fake_home() {
 }
 
 # A fake sbx that logs each call; `inspect` succeeds when $T/exists is
-# there and prints it (sbx's JSON, with the sandbox's workspace). `create`
-# writes the OP_SERVICE_ACCOUNT_TOKEN it inherited to $T/create-token.
+# there and prints it (sbx's JSON, with the sandbox's workspace).
 # `exec [-i] NAME CMD...` runs CMD here, with $T/sb as the sandbox's home
 # and the sandbox's staging folder as /run/host-config (none when
 # $T/no-mount is there: a sandbox sbx-tools didn't make).
@@ -34,7 +33,6 @@ fake_sbx() {
 #!/bin/sh
 printf '%s\n' "\$*" >> "$T/calls"
 [ "\$1" = inspect ] && { [ -f "$T/exists" ] || exit 1; cat "$T/exists"; exit 0; }
-[ "\$1" = create ] && printf '%s' "\${OP_SERVICE_ACCOUNT_TOKEN-unset}" > "$T/create-token"
 if [ "\$1" = exec ]; then
   shift; [ "\$1" = -i ] && shift
   n="\$1"; shift
@@ -48,7 +46,8 @@ SH
 }
 
 # OP_TOKEN: the OP_SERVICE_ACCOUNT_TOKEN sbx-tools runs with (unset when
-# empty, whatever the environment running the tests has).
+# empty, whatever the environment running the tests has). sbx-tools must
+# never pass it into a sandbox.
 OP_TOKEN=
 kits() {
   (cd "$T/ws/My Project" && env -u OP_SERVICE_ACCOUNT_TOKEN ${OP_TOKEN:+OP_SERVICE_ACCOUNT_TOKEN="$OP_TOKEN"} \
@@ -379,11 +378,11 @@ test_run_dry_run_shows_the_sync_without_running_it() {
   assert_not_contains "$T/calls" "exec "
 }
 
-test_run_shell_gets_mise_and_token_but_no_config() {
+test_run_shell_gets_mise_but_no_config() {
   fake_home; fake_sbx
   OP_TOKEN="$DUMMY_TOKEN" kits run shell 2> "$T/err"
   c="$T/calls"
-  assert_contains "$c" "create --name shell-my-project -e OP_SERVICE_ACCOUNT_TOKEN --kit ghcr.io/ricardodantas/sbx-tools/mise:1 shell ."
+  assert_contains "$c" "create --name shell-my-project --kit ghcr.io/ricardodantas/sbx-tools/mise:1 shell ."
   assert_not_contains "$c" host-config
   assert_not_contains "$c" "exec "
   assert_no_file "$T/cache/sbx-tools/shell-my-project"
@@ -584,64 +583,48 @@ test_run_refuses_a_cache_folder_link() {
 # A dummy 1Password service account token: never a real one.
 DUMMY_TOKEN='ops_DUMMY-TOKEN-0123456789'
 
-# The token goes in as a bare -e KEY: sbx reads the value from the
-# environment it inherits, so it is on no command line and in no output.
-test_run_passes_op_token_by_name_only() {
+# sbx-tools no longer passes a 1Password token into sandboxes (API keys
+# go in as sbx custom secrets, docs/secrets.md): one in its environment
+# stays out of every sbx call, output and staged file.
+test_run_never_passes_an_op_token() {
   fake_home; fake_sbx
   OP_TOKEN="$DUMMY_TOKEN" kits run omp -e FOO=1 > "$T/out" 2> "$T/err"
-  assert_contains "$T/calls" "create --name omp-my-project -e FOO=1 -e OP_SERVICE_ACCOUNT_TOKEN --kit "
-  assert_eq "$(grep -c OP_SERVICE_ACCOUNT_TOKEN "$T/calls")" 1
-  assert_eq "$(cat "$T/create-token")" "$DUMMY_TOKEN"
-  assert_contains "$T/err" "sbx-tools: passing OP_SERVICE_ACCOUNT_TOKEN into the sandbox (--no-op-token to skip)"
-  assert_not_contains "$T/out" OP_SERVICE_ACCOUNT_TOKEN
+  assert_contains "$T/calls" "create --name omp-my-project -e FOO=1 --kit "
+  assert_not_contains "$T/calls" OP_SERVICE_ACCOUNT_TOKEN
+  assert_not_contains "$T/err" OP_SERVICE_ACCOUNT_TOKEN
   ! grep -rqF -- DUMMY-TOKEN "$T/calls" "$T/out" "$T/err" "$T/cache" || fail "the token value leaked"
 }
 
-test_run_dry_run_shows_the_token_flag_without_the_value() {
+test_run_dry_run_has_no_op_token_flag() {
   fake_home; fake_sbx
   OP_TOKEN="$DUMMY_TOKEN" kits run omp --dry-run > "$T/out" 2> "$T/err"
-  assert_contains "$T/out" "'-e' 'OP_SERVICE_ACCOUNT_TOKEN' '--kit'"
-  ! grep -qF -- DUMMY-TOKEN "$T/out" "$T/err" || fail "the token value leaked"
+  assert_contains "$T/out" "'create' '--name' 'omp-my-project' '--kit'"
+  assert_not_contains "$T/out" OP_SERVICE_ACCOUNT_TOKEN
 }
 
-test_run_without_op_token_passes_none() {
+# --no-op-token stays accepted so old scripts keep working: it changes
+# nothing and says so once on stderr.
+test_run_no_op_token_is_ignored_with_a_note() {
   fake_home; fake_sbx
-  kits run omp 2> "$T/err"
-  assert_not_contains "$T/calls" OP_SERVICE_ACCOUNT_TOKEN
-  assert_not_contains "$T/err" OP_SERVICE_ACCOUNT_TOKEN
-  assert_eq "$(cat "$T/create-token")" unset
-}
-
-test_run_with_empty_op_token_passes_none() {
-  fake_home; fake_sbx
-  (cd "$T/ws/My Project" && OP_SERVICE_ACCOUNT_TOKEN='' HOME="$T/home" XDG_CACHE_HOME="$T/cache" \
-    SBX_BIN="$T/sbx" "$SCRIPT" run omp 2> "$T/err")
-  assert_not_contains "$T/calls" OP_SERVICE_ACCOUNT_TOKEN
-  assert_not_contains "$T/err" OP_SERVICE_ACCOUNT_TOKEN
-}
-
-test_run_no_op_token_skips_it() {
-  fake_home; fake_sbx
-  OP_TOKEN="$DUMMY_TOKEN" kits run omp --no-op-token 2> "$T/err"
-  assert_not_contains "$T/calls" OP_SERVICE_ACCOUNT_TOKEN
+  OP_TOKEN="$DUMMY_TOKEN" kits run omp --no-op-token > "$T/out" 2> "$T/err"
+  assert_contains "$T/calls" "create --name omp-my-project --kit "
   assert_not_contains "$T/calls" no-op-token
-  assert_not_contains "$T/err" OP_SERVICE_ACCOUNT_TOKEN
+  assert_not_contains "$T/calls" OP_SERVICE_ACCOUNT_TOKEN
+  assert_eq "$(grep -c 'no longer passes a 1Password token' "$T/err")" 1
+  assert_not_contains "$T/out" "1Password"
 }
 
-test_run_keeps_an_op_token_the_user_passes() {
+test_run_without_no_op_token_prints_no_note() {
   fake_home; fake_sbx
-  OP_TOKEN="$DUMMY_TOKEN" kits run omp -e OP_SERVICE_ACCOUNT_TOKEN=other 2> "$T/err"
-  assert_contains "$T/calls" "create --name omp-my-project -e OP_SERVICE_ACCOUNT_TOKEN=other --kit "
-  assert_eq "$(grep -o OP_SERVICE_ACCOUNT_TOKEN "$T/calls" | wc -l | tr -d ' ')" 1
-  assert_not_contains "$T/err" "passing OP_SERVICE_ACCOUNT_TOKEN"
+  OP_TOKEN="$DUMMY_TOKEN" kits run omp 2> "$T/err"
+  assert_not_contains "$T/err" "1Password"
 }
 
-test_run_existing_sandbox_keeps_its_op_token() {
+test_run_existing_sandbox_gets_no_op_token_note() {
   fake_home; fake_sbx; exists "$T/ws/My Project"
   OP_TOKEN="$DUMMY_TOKEN" kits run omp 2> "$T/err"
   assert_not_contains "$T/calls" create
-  assert_contains "$T/err" "omp-my-project exists, so it keeps the OP_SERVICE_ACCOUNT_TOKEN it was created with"
-  assert_not_contains "$T/err" DUMMY-TOKEN
+  assert_not_contains "$T/err" OP_SERVICE_ACCOUNT_TOKEN
 }
 
 run_tests
