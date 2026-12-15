@@ -354,7 +354,10 @@ host. Servers on a private network (a tailnet host) stay unreachable.
 
 The templates' entrypoint (`ENTRYPOINT ["sbx-launch", "omp"]`, or `agy`).
 Source: `shared/bin/sbx-launch`, copied into each template by
-`scripts/sync-shared`. On every start it:
+`scripts/sync-shared`. `omp` and `agy` on `PATH` run it too: they are links
+to `sbx-agent`, which starts `sbx-launch AGENT ...` with
+`SBX_LAUNCH_SYNC=once`, so `sbx exec NAME omp` gets the same setup
+([details](templates/omp.md#sbx-exec)). On every start it:
 
 1. Exports the `KEY=VALUE` lines in `/etc/sbx/agent.env`, which the
    template's install hooks write. A variable already set wins.
@@ -362,8 +365,19 @@ Source: `shared/bin/sbx-launch`, copied into each template by
    sandbox's own config.
 3. Registers sbx's MCP gateway (below).
 4. Restores sign-ins from the auth store (below).
-5. Runs the agent in the foreground. Every 30 seconds
-   (`SBX_AUTH_INTERVAL`) and on exit it saves sign-ins back to the store.
+5. Runs the agent in the foreground, with `SBX_LAUNCHED=1`. Every 30
+   seconds (`SBX_AUTH_INTERVAL`) and on exit it saves sign-ins back to the
+   store.
+
+Steps 2 to 4 hold a lock (`flock` on `/tmp/sbx-launch-<uid>/lock`), and
+so does each save, so launches side by side (an `sbx exec` session next to
+the entrypoint's) never run over each other. With `SBX_LAUNCH_SYNC=once`
+step 2 is skipped when a sync already ran since the sandbox started (same
+boot id); the entrypoint's default, `always`, syncs every time. With
+`SBX_LAUNCHED` set, `sbx-launch` only runs its command, and `sbx-agent`
+runs the real binary from `/usr/local/libexec/sbx-tools/`, so the agent,
+`omp auth export` and `import`, and anything the agent starts never set up
+again.
 
 ### `sbx-config-sync`
 

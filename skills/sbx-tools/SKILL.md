@@ -58,6 +58,9 @@ https://sbxtools.dev/docs/reference/agents/.
   start it with `--approve-mcps`). opencode: after a run that changed its
   servers, `sbx exec NAME opencode service restart`.
 - Agent arguments go after `--`: `sbx run omp -- --model sonnet`.
+- omp and agy sandboxes: `sbx exec -it NAME omp` (or `agy`) opens another
+  session with the same sign-ins, config and MCP gateway as `sbx run`, and
+  `sbx exec NAME omp -p "TASK"` runs one task headless.
 - Options before `--`: `--name NAME`, `--no-mise` (leave out the mise kit),
   `--sync LIST` (comma list of `skills`, `agents`, `mcp`, `rules`, or
   `none`; default `skills,agents,mcp`, or `SBX_TOOLS_SYNC`; `rules` adds

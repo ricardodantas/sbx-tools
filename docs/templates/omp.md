@@ -21,13 +21,22 @@ $ sbx run ghcr.io/ricardodantas/sbx-tools/omp:1   # plain sbx: works, but no hos
 [config-sync.md](../config-sync.md#host-side-sbx-tools-run-ompagy). It adds
 the [`mise` kit](../kits/mise.md) unless you pass `--no-mise`.
 
+`sbx exec` into the sandbox gets the same setup as the entrypoint (see
+[`sbx exec`](#sbx-exec)):
+
+```console
+$ sbx exec -it omp-myproject omp             # a second omp session
+$ sbx exec omp-myproject omp -p "fix the failing test"
+$ sbx exec omp-myproject agy --version
+```
+
 ## Files
 
 ```text
 templates/omp/
   omp.yaml              descriptor: kind workload
   omp.dockerfile        shared base + one layer per agent
-  bin/                  sbx-launch, sbx-config-sync (copies of shared/bin/)
+  bin/                  sbx-launch, sbx-agent, sbx-config-sync (copies of shared/bin/)
   etc/sbx/auth-files    sign-ins sbx-launch keeps in the auth store
 ```
 
@@ -53,6 +62,10 @@ drifts.
   copies agy, then omp, each in its own layer, then `bin/` and `etc/`.
   Neither binary is stripped (omp is a Bun single-file build; stripping
   breaks it).
+- The binaries go in `/usr/local/libexec/sbx-tools/`. `/usr/local/bin/omp`
+  and `/usr/local/bin/agy` are links to `sbx-agent` (see
+  [`sbx exec`](#sbx-exec)); each link is made in the `fetch` stage and
+  lands in the same layer as its binary.
 - `etc/` is copied without `--chmod`: buildkit applies that mode to the
   parent folders it creates too, which made `/etc/sbx` unreadable.
 
@@ -82,6 +95,40 @@ Size: 290 MB (amd64) and 278 MB (arm64) compressed, budget 320 MB. See
 
 The entrypoint is `sbx-launch omp`; what it does is in
 [config-sync.md](../config-sync.md#sbx-launch).
+
+## `sbx exec`
+
+`sbx exec SANDBOX omp ...` runs a command, not the entrypoint. Until plan
+phase 17, `omp` there was the bare binary: no Anthropic placeholder
+(`/etc/sbx/agent.env` and the proxy check live in `sbx-launch`), no synced
+config, no `sbx-gateway` MCP entry and no restored sign-ins, so `omp -p`
+stopped with "No default model selected".
+
+Now `omp` and `agy` on `PATH` are links to `sbx-agent`
+(`shared/bin/sbx-agent`), which runs `sbx-launch omp ...` (or `agy`) with
+`SBX_LAUNCH_SYNC=once`:
+
+- **Same setup.** The env file and proxy check, the MCP gateway, sign-in
+  restore and the sign-in saver, as for the entrypoint. Interactive
+  (`sbx exec -it`) and headless calls both work; the exit code is the
+  agent's.
+- **Config sync once per boot.** With `once`, `sbx-launch` skips the sync
+  when one already ran since the sandbox started (the boot id in
+  `/tmp/sbx-launch-<uid>/synced`). The entrypoint keeps syncing on every
+  start. A sync of a large staging folder takes seconds (6 s for 6,000
+  files), so a second `omp` beside a running session starts in under a
+  second.
+- **No recursion.** `sbx-launch` runs the agent with `SBX_LAUNCHED=1`.
+  With it set, `sbx-agent` runs the real binary in
+  `/usr/local/libexec/sbx-tools/`: the agent itself, `sbx-launch`'s
+  `omp auth export` and `import`, and anything the agent starts. A
+  `sbx-launch` started inside another only runs its command.
+- **Sessions side by side.** The setup and each save hold a lock
+  (`flock` on `/tmp/sbx-launch-<uid>/lock`), so an `sbx exec` session and
+  the entrypoint's session never sync, restore or save over each other.
+  Both savers copy the same files to the same store.
+- The delegation server (`sbx-tools mcp`) still runs `sbx-launch omp -p`,
+  which works with images from before and after this change.
 
 ## Anthropic access
 
@@ -150,3 +197,9 @@ From the plan (phases 2.5 and 2.6), in a real sandbox:
 - With no `--with-credentials`, remote MCP servers answer `401`: their
   tokens stayed on the host.
 - The image is under its budget on both platforms.
+
+From phase 17, in a sandbox built from the local template:
+`sbx exec NAME omp -p` answers with the sbx Anthropic placeholder, synced
+MCP servers and `sbx-gateway`; a second exec skips the sync; an
+`sbx exec -it` TUI session starts signed in beside a running
+`sbx-launch omp` session; `agy --version` works through the link.

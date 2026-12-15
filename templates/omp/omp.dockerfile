@@ -50,22 +50,26 @@ RUN set -eux; \
       arm64) a=arm64; omp_sum=$OMP_SHA256_ARM64; agy_sum=$AGY_SHA256_ARM64 ;; \
       *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
     esac; \
-    mkdir -p /out/omp /out/agy; \
-    curl -fsSL -o /out/omp/omp "https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/omp-linux-${a}"; \
-    echo "${omp_sum}  /out/omp/omp" | sha256sum -c -; \
+    for t in omp agy; do mkdir -p "/out/$t/libexec/sbx-tools" "/out/$t/bin"; done; \
+    curl -fsSL -o /out/omp/libexec/sbx-tools/omp "https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/omp-linux-${a}"; \
+    echo "${omp_sum}  /out/omp/libexec/sbx-tools/omp" | sha256sum -c -; \
     curl -fsSL -o /tmp/agy.tgz "https://github.com/google-antigravity/antigravity-cli/releases/download/${AGY_VERSION}/agy_cli_linux_${a}.tar.gz"; \
     echo "${agy_sum}  /tmp/agy.tgz" | sha256sum -c -; \
     tar -xzf /tmp/agy.tgz -C /tmp antigravity; \
-    mv /tmp/antigravity /out/agy/agy; \
+    mv /tmp/antigravity /out/agy/libexec/sbx-tools/agy; \
     rm -f /tmp/agy.tgz; \
-    chmod 0755 /out/*/*
+    chmod 0755 /out/*/libexec/sbx-tools/*; \
+    ln -s sbx-agent /out/omp/bin/omp; \
+    ln -s sbx-agent /out/agy/bin/agy
 
 FROM base
 ARG KIT_VERSION
 # One layer per agent, least often changed first. These are single-file
-# builds (omp is Bun): stripping them would break them.
-COPY --from=fetch /out/agy/ /usr/local/bin/
-COPY --from=fetch /out/omp/ /usr/local/bin/
+# builds (omp is Bun): stripping them would break them. The binaries go in
+# /usr/local/libexec/sbx-tools; /usr/local/bin/omp and agy link to
+# sbx-agent, which runs them through sbx-launch (`sbx exec SANDBOX omp`).
+COPY --from=fetch /out/agy/ /usr/local/
+COPY --from=fetch /out/omp/ /usr/local/
 COPY --chmod=0755 bin/ /usr/local/bin/
 # No --chmod here: buildkit applies it to the parent folders it creates too,
 # which made /etc/sbx unreadable. Files keep their checked-in mode (0644).

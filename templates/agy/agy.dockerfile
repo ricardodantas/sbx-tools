@@ -47,16 +47,19 @@ RUN set -eux; \
     esac; \
     curl -fsSL -o /tmp/agy.tgz "https://github.com/google-antigravity/antigravity-cli/releases/download/${AGY_VERSION}/agy_cli_linux_${a}.tar.gz"; \
     echo "${sum}  /tmp/agy.tgz" | sha256sum -c -; \
-    mkdir -p /out/agy; \
+    mkdir -p /out/agy/libexec/sbx-tools /out/agy/bin; \
     tar -xzf /tmp/agy.tgz -C /tmp antigravity; \
-    mv /tmp/antigravity /out/agy/agy; \
-    chmod 0755 /out/agy/agy; \
+    mv /tmp/antigravity /out/agy/libexec/sbx-tools/agy; \
+    chmod 0755 /out/agy/libexec/sbx-tools/agy; \
+    ln -s sbx-agent /out/agy/bin/agy; \
     rm -f /tmp/agy.tgz
 
 FROM base
 # Set from the descriptor's `version` arg.
 ARG KIT_VERSION
-COPY --from=fetch /out/agy/ /usr/local/bin/
+# The binary goes in /usr/local/libexec/sbx-tools; /usr/local/bin/agy links
+# to sbx-agent, which runs it through sbx-launch (`sbx exec SANDBOX agy`).
+COPY --from=fetch /out/agy/ /usr/local/
 COPY --chmod=0755 bin/ /usr/local/bin/
 # No --chmod here: buildkit applies it to the parent folders it creates too,
 # which made /etc/sbx unreadable. Files keep their checked-in mode (0644).

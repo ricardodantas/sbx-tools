@@ -21,7 +21,7 @@ $ sbx run ghcr.io/ricardodantas/sbx-tools/agy:1   # plain sbx: works, but no hos
 templates/agy/
   agy.yaml              descriptor: kind workload
   agy.dockerfile        shared base + the agy layer
-  bin/                  sbx-launch, sbx-config-sync (copies of shared/bin/)
+  bin/                  sbx-launch, sbx-agent, sbx-config-sync (copies of shared/bin/)
   etc/sbx/auth-files    sign-ins sbx-launch keeps in the auth store
 ```
 
@@ -42,8 +42,13 @@ for [`omp`](omp.md#files).
 | Size (amd64 / arm64), budget | 290 / 278 MB, 320 MB | 154 / 145 MB, 250 MB |
 
 Everything else is shared: the base image digest, `sbx-config-sync`,
-`sbx-launch`, the `/home/agent/.sbx-auth` host mount and the `sbx-tools`
-flags. A fix in `shared/` reaches both templates.
+`sbx-launch`, `sbx-agent`, the `/home/agent/.sbx-auth` host mount and the
+`sbx-tools` flags. A fix in `shared/` reaches both templates.
+
+The binary is in `/usr/local/libexec/sbx-tools/agy`, and
+`/usr/local/bin/agy` links to `sbx-agent`, so `sbx exec NAME agy ...` goes
+through `sbx-launch` like the entrypoint (config sync once per boot); see
+[`sbx exec` in the omp doc](omp.md#sbx-exec).
 
 The descriptor's install hook, run as root, makes `~/.sbx-auth` and
 `~/.gemini` owned by `agent`. agy is installed from
@@ -78,4 +83,5 @@ sign-in instead, pass `--with-credentials`; see
 
 From the plan (phase 3), in a real sandbox: `sbx run agy` starts agy with
 the synced config and host paths rewritten, and a sign-in saved in one
-sandbox was restored in a second one.
+sandbox was restored in a second one. Phase 17: `sbx exec NAME agy
+--version` goes through `sbx-launch` and registers `sbx-gateway`.
