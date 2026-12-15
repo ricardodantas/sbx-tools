@@ -92,8 +92,13 @@ $ cd ../sbx-wt-<topic>
   `target/` are never shared.
 - The stash stack is shared by every worktree. Set work aside with a WIP
   commit, not a bare `git stash`.
-- Once the branch is merged, remove the worktree (`git worktree remove`)
-  and delete the branch.
+- Once the branch is merged, clean up what the task made: remove the
+  worktree (`git worktree remove`) and delete the branch, local and remote;
+  `sbx rm` each throwaway sandbox it created, with its staging folder in
+  `~/.cache/sbx-tools/<name>`; delete its scratch and `/tmp` files (logs,
+  separate `CARGO_TARGET_DIR`s, throwaway `MISE_DATA_DIR`s). Done when
+  `git worktree list` shows only the main checkout. Leave sandboxes and
+  files the task didn't create.
 
 ## Kit authoring gotchas
 
