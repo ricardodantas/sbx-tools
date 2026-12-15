@@ -82,8 +82,10 @@ export function homeMarkdown(): string {
     footer.columns
       .map((col) => [`### ${col.heading}`, col.links.map((l) => `- [${l.label}](${absolute(l.href)})`).join("\n")].join("\n\n"))
       .join("\n\n"),
+    "### For agents",
+    [...footer.agentLinks.map((l) => `- [${l.label}](${absolute(l.href)})`), `- ${footer.author.prefix} [${footer.author.label}](${footer.author.href})`].join("\n"),
 
-    `---\n\n${site.licenseLine}`,
+    `---\n\n${site.licenseLine.replace(footer.license.label, `[${footer.license.label}](${footer.license.href})`)}`,
   ];
   return `${parts.join("\n\n")}\n`;
 }

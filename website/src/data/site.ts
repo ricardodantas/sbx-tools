@@ -210,27 +210,32 @@ export const footer = {
     {
       heading: "Install",
       links: [
+        { label: "Source", href: REPO_URL },
         { label: "install.sh", href: `${BLOB}/install.sh` },
         { label: "crates.io", href: "https://crates.io/crates/sbx-tools" },
         { label: "Releases", href: `${REPO_URL}/releases` },
         { label: "Agent skill", href: `${BLOB}/skills/sbx-tools/SKILL.md` },
       ],
     },
-    {
-      heading: "Project",
-      links: [
-        { label: "Source", href: REPO_URL },
-        // The home page's Markdown twin (D-W15), for agents that read the footer.
-        { label: "For agents", href: pages.home.markdownPath },
-        // The site index and every page in one file, for agents (D-W16).
-        { label: "llms.txt", href: "/llms.txt" },
-        { label: "llms-full.txt", href: "/llms-full.txt" },
-        { label: "Apache-2.0", href: `${BLOB}/LICENSE` },
-        { label: "Ricardo Dantas", href: site.author.url },
-      ],
-    },
   ],
-} as const satisfies { columns: readonly { heading: string; links: readonly Link[] }[] };
+  /** Links the word that starts site.licenseLine. */
+  license: { label: "Apache-2.0", href: `${BLOB}/LICENSE` },
+  /** The bottom row's right end, on one line after the license line. */
+  agentLinks: [
+    // The home page's Markdown twin (D-W15), for agents that read the footer.
+    { label: "For agents", href: pages.home.markdownPath },
+    // The site index and every page in one file, for agents (D-W16).
+    { label: "llms.txt", href: "/llms.txt" },
+    { label: "llms-full.txt", href: "/llms-full.txt" },
+  ],
+  /** "by Ricardo Dantas", with only the name linked. */
+  author: { prefix: "by", label: site.author.name, href: site.author.url },
+} as const satisfies {
+  columns: readonly { heading: string; links: readonly Link[] }[];
+  license: Link;
+  agentLinks: readonly Link[];
+  author: Link & { prefix: string };
+};
 
 /** Raw files in the repo that llms.txt also points agents at (D-W16, D-W24). */
 export const agentDocs = [
