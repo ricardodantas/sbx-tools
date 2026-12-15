@@ -1,6 +1,13 @@
 ---
 import Logo from "./Logo.astro";
 import { footer, site } from "../data/site";
+
+// The license line starts with the license's name, which links to LICENSE;
+// fail the build rather than drop the link if the wording ever changes.
+if (!site.licenseLine.startsWith(footer.license.label)) {
+  throw new Error(`site.licenseLine must start with "${footer.license.label}"`);
+}
+const licenseRest = site.licenseLine.slice(footer.license.label.length);
 ---
 
 <footer class="pt-3xl pb-2xl">
@@ -28,6 +35,22 @@ import { footer, site } from "../data/site";
         ))
       }
     </div>
-    <p class="muted text-xs border-t border-rule pt-lg">{site.licenseLine}</p>
+    <div class="foot-base muted text-xs border-t border-rule pt-lg">
+      <p><a href={footer.license.href}>{footer.license.label}</a>{licenseRest}</p>
+      <nav aria-label="For agents and author">
+        <ul>
+          {
+            footer.agentLinks.map((link) => (
+              <li>
+                <a href={link.href}>{link.label}</a>
+              </li>
+            ))
+          }
+          <li>
+            {footer.author.prefix} <a href={footer.author.href}>{footer.author.label}</a>
+          </li>
+        </ul>
+      </nav>
+    </div>
   </div>
 </footer>
