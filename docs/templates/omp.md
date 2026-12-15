@@ -30,6 +30,10 @@ $ sbx exec omp-myproject omp -p "fix the failing test"
 $ sbx exec omp-myproject agy --version
 ```
 
+Only sandboxes made from an image released after this change (omp 1.7.0
+or later) have it. In an older sandbox, `sbx exec -it NAME sbx-launch omp`
+does the same, or `sbx rm` it and run again.
+
 ## Files
 
 ```text
@@ -115,7 +119,7 @@ Now `omp` and `agy` on `PATH` are links to `sbx-agent`
 - **Config sync once per boot.** With `once`, `sbx-launch` skips the sync
   when one already ran since the sandbox started (the boot id in
   `/tmp/sbx-launch-<uid>/synced`). The entrypoint keeps syncing on every
-  start. A sync of a large staging folder takes seconds (6 s for 6,000
+  start. `sbx exec NAME env SBX_LAUNCH_SYNC=always omp` forces a copy. A sync of a large staging folder takes seconds (6 s for 6,000
   files), so a second `omp` beside a running session starts in under a
   second.
 - **No recursion.** `sbx-launch` runs the agent with `SBX_LAUNCHED=1`.
@@ -126,7 +130,12 @@ Now `omp` and `agy` on `PATH` are links to `sbx-agent`
 - **Sessions side by side.** The setup and each save hold a lock
   (`flock` on `/tmp/sbx-launch-<uid>/lock`), so an `sbx exec` session and
   the entrypoint's session never sync, restore or save over each other.
-  Both savers copy the same files to the same store.
+  Both savers copy the same files to the same store. The programs the
+  setup runs get the lock fds closed, so one that leaves a process behind
+  can't keep the lock.
+- **Stdin goes to the agent.** The setup's programs read `/dev/null`, so
+  `cat notes.md | sbx exec -i NAME omp -p "summarize"` hands the input to
+  omp.
 - The delegation server (`sbx-tools mcp`) still runs `sbx-launch omp -p`,
   which works with images from before and after this change.
 

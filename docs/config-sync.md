@@ -373,7 +373,11 @@ Steps 2 to 4 hold a lock (`flock` on `/tmp/sbx-launch-<uid>/lock`), and
 so does each save, so launches side by side (an `sbx exec` session next to
 the entrypoint's) never run over each other. With `SBX_LAUNCH_SYNC=once`
 step 2 is skipped when a sync already ran since the sandbox started (same
-boot id); the entrypoint's default, `always`, syncs every time. With
+boot id); the entrypoint's default, `always`, syncs every time
+(`sbx exec NAME env SBX_LAUNCH_SYNC=always omp` forces it from an exec).
+The programs the setup and saves run get the lock fds closed and stdin
+from `/dev/null`, so a leftover process can't keep the lock and input
+piped into `sbx exec -i NAME omp` reaches the agent. With
 `SBX_LAUNCHED` set, `sbx-launch` only runs its command, and `sbx-agent`
 runs the real binary from `/usr/local/libexec/sbx-tools/`, so the agent,
 `omp auth export` and `import`, and anything the agent starts never set up

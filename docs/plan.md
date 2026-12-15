@@ -1304,6 +1304,23 @@ entrypoint, `sbx-launch`, which `sbx exec` doesn't run.
   `flock` (it passed in the sandbox, failed there with the lock removed,
   and is skipped on macOS).
 
+- [x] **17.2** Review follow-ups.
+
+  *Result:* the programs `sbx-launch` runs before the agent and in saves
+  (`sbx-config-sync`, `omp auth import/export`, `curl`, `jq`, `mktemp`,
+  `cp`) run with fds 8 and 9 closed, so one that leaves a process behind
+  can't hold the lock for later launches, and (all but `cp`) with stdin
+  from `/dev/null`, so `cat f | sbx exec -i NAME omp -p ...` reaches omp
+  (before, `sbx-config-sync` and `omp auth import` could read it, and
+  `omp auth import` ran inside a loop reading the auth-files list). Tests
+  `test_children_do_not_inherit_the_lock_fds`,
+  `test_piped_stdin_reaches_the_agent` and
+  `test_piped_stdin_reaches_the_agent_through_the_shim` fail on 17.1 and
+  pass now; `test_lingering_child_does_not_hold_the_lock` needs a real
+  `flock`. Docs: `sbx exec NAME omp|agy` needs a sandbox made from omp or
+  agy 1.7.0 or later; older ones use `sbx exec -it NAME sbx-launch omp`;
+  `SBX_LAUNCH_SYNC=always` forces a config copy from an exec.
+
 ## Lessons carried over from `sandbox-dev`
 
 `sandbox-dev` was the first attempt: one big image (Homebrew + mise + every

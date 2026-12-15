@@ -245,6 +245,47 @@ test_takes_the_lock_for_setup_and_saves() {
   assert_eq "$(tail -n 1 "$T/events")" "flock -w 120 8"
 }
 
+# Children run with the lock fds closed, so one that leaves a process
+# behind can't hold the lock. A fake flock makes sbx-launch open them here.
+test_children_do_not_inherit_the_lock_fds() {
+  setup
+  printf '#!/bin/sh\n' > "$T/bin/flock"; chmod +x "$T/bin/flock"
+  printf '#!/bin/sh\n{ : >&9; } 2>/dev/null && echo "sync has fd 9" >> "%s/events"\nexit 0\n' "$T" > "$T/bin/fake-sync"
+  cat > "$T/bin/omp" <<SH
+#!/bin/sh
+{ : >&8; } 2>/dev/null && echo "omp \$2 has fd 8" >> "$T/events"
+{ : >&9; } 2>/dev/null && echo "omp \$2 has fd 9" >> "$T/events"
+exit 0
+SH
+  chmod +x "$T/bin/omp"
+  echo creds > "$T/store/omp-auth.json"
+  launch true
+  assert_not_contains "$T/events" "has fd"
+}
+
+# With a real flock (Linux), a sync that leaves a process running doesn't
+# keep the next launch waiting.
+test_lingering_child_does_not_hold_the_lock() {
+  command -v flock >/dev/null 2>&1 || { echo "    (no flock here; skipped)"; return 0; }
+  setup
+  printf '#!/bin/sh\nsleep 5 >/dev/null 2>&1 &\necho synced >> "%s/events"\n' "$T" > "$T/bin/fake-sync"
+  chmod +x "$T/bin/fake-sync"
+  launch true
+  SBX_LOCK_WAIT=1 launch true 2> "$T/err"
+  assert_not_contains "$T/err" "lock still busy"
+}
+
+# Setup steps don't read stdin: input piped into `sbx exec -i NAME omp`
+# reaches the agent.
+test_piped_stdin_reaches_the_agent() {
+  setup; fake_omp
+  printf '#!/bin/sh\ncat > "%s/sync-stdin"\n' "$T" > "$T/bin/fake-sync"
+  echo creds > "$T/store/omp-auth.json"
+  printf 'piped input\n' | launch sh -c 'cat > "$0/seen"' "$T"
+  assert_eq "$(cat "$T/seen")" "piped input"
+  assert_eq "$(cat "$T/sync-stdin")" ""
+}
+
 # With a real flock (Linux), two launches at once never sync together.
 test_concurrent_launches_do_not_sync_together() {
   command -v flock >/dev/null 2>&1 || { echo "    (no flock here; skipped)"; return 0; }

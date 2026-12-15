@@ -52,6 +52,23 @@ test_omp_calls_inside_launch_reach_the_real_binary() {
   assert_contains "$T/events" "real-omp auth export"
 }
 
+# `cat f | sbx exec -i NAME omp -p ...`: the setup (config sync, omp auth
+# import) leaves stdin alone, so the agent reads the piped input.
+test_piped_stdin_reaches_the_agent_through_the_shim() {
+  setup
+  printf '#!/bin/sh\ncat > /dev/null\necho synced >> "%s/events"\n' "$T" > "$T/bin/fake-sync"
+  cat > "$T/libexec/omp" <<SH
+#!/bin/sh
+case "\$1" in
+  auth) cat > /dev/null ;;
+  *) cat > "$T/seen" ;;
+esac
+SH
+  echo creds > "$T/store/omp-auth.json"
+  printf 'from a pipe\n' | agent omp -p task
+  assert_eq "$(cat "$T/seen")" "from a pipe"
+}
+
 test_inside_a_launch_runs_the_real_binary() {
   setup
   SBX_LAUNCHED=1 HOME="$T/home" SBX_AGENT_LIBEXEC="$T/libexec" PATH="$T/bin:$PATH" "$T/bin/agy" -p hi

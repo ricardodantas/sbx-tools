@@ -48,7 +48,9 @@ Everything else is shared: the base image digest, `sbx-config-sync`,
 The binary is in `/usr/local/libexec/sbx-tools/agy`, and
 `/usr/local/bin/agy` links to `sbx-agent`, so `sbx exec NAME agy ...` goes
 through `sbx-launch` like the entrypoint (config sync once per boot); see
-[`sbx exec` in the omp doc](omp.md#sbx-exec).
+[`sbx exec` in the omp doc](omp.md#sbx-exec). Only sandboxes made from
+agy 1.7.0 or later (released after 1.6.0) have it; in an older one, run
+`sbx exec -it NAME sbx-launch agy`, or `sbx rm` it and run again.
 
 The descriptor's install hook, run as root, makes `~/.sbx-auth` and
 `~/.gemini` owned by `agent`. agy is installed from
