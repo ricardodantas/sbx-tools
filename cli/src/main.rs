@@ -35,15 +35,13 @@ enum Cmd {
     /// docker-agent, droid, kiro, opencode, shell) or one of the omp and agy
     /// templates.
     /// Every agent but shell gets your host config for it (skills,
-    /// subagents and MCP servers by default); every agent gets the mise kit
-    /// and the 1Password token.
+    /// subagents and MCP servers by default); every agent gets the mise kit.
     ///
     /// Options: --with-credentials (also hand your host sign-ins over;
     /// claude, omp and agy only), --sync LIST (what to bring: skills, agents, mcp,
     /// rules, or none; default skills,agents,mcp or SBX_TOOLS_SYNC),
     /// --no-sync (same as --sync none), --no-mise (leave the mise kit out),
-    /// --no-op-token (don't pass OP_SERVICE_ACCOUNT_TOKEN in), --name NAME,
-    /// --dry-run. Every other flag goes to `sbx create`; plain
+    /// --name NAME, --dry-run. Every other flag goes to `sbx create`; plain
     /// arguments are workspace paths (PATH[:TARGET][:ro]); arguments after
     /// `--` go to the agent.
     #[command(disable_help_flag = true)]

@@ -13,7 +13,6 @@ use crate::agents::{self, Agent, Credentials, Entry, Mcp, Parts};
 use crate::host_mcp;
 use crate::stage;
 use anyhow::{Context, Result, bail};
-use std::ffi::OsStr;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -163,61 +162,12 @@ fn value_flag(flag: &str) -> bool {
     )
 }
 
-/// The variable that holds a 1Password service account token, which `op`
-/// in the sandbox signs in with.
-pub const OP_TOKEN: &str = "OP_SERVICE_ACCOUNT_TOKEN";
-
-/// Whether `sbx create` gets `-e OP_SERVICE_ACCOUNT_TOKEN`: the token is set
-/// and not empty (`token`), --no-op-token wasn't given (`skip`), and
-/// `create_flags` don't set the variable already.
-fn forwards_op_token(create_flags: &[String], skip: bool, token: Option<&OsStr>) -> bool {
-    !skip && token.is_some_and(|t| !t.is_empty()) && !sets_env(create_flags, OP_TOKEN)
-}
-
-/// Whether `sbx create` flags set variable `key` with -e/--env, bare or
-/// as KEY=VALUE.
-fn sets_env(create_flags: &[String], key: &str) -> bool {
-    let mut i = 0;
-    while i < create_flags.len() {
-        let flag = create_flags[i].as_str();
-        let value = match flag.split_once('=') {
-            Some(("-e" | "--env", v)) => Some(v),
-            Some(_) => None,
-            None if value_flag(flag) => {
-                i += 1;
-                create_flags
-                    .get(i)
-                    .map(String::as_str)
-                    .filter(|_| matches!(flag, "-e" | "--env"))
-            }
-            None => None,
-        };
-        if value.is_some_and(|v| v.split('=').next() == Some(key)) {
-            return true;
-        }
-        i += 1;
-    }
-    false
-}
-
-/// The `sbx create` flags that pass this environment's 1Password token
-/// into a new sandbox, with a note on stderr; none when it isn't passed.
-/// The child `sbx` must inherit this environment (it reads the value).
-pub fn op_token_flags(create_flags: &[String], skip: bool) -> Vec<String> {
-    if !forwards_op_token(create_flags, skip, std::env::var_os(OP_TOKEN).as_deref()) {
-        return Vec::new();
-    }
-    crate::log(&format!(
-        "passing {OP_TOKEN} into the sandbox (--no-op-token to skip)"
-    ));
-    vec!["-e".into(), OP_TOKEN.into()]
-}
-
-/// Whether this environment has a 1Password token that `sbx-tools run`
-/// would pass to a new sandbox.
-fn op_token_set(skip: bool) -> bool {
-    !skip && std::env::var_os(OP_TOKEN).is_some_and(|t| !t.is_empty())
-}
+/// The note `--no-op-token` prints. sbx-tools passed a 1Password service
+/// account token into sandboxes from 1.17.0 to 1.20.0; the flag is still
+/// accepted, and ignored, so scripts that pass it keep working.
+const NO_OP_TOKEN_NOTE: &str = "--no-op-token is ignored: sbx-tools no longer passes a 1Password \
+     token into sandboxes; give agents API keys as sbx custom secrets instead \
+     (https://sbxtools.dev/docs/guides/secrets/)";
 
 #[derive(Debug, Default)]
 pub struct RunArgs {
@@ -226,8 +176,6 @@ pub struct RunArgs {
     /// default.
     pub sync: Option<Parts>,
     pub no_mise: bool,
-    /// Don't pass OP_SERVICE_ACCOUNT_TOKEN into a new sandbox.
-    pub no_op_token: bool,
     pub dry_run: bool,
     pub name: Option<String>,
     pub create_flags: Vec<String>,
@@ -255,7 +203,7 @@ fn parse(args: &[String]) -> Result<RunArgs> {
                 r.sync = Some(Parts::parse(args.get(i).context("--sync needs a value")?)?);
             }
             "--no-mise" => r.no_mise = true,
-            "--no-op-token" => r.no_op_token = true,
+            "--no-op-token" => crate::log(NO_OP_TOKEN_NOTE),
             "--dry-run" => r.dry_run = true,
             "--name" => {
                 i += 1;
@@ -767,7 +715,6 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
         {
             cmd.extend(["--skills".into(), "off".into()]);
         }
-        cmd.extend(op_token_flags(&r.create_flags, r.no_op_token));
         if !r.no_mise {
             cmd.extend(["--kit".into(), mise_kit_ref()]);
         }
@@ -780,11 +727,6 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
         if !run_cmd_to(r.dry_run, &cmd, false, r.output_to_stderr)? {
             bail!("sbx create failed");
         }
-    } else if op_token_set(r.no_op_token) {
-        crate::log(&format!(
-            "{name} exists, so it keeps the {OP_TOKEN} it was created with (if any); \
-             to pass the current one: sbx rm {name}, then run again"
-        ));
     }
 
     if let Some((config, auth)) = &staging {
@@ -1017,50 +959,10 @@ mod tests {
     }
 
     #[test]
-    fn parses_no_op_token() {
+    fn accepts_and_ignores_no_op_token() {
         let r = parse(&strings(&["--no-op-token", "-e", "A=1"])).unwrap();
-        assert!(r.no_op_token);
+        // Not an `sbx create` flag, not a workspace: dropped.
         assert_eq!(r.create_flags, ["-e", "A=1"]);
-    }
-
-    #[test]
-    fn forwards_op_token_when_set() {
-        let token = Some(OsStr::new("dummy"));
-        assert!(forwards_op_token(&strings(&["-e", "A=1"]), false, token));
-        assert!(forwards_op_token(&[], false, token));
-    }
-
-    #[test]
-    fn does_not_forward_op_token_when_unset_empty_or_skipped() {
-        assert!(!forwards_op_token(&[], false, None));
-        assert!(!forwards_op_token(&[], false, Some(OsStr::new(""))));
-        assert!(!forwards_op_token(&[], true, Some(OsStr::new("dummy"))));
-    }
-
-    #[test]
-    fn does_not_forward_op_token_the_user_passes_already() {
-        let token = Some(OsStr::new("dummy"));
-        for flags in [
-            &["-e", "OP_SERVICE_ACCOUNT_TOKEN"][..],
-            &["-e", "OP_SERVICE_ACCOUNT_TOKEN=other"],
-            &["--env", "OP_SERVICE_ACCOUNT_TOKEN"],
-            &["--cpus", "2", "--env=OP_SERVICE_ACCOUNT_TOKEN=other"],
-            &["-e=OP_SERVICE_ACCOUNT_TOKEN"],
-        ] {
-            assert!(
-                !forwards_op_token(&strings(flags), false, token),
-                "{flags:?}"
-            );
-        }
-        // Another variable, or the name as another flag's value, isn't it.
-        for flags in [
-            &["-e", "OP_SERVICE_ACCOUNT_TOKEN_OLD=1"][..],
-            &["--kit-arg", "OP_SERVICE_ACCOUNT_TOKEN"],
-        ] {
-            assert!(
-                forwards_op_token(&strings(flags), false, token),
-                "{flags:?}"
-            );
-        }
+        assert_eq!(r.paths, ["."]);
     }
 }

@@ -1,6 +1,6 @@
 ---
 name: sbx-tools
-description: Run any Docker Sandboxes agent (claude, codex, copilot, opencode and the rest, or the omp and agy templates) with the user's skills, subagents and MCP servers, using sbx-tools. Use when the user wants to start or re-attach to an `sbx run <agent>` sandbox, bring their skills, subagents or MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or use 1Password secrets with `op` inside a sandbox through a service account token (OP_SERVICE_ACCOUNT_TOKEN).
+description: Run any Docker Sandboxes agent (claude, codex, copilot, opencode and the rest, or the omp and agy templates) with the user's skills, subagents and MCP servers, using sbx-tools. Use when the user wants to start or re-attach to an `sbx run <agent>` sandbox, bring their skills, subagents or MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or let an agent in a sandbox use API keys it never sees (sbx custom secrets, `sbx secret set-custom`).
 ---
 
 # sbx-tools
@@ -48,7 +48,7 @@ claude, omp and agy, has no staging mount and needs `sbx rm` once
 https://sbxtools.dev/docs/reference/agents/.
 
 - `shell` has nothing to bring: `sbx run shell` stays sbx's own command;
-  `sbx-tools run shell` adds the mise kit and the 1Password token.
+  `sbx-tools run shell` adds the mise kit.
   `command sbx run AGENT` is plain sbx for any agent.
 - claude, codex, cursor and opencode sandboxes are made with
   `--skills off` when skills sync: the host skills replace sbx's skills
@@ -62,8 +62,7 @@ https://sbxtools.dev/docs/reference/agents/.
   `--sync LIST` (comma list of `skills`, `agents`, `mcp`, `rules`, or
   `none`; default `skills,agents,mcp`, or `SBX_TOOLS_SYNC`; `rules` adds
   the host rules file as a marked block), `--no-sync` (same as
-  `--sync none`), `--no-op-token` (don't pass
-  `OP_SERVICE_ACCOUNT_TOKEN` in), `--dry-run` (print the sbx commands and
+  `--sync none`), `--dry-run` (print the sbx commands and
   the staged totals), folders to mount as `PATH[:TARGET][:ro]` (the first is the workspace,
   default `.`, so pass `.` before extra folders). Any other flag goes to
   `sbx create`.
@@ -177,53 +176,41 @@ copilot are tested end to end; codex runs with its sbx sign-in and takes
 usage limit); the other agents' commands were checked in a sandbox without
 a sign-in.
 
-## 1Password in the sandbox
+## API keys in the sandbox
 
-Agents run the real `op` inside the sandbox, signed in as a 1Password
-service account through `OP_SERVICE_ACCOUNT_TOKEN`. Full guide: `docs/1password.md` in the sbx-tools repo.
-
-On the host (the user does this; never handle the token yourself):
-
-1. The user creates a service account limited to an agents vault,
-   read-only unless agents must write:
-   `op service-account create sbx-agents --vault Agents:read_items --expires-in 30d`,
-   and saves the token it prints in their own 1Password.
-2. The user exports `OP_SERVICE_ACCOUNT_TOKEN` in the shell, then runs
-   `sbx-tools run <agent>`: it adds `-e OP_SERVICE_ACCOUNT_TOKEN` (by name,
-   never the value) when the sandbox is **created**, and says so on stderr.
-   `--no-op-token` skips it. An existing sandbox keeps its old token (or
-   none): to change it, `sbx rm <name>` and run again. The delegation
-   server passes the token from sbx's daemon environment to the sandboxes
-   it creates.
-3. The mise kit installs `op` on first use and allows the 1Password hosts.
-   Without it, `op` and the hosts (`*.1password.com:443` and the others in
-   the guide) must be added by hand.
+API keys reach agents as sbx **custom secrets**: the user stores each key
+on the host, the sandbox only holds a placeholder (`sbx-cs-…`) in the
+variable they named, and sbx's proxy swaps the real key into the request
+headers sent to the hosts the secret is for. Full guide:
+https://sbxtools.dev/docs/guides/secrets/.
 
 Inside the sandbox:
 
-- Check with `test -n "$OP_SERVICE_ACCOUNT_TOKEN" && op whoami`. If the
-  token is missing, tell the user to export it on the host and recreate the
-  sandbox; don't ask them to paste it into the chat.
-- **Never print a secret value**: not to the terminal, a file, a commit, a
-  note or the chat. Never echo, log or copy `OP_SERVICE_ACCOUNT_TOKEN`.
-- Prefer `op run`, which resolves `op://` references only for the command
-  and masks them in its output:
-  `HCLOUD_TOKEN=op://Agents/Hetzner/credential op run -- hcloud server list`,
-  or `op run --env-file .env.op -- <command>` with `NAME=op://vault/item/field`
-  lines (references are safe to commit; values are not).
-- `op read op://vault/item/field` only piped straight into the tool that
-  needs it. Find items with `op item list --vault <vault>` and fields with
-  `op item get <item> --vault <vault> --format json`, reading field labels
-  and references, not values.
-- Writes (`op item create`, `op item edit`) work only where the service
-  account has `write_items`; a permission error means it doesn't. Tell the
-  user rather than working around it. Never delete items unless asked.
-- Rate limits: `(429) Too Many Requests` means an hourly per-token or daily
-  per-account limit is spent; it says when to retry. Don't loop or retry
-  sooner. Check with `op service-account ratelimit`. In long sessions,
-  resolve once: wrap the long-running process in `op run` instead of
-  calling `op` per command.
-- For a key the user wants you never to see, point them at
-  `sbx secret set-custom --host <api host> --env <VAR> --ref op://...` on
-  the host (experimental; HTTP headers only; it didn't swap the value in
-  an earlier test on sbx v0.56.0, so it needs checking first).
+- Use the variable as if it held the key (`hcloud server list`,
+  `curl -H "Authorization: Bearer $HCLOUD_TOKEN" https://api.hetzner.cloud/...`).
+  The placeholder is all you get; that is expected, not a bug.
+- Never ask the user for a raw key, and never ask them to paste one into
+  the chat, a file or an environment variable for you.
+- If a key is missing (the variable is unset, or the API answers 401),
+  ask the user to run this on the host, with the API host and variable
+  the tool needs:
+
+  ```console
+  $ sbx secret set-custom --host api.example.com --env EXAMPLE_API_KEY --ref 'op://Vault/Item/credential'
+  $ sbx policy allow network 'api.example.com:443'
+  ```
+
+  `--value-stdin` or `--command` instead of `--ref` when the key isn't in
+  1Password; `--header NAME` when the service reads its key from a header
+  other than `Authorization` or the usual API-key headers. The variable
+  only appears in sandboxes created after the secret: `sbx rm <name>` and
+  run again (until then, the swap still works if you use the placeholder
+  value directly).
+- A request held with "Approval required" means the host isn't allowed in
+  sbx's network policy yet: ask for the `sbx policy allow network` line.
+- Only HTTP headers are swapped. Database passwords over TCP, SSH keys and
+  credentials read from files can't be used this way: tell the user the
+  task has to run on the host.
+- sbx-tools no longer passes a 1Password token in and the mise kit has no
+  `op`; don't try to sign in to 1Password in the sandbox.
+  `--no-op-token` is accepted and ignored.

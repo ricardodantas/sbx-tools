@@ -40,7 +40,6 @@ reasons below applies.
 | `SBX_OMP_KIT`, `SBX_AGY_KIT`, `SBX_MISE_KIT` | `ghcr.io/ricardodantas/sbx-tools/<image>:1` | You want a pinned release (such as `omp:1.2.0`) instead of the newest `1.x` |
 | `SBX_<AGENT>_KIT` for sbx's agents, such as `SBX_CLAUDE_KIT` (`-` becomes `_`: `SBX_DOCKER_AGENT_KIT`) | The agent's name: sbx's own agent | You start one of sbx's agents from another kit |
 | `SBX_TOOLS_SYNC` | `skills,agents,mcp` | You want another default for `run --sync`, for example `skills,agents,mcp,rules`. `--sync` and `--no-sync` win over it |
-| `OP_SERVICE_ACCOUNT_TOKEN` | Unset: no 1Password token goes into sandboxes | Agents should run `op` with a 1Password service account. `run`, and the delegation server for the sandboxes it creates, pass it by name to each new sandbox (`--no-op-token` skips it). See [1Password in the sandbox](/docs/guides/1password/) |
 | `XDG_CACHE_HOME` | `$HOME/.cache` | You keep caches elsewhere. Staged config goes to `$XDG_CACHE_HOME/sbx-tools/<sandbox>/`, delegation state to `$XDG_CACHE_HOME/sbx-tools/delegations/` |
 
 A new image only reaches a new sandbox, so give a pinned run its own name:
@@ -52,11 +51,11 @@ $ SBX_OMP_KIT=ghcr.io/ricardodantas/sbx-tools/omp:1.2.0 sbx-tools run omp --name
 ## sbx-tools run
 
 ```console
-$ sbx-tools run AGENT [--name NAME] [--with-credentials] [--sync LIST] [--no-sync] [--no-mise] [--no-op-token] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
+$ sbx-tools run AGENT [--name NAME] [--with-credentials] [--sync LIST] [--no-sync] [--no-mise] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
 ```
 
 Use it to work in a project with an agent in a sandbox that has your host
-config for that agent, the mise kit and your 1Password token. `AGENT` is
+config for that agent and the mise kit. `AGENT` is
 `omp` or `agy` (this repo's templates), or any agent sbx ships: `claude`,
 `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`, `kiro`,
 `opencode` or `shell`. Every agent but `shell` gets its own skills,
@@ -98,8 +97,13 @@ skipped.
 | `--sync LIST` | `skills,agents,mcp`, or `SBX_TOOLS_SYNC` when set | You want only some of your config: a comma list of `skills`, `agents` (subagents), `mcp` and `rules`, or `none`. `rules` adds your rules file (`CLAUDE.md`, `AGENTS.md`), off by default because host rules often name host-only tools. omp and agy copy their whole list unless it is `none` |
 | `--no-sync` | Off: your config is copied on every run | Same as `--sync none`: the agent without your MCP servers, skills and settings, for example to rule them out while debugging |
 | `--no-mise` | Off: the mise kit is added | The project doesn't need the toolchain, or you add your own kit. Applies only when the sandbox is created |
-| `--no-op-token` | Off: when `OP_SERVICE_ACCOUNT_TOKEN` is set and not empty, `-e OP_SERVICE_ACCOUNT_TOKEN` is added to `sbx create` (by name, so the value is on no command line) and stderr says so | This sandbox shouldn't get your 1Password service account token. Applies only when the sandbox is created; see [1Password in the sandbox](/docs/guides/1password/) |
 | `--dry-run` | Off | You want to see the `sbx` commands (name, kits, mounts) before anything is created. It still copies your config, and says how much (files, folders and MiB, against the 20,000 and 256 MiB a stage may copy), but runs no host program (`omp auth export`) |
+
+`--no-op-token` is still accepted so old scripts keep working, and
+ignored: it prints a note. From 1.17.0 to 1.20.0 it kept a 1Password
+service account token out of a new sandbox; since 1.21.0 sbx-tools passes
+no token in. Give agents API keys as
+[sbx custom secrets](/docs/guides/secrets/).
 
 `--dry-run` prints each command quoted, one per line. From `my-project`,
 with your home folder in place of `$HOME`:
@@ -135,8 +139,7 @@ such as `~/oss/app` and `~/dev/app`, `run` stops before copying anything
 and says so: pass `--name`, or `sbx rm` the old sandbox. This keeps your
 config and `--with-credentials` sign-ins out of another project's sandbox.
 
-`--no-mise`, `sbx create` flags, extra workspaces and the 1Password token
-only apply when the sandbox is created. On an existing sandbox they're
+`--no-mise`, `sbx create` flags and extra workspaces only apply when the sandbox is created. On an existing sandbox they're
 ignored with a warning; `sbx rm` it and run again to change them. See
 [Running agents](/docs/guides/running-agents/).
 

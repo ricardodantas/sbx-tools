@@ -1,5 +1,13 @@
 # Plan: 1Password inside the sandbox (sbx-tools 1.17.0)
 
+> **Superseded in sbx-tools 1.21.0.** sbx-tools no longer passes
+> `OP_SERVICE_ACCOUNT_TOKEN` into sandboxes, and the mise kit no longer
+> installs `op` or allows the 1Password hosts: `op` needs the real token in
+> the sandbox, where the agent can read and leak it. Agents get API keys as
+> sbx custom secrets instead, which keep the key on the host:
+> [secrets.md](secrets.md), plan D13 and phase 16. This page is kept as
+> history.
+
 Status: implemented for sbx-tools 1.17.0 (all steps below done and
 tested). Replaces the host-side 1Password MCP server (`sbx-tools op-mcp`)
 with the real `op` CLI running inside the sandbox. 1.18.0 removed what was

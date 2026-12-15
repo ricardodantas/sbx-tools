@@ -17,7 +17,7 @@ export const docsNav = [
       "docs/guides/mise-kit",
       "docs/guides/config-sync",
       "docs/guides/delegation",
-      "docs/guides/1password",
+      "docs/guides/secrets",
     ],
   },
   {

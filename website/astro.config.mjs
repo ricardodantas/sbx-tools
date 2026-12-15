@@ -33,6 +33,9 @@ export default defineConfig({
   // Starlight turns on link prefetch when this is unset, and Astro then adds
   // its script to every page, the landing page too (D-W26).
   prefetch: false,
+  // The 1Password guide became the secrets guide in CLI 1.21.0; old links
+  // land there (a meta-refresh page on this static build).
+  redirects: { "/docs/guides/1password": "/docs/guides/secrets/" },
   integrations: [
     // The docs under /docs/ (D-W18 to D-W24). Starlight comes before sitemap
     // so the sitemap below, with its filter, stays the only one.

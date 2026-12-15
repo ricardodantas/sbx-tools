@@ -100,7 +100,7 @@ $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardod
 | `sbx-tools setup` | One-time setup: shell hook, `kit.allowedSources` and the agent skill (safe to re-run) |
 | `sbx-tools init` | Write an `sbxenv.yaml` for the project, by prompts or flags |
 | `sbx-tools mcp` | Let an agent in one sandbox hand a task to another agent in its own sandbox |
-| `OP_SERVICE_ACCOUNT_TOKEN=... sbx run claude` | Pass a 1Password service account token into the new sandbox for `op` (`--no-op-token` skips it; [guide](https://github.com/ricardodantas/sbx-tools/blob/main/docs/1password.md)) |
+| `sbx secret set-custom --host HOST --env VAR --ref op://...` | Give agents an API key they can use but never see: sbx's custom secrets ([guide](https://sbxtools.dev/docs/guides/secrets/)) |
 
 ## Learn more
 

@@ -11,8 +11,8 @@ Start with the [plan](plan.md). The other pages are its design documents.
 | [templates/omp.md](templates/omp.md) | The `omp` template |
 | [templates/agy.md](templates/agy.md) | The `agy` template |
 | [release-workflow.md](release-workflow.md) | CI and automatic releases |
-| [1password.md](1password.md) | 1Password in the sandbox: `op` with a service account token |
-| [1password-in-sandbox-plan.md](1password-in-sandbox-plan.md) | Plan for 1.17.0: `op` in the sandbox with a service account token, design, steps |
+| [secrets.md](secrets.md) | API keys for agents: sbx custom secrets, so a sandbox only sees a placeholder |
+| [1password-in-sandbox-plan.md](1password-in-sandbox-plan.md) | Plan for 1.17.0: `op` in the sandbox with a service account token (superseded in 1.21.0 by [secrets.md](secrets.md)) |
 | [agent-agnostic-plan.md](agent-agnostic-plan.md) | Plan for 1.20.0: agent-agnostic docs, and host skills, subagents and MCP servers for every sbx agent (in progress) |
 | [website-plan.md](website-plan.md) | The sbxtools.dev website: decisions, phases (built) |
 | [references.md](references.md) | Sources |
