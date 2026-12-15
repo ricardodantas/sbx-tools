@@ -488,7 +488,7 @@ leave green.
   staging mount, allows the hosts, and merges the servers in with
   `sbx exec` before attaching. In a probe sandbox a server written that
   way survived sbx's launcher and showed in `claude mcp list` beside sbx's
-  `mcp-gateway`. Design: [config-sync.md](config-sync.md#claude-code-sbx-run-claude).
+  `mcp-gateway`. Design: [config-sync.md](config-sync.md#sbxs-own-agents-sbx-exec).
 
 ### Phase 10: delegate to every agent sbx runs (D11)
 
@@ -800,6 +800,387 @@ agent sbx ships, and for op-mcp to be gone from everything.
   seconds at most. Unit test for the comparison; shell tests for the note
   and for silence. On the real `claude-ricardodantas-me` (created after
   mise-v1.5.0) the comparison found nothing missing.
+
+### Phase 15: every agent's host config (agent-agnostic plan)
+
+The plan is [agent-agnostic-plan.md](agent-agnostic-plan.md): bring each
+agent's own skills, subagents and MCP servers into its sandbox, for every
+agent `sbx-tools run` accepts. Phase steps are that plan's steps.
+
+- [x] **15.0** (plan step 0) Check the per-agent assumptions in real
+  sandboxes. One throwaway sandbox per built-in agent except `shell`
+  (`sbx create --name probe-<agent> <agent> <empty dir>`, sbx v0.56.0,
+  all removed afterwards), no sign-in and no credentials passed.
+
+  *Result:* the per-agent table in the plan now marks every field
+  verified, "kept, not listed" or not tested. In short:
+
+  | Agent | Version | Store at its skills folder | MCP file sbx writes; gateway entry | Probe MCP server kept and listed |
+  | --- | --- | --- | --- | --- |
+  | claude | 2.1.347 | mounted read-only over `.claude/skills` | `.claude.json` `mcpServers.mcp-gateway` | yes, `claude mcp list` |
+  | codex | 0.177.4 | mounted read-only over `.agents/skills` | `.codex/config.toml` `[mcp_servers.mcp-gateway]` | yes, `codex mcp list` |
+  | copilot | 1.0.126 | per-entry links in `.copilot/skills` | `.copilot/mcp-config.json` `mcpServers.mcp-gateway` | yes, `copilot mcp list` |
+  | cursor | 2026.12.14 | mounted read-only over `.cursor/skills` | none | read, but "needs approval" (`cursor-agent mcp list`) |
+  | devin | 3000.17.20 | per-entry links in `.agents/skills` | `.config/devin/mcp_config.json` `mcpServers.mcp-gateway`, rewritten at every container start | kept after launch, not after a restart; listing needs sign-in |
+  | docker-agent | v1.171.0 | none | none | no MCP file at user level |
+  | droid | 1.33.0 | per-entry links in `.factory/skills` | none | yes, `droid mcp list` |
+  | kiro | 3.10.3 | none | `.kiro/settings/mcp.json` `mcpServers.mcp-gateway`, rewritten at every container start | as devin; listing needs sign-in |
+  | opencode | v2.5.1 | mounted read-only over `.config/opencode/skills` | `opencode.json` `mcp.mcp-gateway` (the `mcp.NAME` form) | yes, `opencode mcp list`; both `mcp.NAME` and `mcp.servers.NAME` accepted |
+
+  - **Tools.** Every image (Docker Hardened Images, Debian 13, user
+    `agent`, home `/home/agent`) has `sh` (dash), `bash`, `find`, `cp`,
+    `sed`, `mkdir`, `jq`, `mv`, `cat` and `readlink`. POSIX `sh` is not
+    required for the sync script, and `jq` is everywhere.
+  - **Skills store.** With the default `--skills readonly`, sbx mounts the
+    store read-only *over* the skills folder of claude, codex, cursor and
+    opencode, empty store or not (`sbx inspect`: "Configured host mounts
+    ... agent-skills:/home/agent/.claude/skills:ro"); `mkdir` in it fails.
+    copilot, devin and droid get the store at `/run/sbx/skills-shared` and
+    one symlink per entry in a writable folder (checked with one throwaway
+    skill put in the store for about a minute and removed; no other
+    sandbox was running). With `--skills off` the folder is a plain
+    writable one. This contradicts the plan's design 4, which assumed
+    links everywhere: the plan now has sbx-tools create those four with
+    `--skills off` when it stages skills.
+  - **Survival.** Probe skills, subagents, rules side files and MCP
+    entries written with `sbx exec` survived a container restart and the
+    agent's launch (`sbx run` under a pty) in every sandbox, except the
+    MCP entry for devin and kiro: sbx regenerates their MCP file at every
+    container start (not at the agent's launch), so the merge has to run
+    after the start, on every run.
+  - **Listed by the agent.** codex (`codex debug prompt-input`: skills in
+    `.agents/skills` and `.codex/skills`, subagent in `.codex/agents`),
+    copilot (`copilot skill list`: `.copilot/skills` and `.agents/skills`;
+    `copilot instruction list`: the instructions side file), docker-agent
+    (`docker-agent debug skills` with an agent file that sets
+    `skills: true`: `.agents/skills`), opencode (`opencode api GET
+    /api/skill`: `.config/opencode/skills`, `.claude/skills`,
+    `.agents/skills`; `opencode debug agents`: the subagent). Not listable:
+    devin (every subcommand starts a login), kiro (`mcp list` and
+    `agent list` need login), droid skills and droids (launch rejects sbx's
+    placeholder `FACTORY_API_KEY`), cursor skills (sign-in; its code reads
+    `.cursor/skills`, `.claude/skills`, `.codex/skills`, `.agents/skills`
+    and `.grok/skills`), claude skills, subagents and rules and copilot
+    subagents (no listing without sending a prompt). Those fields are
+    marked as not verified.
+  - **Other findings.** codex's `config.toml` is plain TOML with comments,
+    written by sbx (it sets `model_provider = "sandboxd"`); cursor
+    servers stay unloaded until approved (`cursor-agent mcp enable NAME`
+    or `--approve-mcps`); opencode's background service caches the
+    config, so a merge into a running sandbox needs `opencode service
+    restart`, and the first `opencode mcp list` after a restart can say
+    "No MCP servers configured".
+
+- [x] **15.1** (plan step 1) Adapter table. `cli/src/agents.rs` has one
+  row per agent `sbx-tools run` takes (skills, subagents, rules, MCP file
+  and format, extra paths, credentials, `none_reason`); `allow_list`,
+  `agents_for` and `CREDENTIAL_FILES` moved there from `stage.rs`, and
+  `run.rs` reads rows for `--with-credentials` (the refusal lists the
+  agents that take it from the table). `run` still stages and mounts only
+  for the templates and claude until step 5.
+
+  *Result:* unit tests check that every `TEMPLATES` and `BUILTIN_AGENTS`
+  name has exactly one row, that the template rows are the templates,
+  that omp and agy keep their lists, which agents each sandbox carries,
+  and that no built-in row names settings, plugins, state or sign-ins.
+  `scripts/test --no-sbx` passed (86 Rust tests; `sbx-tools.test.sh` 39,
+  unchanged). One fix: `--with-credentials` for claude no longer copies
+  agy's token files into claude's `auth/` folder (the old list was shared
+  by every template).
+- [x] **15.2** (plan step 2) Staging per row. `fill` stages a built-in
+  row's skills and subagent folders, and its rules with `rules` in the new
+  `agents::Parts` (the `--sync` set; parsing lands with step 5).
+  Templates still copy their whole list, now plus `.agents/skills`. A rule
+  that goes into a file sbx owns (codex, opencode) is staged under
+  `.sbx-tools/rules/<path>`. Copy-once: for an agent that reads
+  `.agents/skills`, an entry of its other skills folders whose real path
+  is a `~/.agents/skills` entry is left out there. `sbx-tools stage`
+  takes any agent (`shell` stages nothing and says why), and `run
+  --dry-run` logs the staged totals against the limits.
+
+  *Result:* `sbx-tools stage claude DIR` from a test home whose
+  `.claude/skills` entries are relative links into `.agents/skills` holds
+  `.claude/skills/*/SKILL.md` and `.claude/agents/*.md`, and no
+  `settings.json`, `plugins/`, `*.db`, `.credentials.json` or history;
+  `stage codex` stages a linked skill once, in `.agents/skills`.
+  `scripts/test --no-sbx` passed (90 Rust tests, `sbx-tools.test.sh` 43)
+  and `pnpm check` passed. Docs: `stage AGENT`, `--dry-run` totals and the
+  built-in rows in `docs/config-sync.md` and the CLI reference and
+  config-sync guide.
+
+- [x] **15.3** (plan step 3) MCP model, filters and TOML. New
+  `cli/src/host_mcp.rs` parses each row's host MCP file in its format
+  (`mcpServers` JSON, Codex TOML through `toml_edit` 0.25, opencode's
+  `mcp` object) into one shape, and `check` applies the filter rules:
+  `mcp-gateway` and servers that run `sbx-tools` left out, bare `npx`,
+  `uvx`, `bunx`, `node`, `python3`, `uv`, `bun` kept, other commands left
+  out with an `sbx mcp add NAME --command CMD --args ...` pointer (no
+  arguments logged). `stage.rs` scrubs the kept servers as before and
+  writes `.sbx-tools/mcp/<agent>.json` per built-in row (full entries to
+  `auth/` with `--with-credentials`); `stage_claude_mcp` is gone, and
+  `own_mcp_hosts` and `allow-mcp-hosts` read every row's files. The
+  interim `expect(dead_code)` in `agents.rs` is removed.
+
+  *Result:* unit tests for each parser, a TOML round trip that keeps
+  comments, `npx` kept, `/bin/sh`, `/opt/homebrew/...`, `docker` and a
+  home path dropped with the pointer, `sbx-tools` by path, by name and
+  inside an argument dropped, `mcp-gateway` dropped, codex staging
+  without header, env or URL secrets, and `own_mcp_hosts` over Codex TOML
+  and opencode JSON. `stage claude` keeps `npx` servers and logs each
+  left-out one; `allow-mcp-hosts` allows a host from a staged codex
+  config. `scripts/test --no-sbx` passed (104 Rust tests,
+  `sbx-tools.test.sh` 44) and `pnpm check` passed. Docs: README, the
+  quick start, running-agents and config-sync guides, the CLI reference,
+  `cli/README.md`, `SKILL.md` and `docs/config-sync.md` ("Built-in agents:
+  MCP servers").
+
+- [x] **15.4** (plan step 4) One sync script. `shared/bin/sbx-config-sync`
+  is POSIX `sh` now. It skips `.sbx-tools/` when copying, puts
+  `.sbx-tools/rules/PATH` into `~/PATH` between
+  `<!-- sbx-tools:host-rules start/end -->` (replaced each run, removed when
+  no longer staged), records what it copied in `~/.sbx-tools/managed` and
+  prunes listed files that are no longer staged (then the folders that
+  leaves empty), never writes through a symlink (one line per link: sbx's
+  linked skills store wins), skips a read-only folder with one line, and
+  rewrites the host home path in what it copied and in rule blocks. It
+  exits 3 without `/run/host-config`, which `sbx-launch` now treats as
+  normal. `scripts/sync-shared` also copies it to
+  `cli/src/sbx-config-sync.sh` for the CLI to embed.
+
+  *Result:* `tests/sbx-config-sync.test.sh` runs every test under `sh` and
+  under bash (11 each; also run once by hand under `/bin/dash`): pruning
+  only of copied files, a linked skill and a linked file left alone with
+  one line, a read-only folder skipped with one line, rule blocks
+  appended, replaced and removed, `.sbx-tools/` never copied, exit 3.
+  `sbx-launch.test.sh` 17 (exit 3 quiet, other failures logged).
+  `scripts/test --no-sbx` and `pnpm check` passed.
+
+- [x] **15.5** (plan step 5) Apply for built-in agents. `sbx-tools run`
+  stages and mounts `/run/host-config` and `/run/host-auth` for every agent
+  with a row but `shell`, then `run::sync_into` runs the embedded
+  `sbx-config-sync` with `sbx exec NAME sh -c` and merges the staged MCP
+  servers into the agent's MCP file in its own format
+  (`host_mcp::merge`: JSON `mcpServers`, Codex TOML with `http_headers`,
+  opencode `mcp.NAME` or `mcp.servers.NAME` with one `command` array and
+  `environment`), replacing last run's names and keeping every other entry,
+  `mcp-gateway` included. Exit 3 from the copy gives the one-line `sbx rm`
+  note. `--sync LIST`, `--sync=LIST`, `--no-sync` and `SBX_TOOLS_SYNC` are
+  parsed in `run.rs`; claude, codex, cursor and opencode sandboxes are
+  created with `--skills off` when skills are synced (decision 9) unless
+  the user passes `--skills`. `CLAUDE_MCP_SYNC` is gone. `shell-init` now
+  routes every agent with a row but `shell` (decision 1), from the table.
+
+  *Result:* Rust tests 115 (new: `--sync` parsing, `has_flag`, the store
+  rows, the merge per format with foreign entries, gateway, last run's
+  names, clashes, an unchanged rerun, a broken file refused, home path
+  rewrite, `shell-init` patterns). `sbx-tools.test.sh` 50, with a fake
+  `sbx` whose `exec` runs the command against a fake sandbox home:
+  `run codex` mounts, copies a skill, merges Codex TOML keeping sbx's
+  comment and gateway, allows the staged host, and a second run drops a
+  removed server and skill; `--sync none` mounts an empty folder with no
+  `exec`; `SBX_TOOLS_SYNC` sets the parts and a bad value exits 2; a user
+  `--skills` wins; a sandbox without the mount prints one line; `--dry-run`
+  prints the two `exec` lines; claude's merge keeps `userID` and the
+  gateway; `shell-init` checked under bash and zsh, including
+  `command sbx run codex` and `sbx run shell`. `sbx-tools-mcp.test.sh` 45.
+  `scripts/test --no-sbx`, `cargo fmt --check`, clippy and `pnpm check`
+  passed. Docs: CLI reference (`--sync`, `SBX_TOOLS_SYNC`, `shell-init`),
+  running-agents and config-sync guides, install, 1Password, templates,
+  the landing command index, README, `cli/README.md`, `SKILL.md`,
+  `docs/config-sync.md` ("sbx's own agents: `sbx exec`").
+
+- [x] **15.6** (plan step 6) Delegation. `sbx-tools mcp` makes every
+  delegated sandbox with `run::prepare` (staging mounts, mise kit,
+  1Password token, `--skills off` for claude, codex, cursor and opencode)
+  and `--static-mcp none`, then runs `run::sync_into` before the task, so
+  every delegated agent gets the user's skills, subagents and MCP servers
+  for it; a server that runs `sbx-tools` is never staged. `Create` and
+  `create_builtin` are gone. The `delegate` description and the server
+  instructions say so.
+
+  *Result:* `sbx-tools-mcp.test.sh` 46: a delegated codex sandbox is
+  created with both staging mounts, its skill is copied and its Codex
+  servers merged next to the gateway (the `sbx-tools` server left out),
+  and the sync runs before the task; every sbx agent's delegated sandbox
+  has the kit and the config mount; the loop guard, workspace and
+  token tests pass unchanged (the fake `sbx` now runs `exec NAME sh -c`
+  against a fake sandbox home). Rust tests 115. `scripts/test --no-sbx`,
+  `cargo fmt --check`, clippy and `pnpm check` passed. Docs: delegation
+  guide and the MCP tools reference.
+
+- [x] **15.7** (plan step 7) Supported agents page and checks. New
+  Starlight page `reference/agents.md` (first in the Reference sidebar):
+  one table of where each agent's skills, subagents, MCP file and key, and
+  rules come from, with each path marked as checked in step 0 or "not
+  checked", and one of how each sandbox is made (sbx's skills store and
+  `--skills off`, `--with-credentials`, notes for codex, cursor, devin,
+  kiro, opencode and shell). The README has a "Supported agents" section
+  naming every agent. `check-docs.mjs` reads `TEMPLATES` (`stage.rs`) and
+  `BUILTIN_AGENTS` (`init.rs`) and fails when a table on the page whose
+  first column is "Agent" misses one, has it twice or has a row for an
+  unknown name, or when the README section misses one. A Rust test in
+  `agents.rs` reads the page and compares its skills, subagents, MCP and
+  rules code spans, its "comes from", `--skills off` and
+  `--with-credentials` columns with `AGENTS`. `website.yml`,
+  `docs/release-workflow.md` and `AGENTS.md` list `init.rs`, `stage.rs`
+  and `agents.rs`.
+
+  *Result:* `pnpm check` passed on the tree. In a scratch copy of the
+  repo (no `.git`, `node_modules` linked) with `"fakeagent"` added to
+  `BUILTIN_AGENTS`, `pnpm check` failed with three lines: no row for it in
+  either table, and not in the README section. `check-docs.mjs --root`
+  on scratch copies also failed for a README list missing `kiro` and for
+  an extra `ghost` row. The Rust test failed on a changed subagent path
+  and on a removed `--skills off`, and passed again once restored. Rust
+  tests 116. `cargo fmt --check` and clippy passed. Only `cargo test` runs
+  the path test, so a change to the page alone needs `scripts/test`
+  (noted in `docs/release-workflow.md`).
+
+- [x] **15.8** (plan step 8) Agent-agnostic docs. Every inventory doc now
+  leads with "sbx-tools runs any sbx agent with your skills, subagents, MCP
+  servers and toolchain; it also ships two extra agents, omp and agy, as
+  templates", with claude and codex as the first examples and omp and agy
+  after them: `README.md` (new "Supported agents" section, an "MCP
+  servers" section for every agent instead of Claude's, the `sbx rm` once
+  note, why `sbxenv.yaml` only adds kits for sbx's agents, which agents
+  load sbx's MCP gateway), `cli/README.md`, the skill, `site.ts` (lead,
+  command index, the before/after diff and the secrets diagram), every
+  Starlight page (index, quick start, install, running agents, config
+  sync, delegation, projects, mise kit, 1Password, CLI, MCP tools,
+  sbxenv, templates), `docs/config-sync.md`, `docs/README.md`, `AGENTS.md`,
+  `run` and `init` help and the crate doc in `main.rs`, a comment in
+  `mcp.rs`, and `sbx-tools setup`'s closing line and rc comment
+  (`sbx run claude (or codex, omp, any sbx agent)`; the rc marker is
+  unchanged, so existing rc files aren't rewritten). `SBX_CLAUDE_KIT` is
+  documented as `SBX_<AGENT>_KIT`, which `run.rs` already reads for every
+  agent. Plain sbx examples use `command sbx run`, since `sbx run AGENT`
+  now goes through the hook for every agent but `shell`.
+  `docs/references.md` lists the agents page, MCP gateway and each agent's
+  config docs (HTTP 200 on 2026-12-15).
+
+  *Result:* `pnpm check` and `pnpm build` passed (18 pages, every
+  in-site anchor resolves), `scripts/test --no-sbx` passed (Rust tests,
+  50 shell tests), `cargo fmt --check` and clippy passed. `grep -rn "omp,
+  agy and claude"` over the inventory returns only history rows in
+  `docs/plan.md`, the plan's own description of the old docs, and the
+  `--with-credentials` refusal message pinned in `agents.rs`.
+
+- [x] **15.9** (plan step 9) Real sandboxes, sbx v0.56.0, with the CLI
+  built from the branch. `sbx-tools run AGENT --name verify-AGENT` ran
+  from an empty workspace with `SBX_BIN` set to a wrapper that passes
+  every call to sbx but skips `sbx run` (the attach), so create, the host
+  allowlist, `sbx exec` copy and MCP merge ran for real, non-interactively.
+  Throwaway sandboxes `verify-claude`, `verify-codex`, `verify-opencode`.
+
+  *Result:*
+  - **claude:** 296 skill folders in `~/.claude/skills` and 17 subagents in
+    `~/.claude/agents`, as staged; `~/.claude/skills` writable (made with
+    `--skills off`). The init event of
+    `claude -p --output-format stream-json --verbose` (first line only)
+    lists 22 agents including the host's and 331 skills, and MCP servers
+    `context7`, `rea` (stdio `npx`) and `mcp-gateway` connected; `polar`,
+    `polar-sandbox`, `posthog` and `sealcord` wait for an OAuth host
+    approval (`sbx policy approval ls`), as documented; `claude mcp list`
+    shows the same, next to sbx's claude.ai connectors. Five MCP hosts
+    were allowed for the sandbox only. Under `sh -c` (`sbx exec NAME sh`)
+    `npx` is not on PATH (mise's shims come through `BASH_ENV`), but
+    claude itself and bash find it.
+  - **Pruning:** a throwaway skill added to the host `~/.claude/skills`
+    was copied in (and listed in `~/.sbx-tools/managed`); after removing
+    it on the host (folder listing and mtime restored) the next run
+    removed it from the sandbox, which went back to 296 entries.
+  - **codex:** 296 skills in `~/.agents/skills`, the host's
+    `~/.codex/skills` and `~/.codex/agents` copied, `~/.codex/skills`
+    writable. `config.toml` kept sbx's comments, `model_provider`, its
+    `[projects]` entry and `[mcp_servers.mcp-gateway]`, and gained
+    `buffer`, `context7`, `posthog`, `rea`, `sealcord` and `shadcn`;
+    `codex mcp list` lists all seven. A second run left the file
+    untouched (same hash and mtime). Host servers that run a macOS app
+    (`computer-use`, `node_repl`) stayed on the host with the
+    `sbx mcp add` pointer.
+  - **opencode:** the merge wrote the `mcp.NAME` form sbx's file uses
+    (`command` as one array, `environment`), `~/.config/opencode/skills`
+    writable. `opencode mcp list` said "No MCP servers configured" for
+    the first seconds after the service started (also with only sbx's
+    gateway in the file), then listed the gateway, `context7`, `rea`,
+    `browser`, `playwright` and `next-devtools` connected and `posthog`
+    needing sign-in; the agents page and running-agents guide say so.
+  - No code bug found. Cosmetic: a server whose only header or env value
+    was a secret keeps an empty `http_headers = {}` / `env = {}`, which
+    both agents accept. `scripts/test --no-sbx`, `cargo fmt --check`,
+    clippy and `pnpm check` passed (Rust tests 116). All `verify-*`
+    sandboxes, their staging folders and the scratch files were removed.
+
+- [x] **15.10** (plan step 10) Release, local part. `cli/Cargo.toml` and
+  `cli/Cargo.lock` say 1.20.0 (`sbx-tools --version` prints it). No other
+  file carries the CLI version: `install.sh` and the README's mise command
+  read the newest `cli-v*` release, the skill is installed from the
+  release tag, and the tests don't pin it. The `omp` and `agy` images need
+  nothing locally: `release.yml` gives each the next minor version when
+  the `shared/` change (`sbx-config-sync`, `sbx-launch`, already copied
+  into both templates by `scripts/sync-shared`) reaches `main`; the mise
+  kit is unchanged. `cli-release.yml` writes the GitHub release notes from
+  `git log`, so the notes below are a draft for the PR body.
+
+  *Result:* `scripts/test --no-sbx` passed (116 Rust tests;
+  `sbx-tools.test.sh` 50, `sbx-tools-mcp.test.sh` 46,
+  `sbx-config-sync.test.sh` 22), `cargo fmt --check` and
+  `cargo clippy --all-targets -- -D warnings` passed,
+  `cargo publish --dry-run --locked` packaged and built 1.20.0 (the
+  embedded `sbx-config-sync.sh` is inside `cli/`), and `pnpm check` and
+  `pnpm build` (18 pages) passed. Not pushed, tagged or released: that
+  waits for the owner.
+
+  Release notes draft (sbx-tools 1.20.0, with omp and agy images):
+
+  > **Every agent brings your host config.** `sbx-tools run AGENT` now
+  > copies each agent's own skills, subagents and MCP servers into its
+  > sandbox, for every agent sbx ships (claude, codex, copilot, cursor,
+  > devin, docker-agent, droid, kiro, opencode) as well as omp and agy;
+  > `shell` has nothing to bring. MCP servers are merged into the agent's
+  > own MCP file in its own format (JSON, Codex TOML, opencode), keeping
+  > sbx's `mcp-gateway` and anything else already there; a skill removed
+  > on the host is removed from the sandbox on the next run. The
+  > supported-agents page lists where each agent's config comes from.
+  >
+  > - **Choose what to bring:** `--sync LIST` takes a comma list of
+  >   `skills`, `agents`, `mcp` and `rules` (default
+  >   `skills,agents,mcp`); `--no-sync` is `--sync none`;
+  >   `SBX_TOOLS_SYNC` sets the default. `rules` adds your rules file as
+  >   a marked block, so sbx's own guidance stays.
+  > - **Skills folders:** new claude, codex, cursor and opencode sandboxes
+  >   are made with `sbx create --skills off` when skills are synced, so
+  >   your skills land in the agent's folder instead of sbx's read-only
+  >   skills store. Pass your own `--skills` to keep the store.
+  > - **`sbx run AGENT` after setup:** the shell hook now routes every
+  >   agent but `shell` through sbx-tools (it was omp, agy and claude).
+  >   `command sbx run AGENT` is plain sbx. Open a new shell after
+  >   upgrading to load the new hook.
+  > - **`sbx rm` once:** a sandbox made by plain `sbx run AGENT`, or by
+  >   sbx-tools 1.18 or 1.19 for an agent other than omp, agy and claude,
+  >   has no staging mount; sbx-tools says so in one line. `sbx rm NAME`,
+  >   then run again.
+  > - **claude:** local MCP servers that run `npx`, `uvx`, `bunx`, `node`,
+  >   `python3`, `uv` or `bun` now come along with the remote ones (the
+  >   mise kit has those programs); others stay on the host, with the
+  >   `sbx mcp add` command that serves one through sbx's gateway.
+  > - **Fix:** `--with-credentials` for claude no longer copies agy's
+  >   token files into the claude sandbox.
+  > - **Delegation:** agents started by `sbx-tools mcp` get the same
+  >   sandbox `sbx-tools run` makes: your host config for that agent, the
+  >   mise kit and the 1Password token, still with `--static-mcp none`
+  >   and never a server that runs `sbx-tools`.
+  > - **opencode:** its background service caches its config; after a run
+  >   that changed your MCP servers, `sbx exec NAME opencode service
+  >   restart`. Right after it starts, `opencode mcp list` can show no
+  >   servers for a few seconds.
+  > - **cursor:** a newly added MCP server loads only once approved:
+  >   `cursor-agent mcp enable NAME`, or start it with `--approve-mcps`.
+  >   sbx-tools prints a note when it adds one.
+  > - **Images:** `omp` and `agy` get the new `sbx-config-sync` (POSIX
+  >   `sh`; it removes files earlier runs copied that are gone from the
+  >   host, and never writes through a link). Files copied before 1.20
+  >   stay until you remove them.
 
 ## Lessons carried over from `sandbox-dev`
 

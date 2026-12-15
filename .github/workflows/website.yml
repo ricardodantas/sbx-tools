@@ -2,8 +2,9 @@ name: Website
 
 # Builds sbxtools.dev from website/ on every pull request and push that can
 # change it, and publishes it to GitHub Pages from main. The build checks the
-# page against README.md, install.sh, sbxenv.yaml and cli/src/mcp.rs, so a
-# change to those re-checks it. See docs/website-plan.md (D-W12, D-W13).
+# page against README.md, install.sh, sbxenv.yaml and cli/src/ (main.rs,
+# run.rs, mcp.rs, and the agent lists in init.rs, stage.rs and agents.rs), so
+# a change to those re-checks it. See docs/website-plan.md (D-W12, D-W13).
 on:
   push:
     branches: [main]
@@ -16,6 +17,9 @@ on:
       - cli/src/main.rs
       - cli/src/run.rs
       - cli/src/mcp.rs
+      - cli/src/init.rs
+      - cli/src/stage.rs
+      - cli/src/agents.rs
   pull_request:
     paths:
       - website/**
@@ -26,6 +30,9 @@ on:
       - cli/src/main.rs
       - cli/src/run.rs
       - cli/src/mcp.rs
+      - cli/src/init.rs
+      - cli/src/stage.rs
+      - cli/src/agents.rs
   workflow_dispatch:
 
 permissions: {}

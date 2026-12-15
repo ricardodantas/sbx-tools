@@ -1,36 +1,31 @@
 ---
 title: Running agents
-description: Start claude, omp, agy or any sbx agent with your host config.
+description: Start any sbx agent, or the omp and agy templates, with your host config.
 ---
 
 From a project folder:
 
 ```console
-# omp, with your host omp and agy config and the mise kit
-$ sbx run omp
-
-# agy, the same way
-$ sbx run agy
-
-# the built-in Claude agent from sbx, plus your remote MCP servers
+# sbx's own agents, with your skills, subagents and MCP servers for each
 $ sbx run claude
+$ sbx run codex
 
-# any other sbx agent, plus the mise kit and your 1Password token
-$ sbx-tools run codex
+# the omp and agy templates, with your host omp and agy config
+$ sbx run omp
+$ sbx run agy
 ```
 
-`sbx run omp`, `sbx run agy` and `sbx run claude` go through
-`sbx-tools run` (the shell hook from [setup](/docs/install/#what-setup-does)
-routes them). They create the sandbox `<agent>-<folder>` the first time, for
-example `omp-myproject`, and re-attach to it after that. All three add the
-[mise kit](/docs/guides/mise-kit/) by default and copy in your host config.
-
-`sbx-tools run` also starts every other agent sbx ships: `codex`, `copilot`,
-`cursor`, `devin`, `docker-agent`, `droid`, `kiro`, `opencode` and `shell`.
-Those get the mise kit and your
-[1Password token](/docs/guides/1password/), but no host config, so
-`--with-credentials` is refused for them. The hook leaves them alone:
-`sbx run codex` stays plain `sbx`, so call `sbx-tools run codex`.
+`sbx run AGENT` goes through `sbx-tools run` for every agent but `shell`
+(the shell hook from [setup](/docs/install/#what-setup-does) routes it):
+`omp`, `agy`, `claude`, `codex`, `copilot`, `cursor`, `devin`,
+`docker-agent`, `droid`, `kiro` and `opencode`. It creates the sandbox
+`<agent>-<folder>` the first time, for example `claude-myproject`, and
+re-attaches to it after that. Every agent gets the
+[mise kit](/docs/guides/mise-kit/) and your
+[1Password token](/docs/guides/1password/) by default, and its own host
+config: [Supported agents](/docs/reference/agents/) lists what each one
+brings. `shell` has no config to bring, so `sbx run shell` stays plain
+`sbx`; `sbx-tools run shell` adds the kit and the token.
 
 In a shell where the hook isn't loaded yet (right after install, or in a
 script), call the command directly. It takes the same options:
@@ -44,7 +39,8 @@ $ sbx-tools run omp
 | Option | Use it when | Without it |
 | --- | --- | --- |
 | `--name NAME` | You want a second sandbox for the same folder, or a name of your own | The name is `<agent>-<folder>`, lowercased |
-| `--with-credentials` (omp, agy, claude) | You trust this sandbox with your host sign-ins and don't want to sign in again | Sign in once inside the sandbox; host tokens stay on the host |
+| `--with-credentials` (claude, omp, agy) | You trust this sandbox with your host sign-ins and don't want to sign in again | Sign in once inside the sandbox; host tokens stay on the host |
+| `--sync LIST` | You want only some of your config (`skills`, `agents`, `mcp`, `rules`), or your rules file too | Skills, subagents and MCP servers are copied in on every run (`SBX_TOOLS_SYNC` changes the default) |
 | `--no-sync` | You want the agent's own defaults, not your host config | Your allowlisted host config is copied in on every run |
 | `--no-mise` | You bring your own toolchain, or want the smallest sandbox | The mise kit is added when the sandbox is created |
 | `--dry-run` | You want to see the `sbx` commands before anything runs | The commands run |
@@ -160,9 +156,34 @@ defaults. Use it to rule out your config when the agent misbehaves.
 $ sbx run omp --name omp-clean --no-sync
 ```
 
-Use a new `--name` for this: a sandbox keeps config an earlier run copied
-in, and `--no-sync` doesn't remove it. With `sbx run claude`, `--no-sync`
-also skips adding your MCP servers.
+For omp and agy, a later run with `--no-sync` removes what earlier runs
+copied in. sbx's own agents keep it until a run with sync on, so use a new
+`--name` for a clean one. `--no-sync` also skips adding your MCP servers.
+
+### Bring only part of your config
+
+`--sync` takes a comma list of `skills`, `agents` (subagents), `mcp` and
+`rules`. Without it, a run brings `skills,agents,mcp`; set
+`SBX_TOOLS_SYNC` to change that default.
+
+```console
+$ sbx run codex --sync skills,mcp       # no subagents
+$ sbx run claude --sync skills,agents,mcp,rules   # your CLAUDE.md too
+```
+
+`rules` is off by default: host rules files often name tools and paths
+that only exist on the host.
+
+### Agents that need one more step
+
+- **cursor** loads a new MCP server only once you approve it. sbx-tools
+  prints a note when it adds one: run `cursor-agent mcp enable NAME` in
+  the sandbox, or start it with `--approve-mcps`.
+- **opencode** keeps its config in a background service once that runs.
+  After a run that changed your MCP servers, restart it so it picks them
+  up: `sbx exec NAME opencode service restart`. For a few seconds after
+  the service starts, `opencode mcp list` can say "No MCP servers
+  configured" while it connects them; ask again.
 
 ### Leave out the mise kit
 
@@ -199,52 +220,65 @@ those tokens. It works on an existing sandbox too, since sign-ins are
 copied on every run. What it copies is in
 [Config sync and secrets](/docs/guides/config-sync/#credentials).
 
+It works for claude, omp and agy; other agents refuse it.
+
 :::caution
-The sandbox saves sign-ins to the template's sign-in store, which every
+omp and agy save sign-ins to the template's sign-in store, which every
 sandbox of that template shares. Tokens copied in once stay there after
 you stop passing the flag.
 :::
 
-## Claude and MCP servers
+## MCP servers
 
-`sbx run claude` keeps sbx's built-in Claude agent and adds your user-level
-MCP servers from `~/.claude.json`:
+Every agent gets the MCP servers from its own host config
+(`~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex; the
+[supported agents](/docs/reference/agents/) page lists each file). Before
+every attach, sbx-tools merges them into the agent's MCP file in the
+sandbox: the servers the last run added are replaced, and sbx's own
+entries, such as `mcp-gateway`, stay.
 
-- **Remote servers come along.** Servers with a `url` are added to Claude in
-  the sandbox, and their hosts are allowed in its network policy.
-- **Local servers are skipped.** stdio servers run host commands, which
-  don't exist in the Linux sandbox.
-- **Tokens stay on the host.** A server's `headers` (such as an
-  `Authorization` token) and any user name, password or query string in
-  its URL are left out unless you pass `--with-credentials`. A server whose
+- **Remote servers come along.** Servers with a `url` are added, and their
+  hosts are allowed in the sandbox's network policy.
+- **Local servers that run `npx`, `uvx`, `bunx`, `node`, `python3`, `uv` or
+  `bun` come along**, since the [mise kit](/docs/guides/mise-kit/) has
+  them. Other local servers run host programs the Linux sandbox doesn't
+  have: they stay on the host, and sbx-tools prints the `sbx mcp add`
+  command that serves one to the sandbox through sbx's MCP gateway
+  instead.
+- **Tokens stay on the host.** Literal `headers` and `env` values (such as
+  an `Authorization` token) and any user name, password or query string in
+  its URL are left out unless you pass `--with-credentials`; a value that
+  only names a variable (`${GITHUB_TOKEN}`) stays. A server whose
   URL path looks like a token is left out entirely.
 - **OAuth sign-in hosts need one approval.** A server that signs in with
   OAuth finds its sign-in host at run time, so sbx asks first: approve it
   with `sbx policy approval ls` on the host.
 
-Your servers are merged in again before every attach, so a server you add
-on the host shows up the next time you run `sbx run claude`. To pass a
-server's `Authorization` header through as well:
+A server you add on the host shows up the next time you run the agent. For
+claude, omp and agy, `--with-credentials` passes a server's
+`Authorization` header through as well:
 
 ```console
 $ sbx run claude --with-credentials
 ```
 
-:::note[A claude sandbox from before sbx-tools]
-A sandbox made with plain `sbx run claude` has no staging mount, so it can't
-pick up your servers. Remove it once, then start it again:
+:::note[A sandbox from before sbx-tools]
+A sandbox made with plain `sbx run AGENT`, or by sbx-tools 1.18 or 1.19
+for an agent other than claude, omp and agy, has no staging mount, so it
+can't pick up your config. sbx-tools says so in one line. Remove it once,
+then start it again:
 
 ```console
-$ sbx rm claude-myproject
-$ sbx run claude
+$ sbx rm codex-myproject
+$ sbx run codex
 ```
 :::
 
 ## Sign in once
 
-Sign-ins made inside a sandbox are kept by `sbx` in a store shared by every
-sandbox of the same template, and kept after `sbx rm`. So you sign in once
-per template, not once per project.
+Sign-ins are kept outside the sandbox, so you sign in once per agent,
+not once per project. For omp and agy, sign-ins made inside a sandbox go
+to a store every sandbox of that template shares, kept after `sbx rm`.
 
 - **omp with a Claude subscription.** Store it in `sbx` once (`sbx setup` or
   `sbx secret set`), then approve the `anthropic` binding when the first
@@ -262,15 +296,22 @@ per template, not once per project.
   Or sign in inside omp with `/login anthropic`.
 - **omp with other providers.** Sign in inside omp with `/login`.
 - **agy.** Run `agy` once in the sandbox and finish the Google sign-in.
+- **sbx's own agents.** Store the agent's key or sign-in in `sbx` once
+  (`sbx secret set openai --oauth` for codex, for example), or sign in
+  inside the sandbox; sbx's credential proxy serves it to every sandbox of
+  that agent. [Delegation](/docs/guides/delegation/#agents-that-do-the-task)
+  has the line for each agent.
 
-To reuse your host sign-ins instead, pass `--with-credentials`. Use it only
-for sandboxes you trust with those tokens; see
+To reuse your host sign-ins in omp, agy or claude instead, pass
+`--with-credentials`. Use it only for sandboxes you trust with those
+tokens; see
 [Config sync and secrets](/docs/guides/config-sync/#credentials).
 
 ## Allow a blocked host
 
-Each template allows a fixed list of hosts. When the agent reports a
-blocked request, allow the host for that sandbox only:
+Each sandbox allows a fixed list of hosts: sbx's list for the agent, the
+mise kit's, and the hosts of your remote MCP servers. When the agent
+reports a blocked request, allow the host for that sandbox only:
 
 ```console
 $ sbx policy allow network api.example.com --sandbox omp-myproject
@@ -288,7 +329,7 @@ the published images at major version 1 and the `sbx` on your `PATH`.
 | `SBX_OMP_KIT` | The omp template reference |
 | `SBX_AGY_KIT` | The agy template reference |
 | `SBX_MISE_KIT` | The mise kit reference |
-| `SBX_CLAUDE_KIT` | The agent used for `sbx run claude` (default `claude`) |
+| `SBX_<AGENT>_KIT` | The kit used for one of sbx's agents, such as `SBX_CLAUDE_KIT` or `SBX_DOCKER_AGENT_KIT` (default: the agent's name, sbx's own) |
 | `SBX_BIN` | The `sbx` binary |
 
 **Pin an exact image version**, for example while a newer release is

@@ -61,9 +61,13 @@ give them an API key (`sbx secret set anthropic`) or another provider.
 
 Notes per agent:
 
-- **omp, agy and claude** get the sandbox `sbx-tools run` makes: your host
-  config for that agent and the mise kit. The others start as sbx ships
-  them, with no host config.
+- **Every agent** gets the sandbox `sbx-tools run` makes: your host
+  skills, subagents and MCP servers for that agent, the mise kit and your
+  1Password token, with `--static-mcp none` (no sbx gateway, so no way to
+  reach this server and start more sandboxes). A server that runs
+  `sbx-tools` is never copied in.
+- **cursor** loads an MCP server you added only once it is approved
+  ([running agents](/docs/guides/running-agents/#agents-that-need-one-more-step)).
 - **docker-agent** runs its built-in `default` coding agent, not an agent
   file from the workspace.
 - **cursor** reads a task that is exactly one of its command names (`ls`,
@@ -75,14 +79,15 @@ Which agents load the gateway:
 
 - **omp and agy.** The sbx-tools templates add the gateway when they start.
   Tested end to end with omp asking, handing tasks to omp and to agy.
-- **claude, codex, devin, kiro and opencode.** Docker's
-  [MCP gateway docs](https://docs.docker.com/ai/sandboxes/mcp-gateway/) say
-  their sbx integrations register the gateway at startup, so they should get
-  the tools. Not tested with sbx-tools yet; in a claude sandbox,
-  `claude mcp list` shows sbx's `mcp-gateway`.
-- **Other sbx agents** (copilot, cursor, docker-agent, droid): Docker's docs
-  don't say. Load the server, then ask the agent to list its MCP tools. If
-  `delegate` isn't there, that agent can't delegate.
+- **claude, codex, copilot, devin, kiro and opencode.** sbx writes an
+  `mcp-gateway` entry into each one's MCP file when the sandbox starts
+  (seen in a sandbox of each on sbx 0.56; Docker's
+  [MCP gateway docs](https://docs.docker.com/ai/sandboxes/mcp-gateway/)
+  leave copilot out), so they should get the tools. Not tested as the
+  asking agent with sbx-tools yet.
+- **cursor, docker-agent and droid** get no gateway entry. Load the server,
+  then ask the agent to list its MCP tools. If `delegate` isn't there, that
+  agent can't delegate.
 
 A sandbox `delegate` creates starts with no MCP servers
 (`--static-mcp none`), so the agent in it can't hand the task on again. A
@@ -276,8 +281,8 @@ Here, a Copilot sandbox called `reviewer`:
 
    - Without `--name`, the name is `<agent>-<folder>`, such as
      `omp-myproject` or `omp-sbx`. `sbx ls` shows it.
-   - `sbx run omp`, `agy` and `claude` go through `sbx-tools run`, which
-     passes `--name` on to sbx: `sbx run omp --name omp-myproject-review`.
+   - `sbx run AGENT` goes through `sbx-tools run` for every agent but
+     `shell`, and `--name` names the sandbox: `sbx run omp --name omp-review`.
    - The name is fixed when the sandbox is created. To change it, `sbx rm`
      the sandbox and create it again.
    - Names starting with `dlg-` can't be allowed: those are the sandboxes
@@ -383,9 +388,9 @@ clipboard, screen). It stops following the log when the run ends.
   gets the same answer, so a caller can't probe which host paths exist.
 - One server runs at most 4 tasks at once and keeps at most 12 sandboxes.
   Runs still going when the server stops are stopped with it.
-- Delegated omp, agy and claude sandboxes get your host config and the
-  mise kit, like `sbx run`; the other agents' sandboxes get neither. None
-  gets your host sign-ins; sign-ins come from sbx (above).
+- Every delegated sandbox gets your host config for its agent and the mise
+  kit, like `sbx run`, but no MCP server that runs `sbx-tools` and no sbx
+  gateway. None gets your host sign-ins; sign-ins come from sbx (above).
 - The tools never run a host command and only touch sandboxes for folders
   this server allows, and the sandboxes you named with `--allow-sandbox`.
   Those run tasks with their own config, sign-ins and MCP servers, and are

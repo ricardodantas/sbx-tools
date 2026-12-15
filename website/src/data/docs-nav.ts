@@ -22,7 +22,13 @@ export const docsNav = [
   },
   {
     label: "Reference",
-    slugs: ["docs/reference/cli", "docs/reference/mcp-tools", "docs/reference/sbxenv", "docs/reference/templates"],
+    slugs: [
+      "docs/reference/agents",
+      "docs/reference/cli",
+      "docs/reference/mcp-tools",
+      "docs/reference/sbxenv",
+      "docs/reference/templates",
+    ],
   },
   { label: "Project", slugs: ["docs/project/releases", "docs/project/contributing"] },
 ] as const satisfies readonly DocsGroup[];

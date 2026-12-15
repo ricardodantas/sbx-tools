@@ -39,7 +39,7 @@ export const pages = {
     markdownPath: "/index.md",
     title: "sbx-tools: sandboxed agents, with your setup",
     description:
-      "sbx-tools runs AI coding agents in Docker Sandboxes with your MCP servers, skills and toolchain. Open source, Apache-2.0.",
+      "sbx-tools runs any Docker Sandboxes agent with your skills, subagents, MCP servers and toolchain. Open source, Apache-2.0.",
   },
   notFound: {
     path: "/404",
@@ -51,7 +51,7 @@ export const pages = {
 
 export const hero = {
   headline: "Sandboxed agents, with your setup.",
-  lead: "sbx-tools brings your MCP servers, skills and toolchain into Docker Sandboxes.",
+  lead: "sbx-tools runs any Docker Sandboxes agent with your skills, subagents, MCP servers and toolchain.",
   primary: { label: "All install routes", href: "#install" },
   secondary: { label: "Read the source", href: REPO_URL },
 } as const;
@@ -96,10 +96,10 @@ export const commandIndex = {
   heading: "The sbx you know.",
   intro: "The first run creates the sandbox. Every run after that re-attaches to it.",
   rows: [
-    { base: "sbx run", arg: "claude", what: "Claude Code, with your remote MCP servers." },
-    { base: "sbx run", arg: "omp", what: "Oh My Pi, with your skills and settings." },
-    { base: "sbx run", arg: "agy", what: "Antigravity, signed in once for every project." },
-    { base: "sbx-tools run", arg: "codex", what: "Any other sbx agent, plus the toolchain and your 1Password token." },
+    { base: "sbx run", arg: "claude", what: "Claude Code, with your skills, subagents and MCP servers." },
+    { base: "sbx run", arg: "codex", what: "Codex, or any other sbx agent, the same way: its own skills, subagents and MCP servers." },
+    { base: "sbx run", arg: "omp", what: "Oh My Pi, a template sbx-tools adds, with your skills and settings." },
+    { base: "sbx run", arg: "agy", what: "Antigravity, the other template, signed in once for every project." },
     { base: "sbx-tools", arg: "init", what: "Saves the project setup in sbxenv.yaml." },
     { base: "sbx-tools", arg: "mcp", what: "Hands tasks between sandboxes." },
   ],
@@ -111,13 +111,13 @@ export const sandboxDiff = {
   heading: "What a new sandbox starts with.",
   intro: "Plain sbx starts every agent clean. sbx-tools brings what it already had on your machine.",
   label: "A diff of a new sandbox, before and after sbx-tools",
-  from: "--- a/sbx run omp",
-  to: "+++ b/sbx run omp, with sbx-tools",
+  from: "--- a/sbx run <agent>",
+  to: "+++ b/sbx run <agent>, with sbx-tools",
   lines: [
     { kind: "hunk", text: "@@ a first run in my-project @@" },
-    { kind: "del", text: "an empty ~/.omp and ~/.gemini" },
+    { kind: "del", text: "an empty ~/.claude, ~/.codex, ~/.omp, ..." },
     { kind: "del", text: "none of your MCP servers" },
-    { kind: "add", text: "your MCP servers, skills, agents and settings" },
+    { kind: "add", text: "your skills, subagents and MCP servers for that agent" },
     { kind: "add", text: "a mise toolchain that follows .mise.toml" },
     { kind: "add", text: "the same sandbox again tomorrow" },
   ],
@@ -132,14 +132,14 @@ export const secrets = {
   intro: "An allowlist of your config is copied in, through a read-only mount.",
   facts: [
     { before: "Tokens, sessions and agent databases stay behind unless you pass ", code: "--with-credentials", after: "." },
-    { before: "A Claude subscription reaches omp through the sbx credential proxy.", code: "", after: "" },
+    { before: "Literal tokens in MCP headers and URLs are left out; a reference such as ", code: "${GITHUB_TOKEN}", after: " stays." },
   ],
   diagramLabel:
     "Diagram of config sync: host config is copied through an allowlist to a staging folder, mounted read-only into the sandbox, then copied to the agent's home; tokens, sessions and databases stay on the host",
   diagram: [
     [["muted", "host"], ["plain", "                                 "], ["muted", "sandbox"]],
     [],
-    [["plain", "~/.omp   ~/.gemini                    /home/agent"]],
+    [["plain", "~/.claude  ~/.codex  ~/.omp           /home/agent"]],
     [["plain", "    |                                      ^"]],
     [["plain", "    | "], ["accent", "allowlist copy"], ["plain", "                       | "], ["accent", "sbx-config-sync"]],
     [["plain", "    v                                      |"]],

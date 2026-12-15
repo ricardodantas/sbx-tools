@@ -57,7 +57,7 @@ pub fn setup(o: Options) -> Result<()> {
     }
     println!();
     println!("Done. Open a new terminal, then from any project folder:");
-    println!("  sbx run omp");
+    println!("  sbx run claude    (or codex, omp, any sbx agent)");
     Ok(())
 }
 
@@ -109,7 +109,7 @@ fn shell_rc(o: &Options) -> Result<()> {
         Rc::File(rc) => rc,
         Rc::Unsupported => {
             say(&format!(
-                "shell: {} isn't supported by shell-init (bash and zsh are); sbx-tools run omp works without it",
+                "shell: {} isn't supported by shell-init (bash and zsh are); sbx-tools run AGENT works without it",
                 if shell.is_empty() { "unknown" } else { &shell }
             ));
             return Ok(());
@@ -128,7 +128,7 @@ fn shell_rc(o: &Options) -> Result<()> {
         return Ok(());
     }
 
-    let mut block = String::from("\n# sbx-tools: `sbx run omp` and `sbx run agy`\n");
+    let mut block = String::from("\n# sbx-tools: `sbx run AGENT` with your host config\n");
     if let Some(dir) = &o.path_dir {
         let cwd = std::env::current_dir().context("reading the current folder")?;
         let dir = absolute(dir, &cwd);

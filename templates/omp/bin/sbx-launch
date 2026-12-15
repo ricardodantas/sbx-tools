@@ -138,8 +138,11 @@ if [ "${SBX_CRED_ANTHROPIC_MODE:-none}" = none ] && [ "${SBX_ANTHROPIC_PROBE:-on
   [ "$code" = 200 ] && export ANTHROPIC_OAUTH_TOKEN=sk-ant-oat01-proxy-managed
 fi
 
+# Exit 3: no staging folder (the sandbox was made without the mount).
 if command -v "$config_sync" >/dev/null 2>&1; then
-  "$config_sync" || log "config sync failed; starting with the sandbox's own config"
+  "$config_sync"; sync_rc=$?
+  [ "$sync_rc" = 0 ] || [ "$sync_rc" = 3 ] ||
+    log "config sync failed; starting with the sandbox's own config"
 fi
 
 # Register sbx's MCP gateway (MCP_GATEWAY_URL, set in every sandbox) with

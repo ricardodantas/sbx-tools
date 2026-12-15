@@ -10,7 +10,7 @@ fake_home() {
   mkdir -p "$H/.claude" "$H/.omp/agent/agents" "$H/.omp/agent/sessions" \
            "$H/.gemini/antigravity-cli" "$H/.gemini/config" "$T/elsewhere"
   echo '{"model":"opus"}' > "$H/.claude/settings.json"
-  echo '{"oauthAccount":{"emailAddress":"x@example.com"},"mcpServers":{"remote":{"type":"http","url":"https://mcp.example.org/mcp","headers":{"Authorization":"Bearer SECRET"}},"local":{"command":"/Users/me/bin/x"},"mcp-gateway":{"type":"http","url":"http://gw"}}}' > "$H/.claude.json"
+  echo '{"oauthAccount":{"emailAddress":"x@example.com"},"mcpServers":{"remote":{"type":"http","url":"https://mcp.example.org/mcp","headers":{"Authorization":"Bearer SECRET"}},"local":{"command":"/Users/me/bin/x"},"docs":{"command":"npx","args":["-y","docs-mcp"]},"self":{"command":"sbx-tools","args":["mcp"]},"mcp-gateway":{"type":"http","url":"http://gw"}}}' > "$H/.claude.json"
   echo '# agent' > "$T/elsewhere/a1.md"
   ln -s "$T/elsewhere/a1.md" "$H/.omp/agent/agents/a1.md"
   echo s > "$H/.omp/agent/sessions/s.jsonl"
@@ -26,12 +26,22 @@ fake_home() {
 # A fake sbx that logs each call; `inspect` succeeds when $T/exists is
 # there and prints it (sbx's JSON, with the sandbox's workspace). `create`
 # writes the OP_SERVICE_ACCOUNT_TOKEN it inherited to $T/create-token.
+# `exec [-i] NAME CMD...` runs CMD here, with $T/sb as the sandbox's home
+# and the sandbox's staging folder as /run/host-config (none when
+# $T/no-mount is there: a sandbox sbx-tools didn't make).
 fake_sbx() {
   cat > "$T/sbx" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" >> "$T/calls"
 [ "\$1" = inspect ] && { [ -f "$T/exists" ] || exit 1; cat "$T/exists"; exit 0; }
 [ "\$1" = create ] && printf '%s' "\${OP_SERVICE_ACCOUNT_TOKEN-unset}" > "$T/create-token"
+if [ "\$1" = exec ]; then
+  shift; [ "\$1" = -i ] && shift
+  n="\$1"; shift
+  if [ -f "$T/no-mount" ]; then SBX_HOST_CONFIG="$T/none"; else SBX_HOST_CONFIG="$T/cache/sbx-tools/\$n/config"; fi
+  mkdir -p "$T/sb"
+  HOME="$T/sb" SBX_HOST_CONFIG="\$SBX_HOST_CONFIG" exec "\$@"
+fi
 exit 0
 SH
   chmod +x "$T/sbx"
@@ -191,37 +201,192 @@ test_run_no_sync_stages_nothing() {
   assert_eq "$(ls -A "$T/cache/sbx-tools/agy-my-project/config" | wc -l | tr -d ' ')" 0
 }
 
-test_stage_claude_keeps_remote_mcp_servers_only() {
+test_stage_claude_keeps_the_mcp_servers_a_sandbox_can_run() {
   fake_home
-  HOME="$T/home" "$SCRIPT" stage claude "$T/out"
-  f="$T/out/.claude/mcp-servers.json"
-  assert_eq "$(jq -c '.mcpServers|keys' "$f")" '["remote"]'
+  HOME="$T/home" "$SCRIPT" stage claude "$T/out" 2> "$T/err"
+  f="$T/out/.sbx-tools/mcp/claude.json"
+  assert_eq "$(jq -c '.mcpServers|keys' "$f")" '["docs","remote"]'
+  assert_eq "$(jq -c '.mcpServers.docs' "$f")" '{"args":["-y","docs-mcp"],"command":"npx"}'
   assert_not_contains "$f" SECRET
   assert_not_contains "$f" emailAddress
   assert_no_file "$T/out/.claude/settings.json"
+  assert_contains "$T/err" ".claude.json: left out MCP server local: it runs /Users/me/bin/x, which the sandbox doesn't have"
+  assert_contains "$T/err" "sbx mcp add local --command /Users/me/bin/x --args ..."
+  assert_contains "$T/err" "left out MCP server self: it runs sbx-tools"
+  assert_contains "$T/err" "left out MCP server mcp-gateway: that name is sbx's own MCP gateway"
+}
+
+# A host whose skills live in ~/.agents/skills, with relative links to
+# them from the agents' own folders (the owner's layout), plus the state
+# that must never leave the host.
+skills_home() {
+  fake_home
+  mkdir -p "$H/.agents/skills/shared/scripts" "$H/.claude/skills/own" "$H/.claude/agents" \
+           "$H/.claude/plugins/p" "$H/.codex/skills" "$H/.codex/agents"
+  echo '# shared' > "$H/.agents/skills/shared/SKILL.md"
+  echo 'echo hi' > "$H/.agents/skills/shared/scripts/run.sh"
+  ln -s ../../.agents/skills/shared "$H/.claude/skills/shared"
+  ln -s ../../.agents/skills/shared "$H/.codex/skills/shared"
+  echo '# own' > "$H/.claude/skills/own/SKILL.md"
+  echo '# reviewer' > "$H/.claude/agents/reviewer.md"
+  echo 'name = "r"' > "$H/.codex/agents/r.toml"
+  echo plugin > "$H/.claude/plugins/p/x.js"
+  echo db > "$H/.claude/state.db"
+  echo '{"token":"DUMMY-CRED"}' > "$H/.claude/.credentials.json"
+  echo h > "$H/.claude/history.jsonl"
+  echo '# host rules' > "$H/.claude/CLAUDE.md"
+}
+
+test_stage_claude_copies_skills_through_links_and_subagents() {
+  skills_home
+  HOME="$T/home" "$SCRIPT" stage claude "$T/out" 2>/dev/null
+  o="$T/out/.claude"
+  assert_file "$o/skills/shared/SKILL.md"
+  assert_file "$o/skills/shared/scripts/run.sh"
+  [ ! -L "$o/skills/shared" ] || fail "skill staged as a link"
+  assert_file "$o/skills/own/SKILL.md"
+  assert_file "$o/agents/reviewer.md"
+  assert_no_file "$o/settings.json"
+  assert_no_file "$o/plugins"
+  assert_no_file "$o/state.db"
+  assert_no_file "$o/.credentials.json"
+  assert_no_file "$o/history.jsonl"
+  assert_no_file "$T/out/.agents"
+  # Rules come only with --sync rules (plan step 5).
+  assert_no_file "$o/rules"
+  assert_no_file "$o/CLAUDE.md"
+}
+
+# codex reads ~/.agents/skills and ~/.codex/skills: a skill both hold
+# (one links to the other) is staged once, in .agents/skills.
+test_stage_codex_stages_a_linked_skill_once() {
+  skills_home
+  HOME="$T/home" "$SCRIPT" stage codex "$T/out" 2>/dev/null
+  assert_file "$T/out/.agents/skills/shared/SKILL.md"
+  assert_no_file "$T/out/.codex/skills/shared"
+  assert_file "$T/out/.codex/agents/r.toml"
+  assert_no_file "$T/out/.claude"
+}
+
+test_stage_shell_brings_nothing_and_says_why() {
+  fake_home
+  HOME="$T/home" "$SCRIPT" stage shell "$T/out" 2> "$T/err"
+  assert_eq "$(ls -A "$T/out" | sort | tr '\n' ' ')" ".gitignore .sbx-meta "
+  assert_contains "$T/err" "shell: nothing to stage"
+}
+
+test_run_dry_run_reports_staged_totals() {
+  skills_home; fake_sbx
+  kits run claude --dry-run > "$T/out" 2> "$T/err"
+  assert_contains "$T/err" "dry run: staged "
+  assert_contains "$T/err" "one stage may copy 20000 files and folders and 256 MiB"
 }
 
 test_run_claude_uses_builtin_agent_and_merges_mcp() {
   fake_home; fake_sbx
+  mkdir -p "$T/sb"
+  echo '{"userID":"u","mcpServers":{"mcp-gateway":{"type":"http","url":"http://gw:8811/mcp"}}}' > "$T/sb/.claude.json"
   kits run claude
   c="$T/calls"
-  assert_contains "$c" "create --name claude-my-project --kit ghcr.io/ricardodantas/sbx-tools/mise:1 claude . "
+  assert_contains "$c" "create --name claude-my-project --skills off --kit ghcr.io/ricardodantas/sbx-tools/mise:1 claude . "
   assert_contains "$c" "policy allow network mcp.example.org:443 --sandbox claude-my-project"
   assert_contains "$c" "exec claude-my-project sh -c"
   assert_contains "$c" "run --name claude-my-project"
+  assert_eq "$(jq -c '.mcpServers|keys' "$T/sb/.claude.json")" '["docs","mcp-gateway","remote"]'
+  assert_eq "$(jq -r .userID "$T/sb/.claude.json")" u
+  assert_not_contains "$T/sb/.claude.json" SECRET
 }
 
-test_run_other_sbx_agents_get_mise_and_token_but_no_config() {
-  fake_home; fake_sbx
-  OP_TOKEN="$DUMMY_TOKEN" kits run codex 2> "$T/err"
-  c="$T/calls"
-  assert_contains "$c" "create --name codex-my-project -e OP_SERVICE_ACCOUNT_TOKEN --kit ghcr.io/ricardodantas/sbx-tools/mise:1 codex ."
-  assert_not_contains "$c" host-config
-  assert_not_contains "$c" "policy allow"
+# A host with Codex servers (TOML) and a shared skill; a sandbox whose
+# config.toml sbx wrote, with its gateway and a comment.
+codex_home() {
+  fake_home
+  mkdir -p "$H/.codex" "$H/.agents/skills/s" "$T/sb/.codex"
+  echo '# s' > "$H/.agents/skills/s/SKILL.md"
+  printf '[mcp_servers.n]\ncommand = "npx"\nargs = ["-y", "n-mcp"]\n[mcp_servers.r]\nurl = "https://codex-mcp.example.com/mcp"\n' > "$H/.codex/config.toml"
+  printf '# sbx wrote this\nmodel_provider = "sandboxd"\n\n[mcp_servers.mcp-gateway]\nurl = "http://gw:8811/mcp"\nrequired = true\n' > "$T/sb/.codex/config.toml"
+}
+
+test_run_codex_mounts_copies_merges_and_allows() {
+  codex_home; fake_sbx
+  kits run codex 2> "$T/err"
+  c="$T/calls" f="$T/sb/.codex/config.toml"
+  assert_contains "$c" "create --name codex-my-project --skills off --kit ghcr.io/ricardodantas/sbx-tools/mise:1 codex . $T/cache/sbx-tools/codex-my-project/config:/run/host-config:ro"
+  assert_contains "$c" "policy allow network codex-mcp.example.com:443 --sandbox codex-my-project"
+  assert_contains "$c" "exec codex-my-project sh -c"
+  assert_contains "$c" "exec -i codex-my-project sh -c"
+  assert_file "$T/sb/.agents/skills/s/SKILL.md"
+  assert_contains "$f" "# sbx wrote this"
+  assert_contains "$f" "[mcp_servers.mcp-gateway]"
+  assert_contains "$f" "[mcp_servers.r]"
+  assert_contains "$f" "[mcp_servers.n]"
+  assert_eq "$(cat "$T/sb/.sbx-tools/mcp-codex.json")" '["n","r"]'
   assert_contains "$c" "run --name codex-my-project"
-  assert_no_file "$T/cache/sbx-tools/codex-my-project"
-  kits run shell --no-mise
-  assert_contains "$c" "create --name shell-my-project shell ."
+
+  # The next run, after the host dropped a server and the skill.
+  printf '[mcp_servers.n]\ncommand = "npx"\nargs = ["-y", "n-mcp"]\n' > "$H/.codex/config.toml"
+  rm -r "$H/.agents/skills/s"
+  exists "$T/ws/My Project"
+  kits run codex 2> "$T/err"
+  assert_not_contains "$f" "[mcp_servers.r]"
+  assert_contains "$f" "[mcp_servers.n]"
+  assert_contains "$f" "[mcp_servers.mcp-gateway]"
+  assert_no_file "$T/sb/.agents/skills/s"
+}
+
+test_run_codex_sync_none_mounts_an_empty_folder_and_execs_nothing() {
+  codex_home; fake_sbx
+  kits run codex --sync none
+  c="$T/calls"
+  assert_contains "$c" "codex . $T/cache/sbx-tools/codex-my-project/config:/run/host-config:ro"
+  assert_not_contains "$c" "exec "
+  assert_not_contains "$c" "--skills off"
+  assert_eq "$(ls -A "$T/cache/sbx-tools/codex-my-project/config" | wc -l | tr -d ' ')" 0
+}
+
+test_run_sync_list_from_the_environment() {
+  codex_home; fake_sbx
+  SBX_TOOLS_SYNC=mcp kits run codex
+  assert_not_contains "$T/calls" "--skills off"
+  assert_no_file "$T/sb/.agents/skills/s"
+  assert_contains "$T/sb/.codex/config.toml" "[mcp_servers.n]"
+  rc=0; SBX_TOOLS_SYNC=settings kits run codex 2> "$T/err" || rc=$?
+  assert_eq "$rc" 2
+  assert_contains "$T/err" 'SBX_TOOLS_SYNC=settings: --sync: unknown part "settings"'
+}
+
+test_run_your_own_skills_flag_wins() {
+  codex_home; fake_sbx
+  kits run codex --skills readonly
+  assert_contains "$T/calls" "create --name codex-my-project --skills readonly --kit"
+  assert_not_contains "$T/calls" "--skills off"
+}
+
+test_run_a_sandbox_without_the_mount_gets_the_sbx_rm_note() {
+  codex_home; fake_sbx; exists "$T/ws/My Project"; touch "$T/no-mount"
+  kits run codex 2> "$T/err"
+  assert_eq "$(grep -c . "$T/err")" 1 "lines on stderr"
+  assert_contains "$T/err" "codex-my-project was not made by sbx-tools, so your config can't reach it; to fix: sbx rm codex-my-project, then sbx-tools run codex"
+  assert_contains "$T/calls" "run --name codex-my-project"
+}
+
+test_run_dry_run_shows_the_sync_without_running_it() {
+  codex_home; fake_sbx
+  kits run codex --dry-run > "$T/out" 2>/dev/null
+  assert_contains "$T/out" "'exec' 'codex-my-project' 'sh' '-c' '<copy your config into the sandbox>'"
+  assert_contains "$T/out" "'<merge your MCP servers into ~/.codex/config.toml>'"
+  assert_no_file "$T/sb/.codex/config.toml.sbx-tmp"
+  assert_not_contains "$T/calls" "exec "
+}
+
+test_run_shell_gets_mise_and_token_but_no_config() {
+  fake_home; fake_sbx
+  OP_TOKEN="$DUMMY_TOKEN" kits run shell 2> "$T/err"
+  c="$T/calls"
+  assert_contains "$c" "create --name shell-my-project -e OP_SERVICE_ACCOUNT_TOKEN --kit ghcr.io/ricardodantas/sbx-tools/mise:1 shell ."
+  assert_not_contains "$c" host-config
+  assert_not_contains "$c" "exec "
+  assert_no_file "$T/cache/sbx-tools/shell-my-project"
 }
 
 test_run_rejects_unknown_agents_and_credentials_for_others() {
@@ -238,18 +403,27 @@ test_run_rejects_unknown_agents_and_credentials_for_others() {
 test_run_claude_with_credentials_keeps_headers() {
   fake_home; fake_sbx
   kits run claude --with-credentials
-  assert_contains "$T/cache/sbx-tools/claude-my-project/auth/.claude/mcp-servers.json" SECRET
+  a="$T/cache/sbx-tools/claude-my-project/auth"
+  assert_contains "$a/.sbx-tools/mcp/claude.json" SECRET
+  assert_eq "$(jq -c '.mcpServers|keys' "$a/.sbx-tools/mcp/claude.json")" '["docs","remote"]'
+  # agy's sign-ins are agy's: a claude sandbox doesn't get them.
+  assert_no_file "$a/.gemini"
 }
 
-test_shell_init_routes_only_our_agents() {
+# Every agent with config to bring goes through sbx-tools (decision 1);
+# shell, other commands and `command sbx` stay sbx's.
+test_shell_init_routes_every_agent_but_shell() {
   fake_home
   mkdir -p "$T/bin"
   printf '#!/bin/sh\necho "kits $*"\n' > "$T/bin/sbx-tools"
   printf '#!/bin/sh\necho "real $*"\n' > "$T/bin/sbx"
   chmod +x "$T/bin/sbx-tools" "$T/bin/sbx"
-  out="$(PATH="$T/bin:$PATH" bash -c "$("$SCRIPT" shell-init)"'
-    sbx run omp . -- -c; sbx run claude; sbx run codex; sbx ls')"
-  assert_eq "$out" "$(printf 'kits run omp . -- -c\nkits run claude\nreal run codex\nreal ls')"
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null || continue
+    out="$(PATH="$T/bin:$PATH" "$sh" -c "$("$SCRIPT" shell-init)"'
+      sbx run omp . -- -c; sbx run claude; sbx run codex; sbx run docker-agent; sbx run shell; command sbx run codex; sbx ls')"
+    assert_eq "$out" "$(printf 'kits run omp . -- -c\nkits run claude\nkits run codex\nkits run docker-agent\nreal run shell\nreal run codex\nreal ls')" "$sh"
+  done
 }
 
 # Dummy secrets in omp/agy config files (C4). Values are fake.
@@ -285,7 +459,7 @@ test_stage_claude_strips_url_credentials() {
   fake_home
   echo '{"mcpServers":{"u":{"type":"http","url":"https://audit:DUMMY-USER@mcp2.example.org/mcp"},"q":{"type":"http","url":"https://mcp.example.org/mcp?api_key=DUMMY-QUERY"},"p":{"type":"http","url":"https://mcp3.example.org/s/aB3dE5fG7hJ9kL1mN3pQ/mcp"}}}' > "$H/.claude.json"
   HOME="$T/home" "$SCRIPT" stage claude "$T/out" 2>/dev/null
-  f="$T/out/.claude/mcp-servers.json"
+  f="$T/out/.sbx-tools/mcp/claude.json"
   assert_not_contains "$f" DUMMY
   assert_not_contains "$f" aB3dE5
   assert_eq "$(jq -c '.mcpServers|keys' "$f")" '["q","u"]'
@@ -365,6 +539,18 @@ test_allow_mcp_hosts_only_from_own_config() {
   assert_contains "$T/out.txt" "'network' 'api.example.com:8443' '--sandbox' 'sb'"
   assert_not_contains "$T/out.txt" planted
   assert_contains "$T/err" "skipped MCP host planted.example:443"
+}
+
+# Codex keeps its servers in TOML: they are staged in the shared shape, and
+# their hosts pass the "your own config names it" check.
+test_allow_mcp_hosts_reads_a_staged_codex_config() {
+  fake_home; fake_sbx
+  mkdir -p "$H/.codex"
+  printf '# mine\n[mcp_servers.r]\nurl = "https://codex-mcp.example.com/mcp"\n[mcp_servers.n]\ncommand = "npx"\nargs = ["x"]\n' > "$H/.codex/config.toml"
+  HOME="$T/home" "$SCRIPT" stage codex "$T/out" 2>/dev/null
+  assert_eq "$(jq -c '.mcpServers|keys' "$T/out/.sbx-tools/mcp/codex.json")" '["n","r"]'
+  HOME="$T/home" SBX_BIN="$T/sbx" "$SCRIPT" allow-mcp-hosts "$T/out" sb --dry-run > "$T/out.txt"
+  assert_contains "$T/out.txt" "'network' 'codex-mcp.example.com:443' '--sandbox' 'sb'"
 }
 
 # N14 and dry run: omp auth export runs in the private auth folder, and not

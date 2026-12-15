@@ -21,8 +21,11 @@ check the page again before relying on a detail.
   <https://docs.docker.com/ai/sandboxes/configuration/environment-files/>
 - Settings (`kit.allowedSources`, `kit.allowLocalKits`):
   <https://docs.docker.com/ai/sandboxes/configuration/settings/>
-- Shared skills (`sbx skills`):
-  <https://docs.docker.com/ai/sandboxes/workflows/agent-skills/>
+- Shared skills (`sbx skills`, the store mounted over an agent's skills
+  folder): <https://docs.docker.com/ai/sandboxes/workflows/agent-skills/>
+- Agents sbx ships: <https://docs.docker.com/ai/sandboxes/agents/>
+- MCP gateway (`sbx mcp add`, which agents load it):
+  <https://docs.docker.com/ai/sandboxes/mcp-gateway/>
 - CLI reference: `sbx run` <https://docs.docker.com/reference/cli/sbx/run/>,
   `sbx kit` <https://docs.docker.com/reference/cli/sbx/kit/>,
   `sbx template` <https://docs.docker.com/reference/cli/sbx/template/>
@@ -40,6 +43,34 @@ check the page again before relying on a detail.
   - `dev-tools/` (a binaries-only mixin)
   - `shared-cache/` (a `host-mount@1` cache)
   - `shell/` (the smallest workload)
+
+## Agent config locations
+
+Where each agent keeps skills, subagents, MCP servers and rules on the host
+(`cli/src/agents.rs`, and the
+[supported agents page](../website/src/content/docs/docs/reference/agents.md)).
+Checked on 2026-12-15; step 0 of
+[agent-agnostic-plan.md](agent-agnostic-plan.md) records what was seen in
+sbx 0.56 sandboxes.
+
+- Claude Code: skills <https://code.claude.com/docs/en/skills>, subagents
+  <https://code.claude.com/docs/en/sub-agents>, MCP
+  <https://code.claude.com/docs/en/mcp>
+- Codex: skills <https://developers.openai.com/codex/skills>, MCP
+  <https://developers.openai.com/codex/mcp>, `AGENTS.md`
+  <https://developers.openai.com/codex/guides/agents-md>
+- GitHub Copilot CLI:
+  <https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/overview>
+- Cursor CLI: MCP <https://cursor.com/docs/cli/mcp>
+- Devin CLI: <https://docs.devin.ai/cli>, subagents
+  <https://docs.devin.ai/cli/subagents>
+- Docker Agent (`docker-agent`): <https://github.com/docker/docker-agent>
+- Factory Droid: MCP <https://docs.factory.ai/cli/configuration/mcp>,
+  custom droids <https://docs.factory.ai/cli/configuration/custom-droids>
+- Kiro CLI: MCP <https://kiro.dev/docs/cli/mcp/>
+- opencode: skills <https://opencode.ai/docs/skills/>, agents
+  <https://opencode.ai/docs/agents/>, MCP
+  <https://opencode.ai/docs/mcp-servers/>
 
 ## Tools
 

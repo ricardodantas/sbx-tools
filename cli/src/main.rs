@@ -1,6 +1,9 @@
-//! sbx-tools: run the omp and agy Docker Sandboxes templates with your host
-//! agent config, and write `sbxenv.yaml` files. See the repo README.
+//! sbx-tools: run any Docker Sandboxes agent with your host skills,
+//! subagents and MCP servers (and the two agents it adds as templates, omp
+//! and agy), and write `sbxenv.yaml` files. See the repo README.
 
+mod agents;
+mod host_mcp;
 mod init;
 mod mcp;
 mod mcp_common;
@@ -26,31 +29,39 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Start (or re-attach to) a sandbox for omp, agy, claude or another sbx agent.
+    /// Start (or re-attach to) a sandbox for any sbx agent, or omp or agy.
     ///
-    /// AGENT is omp, agy or one of sbx's built-in agents (claude, codex,
-    /// copilot, cursor, devin, docker-agent, droid, kiro, opencode, shell).
-    /// omp, agy and claude get your host config; every agent gets the mise
-    /// kit and the 1Password token.
+    /// AGENT is one of sbx's agents (claude, codex, copilot, cursor, devin,
+    /// docker-agent, droid, kiro, opencode, shell) or one of the omp and agy
+    /// templates.
+    /// Every agent but shell gets your host config for it (skills,
+    /// subagents and MCP servers by default); every agent gets the mise kit
+    /// and the 1Password token.
     ///
-    /// Options: --with-credentials (also hand your host sign-ins over),
-    /// --no-sync (copy no host config), --no-mise (leave the mise kit out),
+    /// Options: --with-credentials (also hand your host sign-ins over;
+    /// claude, omp and agy only), --sync LIST (what to bring: skills, agents, mcp,
+    /// rules, or none; default skills,agents,mcp or SBX_TOOLS_SYNC),
+    /// --no-sync (same as --sync none), --no-mise (leave the mise kit out),
     /// --no-op-token (don't pass OP_SERVICE_ACCOUNT_TOKEN in), --name NAME,
     /// --dry-run. Every other flag goes to `sbx create`; plain
     /// arguments are workspace paths (PATH[:TARGET][:ro]); arguments after
     /// `--` go to the agent.
     #[command(disable_help_flag = true)]
     Run {
-        /// omp, agy, claude (plus your MCP servers), or another sbx agent:
-        /// codex, copilot, cursor, devin, docker-agent, droid, kiro,
-        /// opencode, shell
+        /// omp, agy, or one of sbx's agents: claude, codex, copilot,
+        /// cursor, devin, docker-agent, droid, kiro, opencode, shell
         #[arg(value_name = "AGENT")]
         template: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
         args: Vec<String>,
     },
-    /// Copy the allowlisted host config for TEMPLATE into DIR.
-    Stage { template: String, dir: PathBuf },
+    /// Copy the allowlisted host config for AGENT into DIR: a template's
+    /// allowlist, or an sbx agent's skills, subagents and MCP servers.
+    Stage {
+        #[arg(value_name = "AGENT")]
+        template: String,
+        dir: PathBuf,
+    },
     /// Allow the remote MCP hosts found in DIR for SANDBOX.
     AllowMcpHosts {
         dir: PathBuf,
@@ -60,7 +71,7 @@ enum Cmd {
     },
     /// Write an sbxenv.yaml for a project (interactive without --yes).
     Init {
-        /// Agent: omp, agy, or a built-in sbx agent such as claude
+        /// Agent: omp, agy, or one of sbx's agents such as claude (kits only)
         #[arg(long)]
         agent: Option<String>,
         /// Kit to add: `mise`, or any kit reference (repeatable)
@@ -85,7 +96,8 @@ enum Cmd {
         #[arg(default_value = ".")]
         dir: PathBuf,
     },
-    /// Print a shell function that makes `sbx run omp|agy|claude` call sbx-tools.
+    /// Print a shell function that makes `sbx run AGENT` call sbx-tools, for
+    /// every agent but shell.
     ShellInit,
     /// One-time setup: load shell-init from your shell's rc file, allow the
     /// sbx-tools images in sbx's kit.allowedSources, and install the agent
@@ -161,15 +173,28 @@ pub fn log(msg: &str) {
     eprintln!("sbx-tools: {msg}");
 }
 
-const SHELL_INIT: &str = r#"# sbx-tools: `sbx run omp`, `sbx run agy` and `sbx run claude` start with
-# your host config; every other sbx command is unchanged.
-sbx() {
-  case "${1-} ${2-}" in
-    "run omp"|"run agy"|"run claude") shift; command sbx-tools run "$@" ;;
-    *) command sbx "$@" ;;
-  esac
+/// The shell function `shell-init` prints: `sbx run AGENT` goes to
+/// `sbx-tools run` for every agent with config to bring (every row but
+/// `shell`); plain sbx stays `command sbx run AGENT` (plan decision 1).
+fn shell_init() -> String {
+    let routed: Vec<String> = agents::AGENTS
+        .iter()
+        .filter(|a| a.none_reason.is_none())
+        .map(|a| format!("\"run {}\"", a.name))
+        .collect();
+    format!(
+        "# sbx-tools: `sbx run AGENT` starts AGENT with your host config (skills,\n\
+         # subagents, MCP servers); `command sbx run AGENT` is plain sbx. Every\n\
+         # other sbx command is unchanged.\n\
+         sbx() {{\n\
+         \x20 case \"${{1-}} ${{2-}}\" in\n\
+         \x20   {}) shift; command sbx-tools run \"$@\" ;;\n\
+         \x20   *) command sbx \"$@\" ;;\n\
+         \x20 esac\n\
+         }}\n",
+        routed.join("|")
+    )
 }
-"#;
 
 fn main() {
     if let Err(e) = real_main() {
@@ -242,8 +267,22 @@ fn real_main() -> Result<()> {
             path_dir,
         }),
         Cmd::ShellInit => {
-            print!("{SHELL_INIT}");
+            print!("{}", shell_init());
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shell_init_routes_every_agent_with_config_and_not_shell() {
+        let f = super::shell_init();
+        assert!(
+            f.contains("\"run omp\"|\"run agy\"|\"run claude\"|\"run codex\""),
+            "{f}"
+        );
+        assert!(f.contains("\"run opencode\")"), "{f}");
+        assert!(!f.contains("run shell"), "{f}");
     }
 }

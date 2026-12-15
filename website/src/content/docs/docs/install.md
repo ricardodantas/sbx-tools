@@ -37,7 +37,7 @@ and folder it installs, one line per setup step (`shell:`, `sbx:`,
 
 ```console
 Done. Open a new terminal, then from any project folder:
-  sbx run omp
+  sbx run claude    (or codex, omp, any sbx agent)
 ```
 
 Options go after `sh -s --`:
@@ -132,9 +132,9 @@ existing settings. Each step has a flag that skips it; the
 [CLI reference](/docs/reference/cli/#sbx-tools-setup) has them all.
 
 1. **Loads the shell hook.** It adds this line to your shell rc (`~/.zshrc`,
-   or `~/.bashrc`; `~/.bash_profile` on macOS), so `sbx run omp`,
-   `sbx run agy` and `sbx run claude` go through sbx-tools. Every other
-   `sbx` command passes through unchanged. `--no-modify-rc` skips it.
+   or `~/.bashrc`; `~/.bash_profile` on macOS), so
+   `sbx run AGENT` goes through sbx-tools for every agent but `shell`.
+   Every other `sbx` command passes through unchanged. `--no-modify-rc` skips it.
 
    ```sh
    eval "$(sbx-tools shell-init)"
@@ -187,7 +187,7 @@ $ sbx-tools setup --shell bash                 # set up bash, whatever $SHELL sa
 
 Open a new terminal afterwards, so your shell loads the hook. In the
 current one, load it with `eval "$(sbx-tools shell-init)"`, or call
-`sbx-tools run omp` directly. To check that it loaded:
+`sbx-tools run claude` directly. To check that it loaded:
 
 ```console
 $ type sbx

@@ -6,6 +6,8 @@
 //! symlink at the staging folder or its parent, and the copy only follows
 //! links the user made in their own config folders.
 
+use crate::agents::{self, AGENTS, Agent, Entry, Parts, RULE_BLOCKS, SHARED_SKILLS};
+use crate::host_mcp;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -21,38 +23,6 @@ use std::process::{Command, Stdio};
 
 /// The templates this CLI ships (images on GHCR, launched by sbx-launch).
 pub const TEMPLATES: [&str; 2] = ["omp", "agy"];
-
-/// Paths relative to $HOME, per agent. Folders are copied whole, minus
-/// `EXCLUDES`. The `.json` and `.yml` files are config files: without
-/// --with-credentials their secrets are removed (`stage_config_file`).
-fn allow_list(agent: &str) -> &'static [&'static str] {
-    match agent {
-        "omp" => &[
-            ".omp/agent/config.yml",
-            ".omp/agent/mcp.json",
-            ".omp/agent/models.yml",
-            ".omp/agent/agents",
-            ".omp/agent/hooks",
-            ".omp/agent/skills",
-            ".omp/agent/commands",
-            ".omp/agent/rules",
-            ".omp/agent/AGENTS.md",
-            ".omp/agent/SYSTEM.md",
-        ],
-        "agy" => &[
-            ".gemini/GEMINI.md",
-            ".gemini/skills",
-            ".gemini/config/config.json",
-            ".gemini/config/hooks.json",
-            ".gemini/config/mcp_config.json",
-            ".gemini/config/agents",
-            ".gemini/config/skills",
-            ".gemini/antigravity/mcp_config.json",
-            ".gemini/antigravity-cli/settings.json",
-        ],
-        _ => &[],
-    }
-}
 
 /// Never copied, even inside allowlisted folders: secrets and agent state.
 const EXCLUDES: [&str; 15] = [
@@ -73,15 +43,6 @@ const EXCLUDES: [&str; 15] = [
     ".DS_Store",
 ];
 
-/// Host sign-ins, staged only with --with-credentials.
-const CREDENTIAL_FILES: [&str; 4] = [
-    ".gemini/antigravity-cli/antigravity-oauth-token",
-    // agy 1.5 on Linux uses these names.
-    ".gemini/antigravity-cli/antigravity-oauth-token-unified",
-    ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
-    ".gemini/antigravity-cli/mcp_oauth_tokens.json",
-];
-
 /// Most files and folders, and most bytes, one stage copies. A link maze or
 /// a huge folder stops staging with an error instead of filling the disk.
 const MAX_ENTRIES: usize = 20_000;
@@ -93,16 +54,6 @@ const MAX_CONFIG_BYTES: u64 = 16 << 20;
 /// content, this file included, wherever the folder is and whatever the
 /// project's other ignore files say.
 const GITIGNORE: &str = "# Host config staged by sbx-tools. Never commit it.\n*\n";
-
-/// The agents whose config a template carries.
-pub fn agents_for(template: &str) -> Result<&'static [&'static str]> {
-    match template {
-        "omp" => Ok(&["omp", "agy"]),
-        "agy" => Ok(&["agy"]),
-        "claude" => Ok(&["claude"]),
-        other => bail!("unknown template '{other}' (expected omp, agy or claude)"),
-    }
-}
 
 /// $HOME. An empty HOME counts as unset: it would turn every path built on
 /// it into one relative to the current folder.
@@ -463,22 +414,7 @@ impl Copier {
         if excluded(name) {
             return Ok(());
         }
-        let lmeta =
-            fs::symlink_metadata(src).with_context(|| format!("cannot read {}", src.display()))?;
-        let (path, scope) = if lmeta.file_type().is_symlink() {
-            let target = fs::canonicalize(src)
-                .with_context(|| format!("{} points to nothing", src.display()))?;
-            match scope.enter(&target) {
-                Some(s) => (target, s),
-                None => bail!(
-                    "{} points outside {}; links there are not followed",
-                    src.display(),
-                    scope.root().display()
-                ),
-            }
-        } else {
-            (src.to_path_buf(), scope.clone())
-        };
+        let (path, scope) = resolve(src, scope)?;
         let meta = fs::symlink_metadata(&path)?;
         if meta.is_dir() {
             let id = (meta.dev(), meta.ino());
@@ -500,6 +436,44 @@ impl Copier {
         } else {
             Ok(())
         }
+    }
+
+    /// `copy` a folder, leaving out the entries whose real path is in
+    /// `skip` (skills the agent also reads from `SHARED_SKILLS`).
+    fn copy_except(
+        &mut self,
+        src: &Path,
+        dst: &Path,
+        scope: &Scope,
+        skip: &BTreeSet<PathBuf>,
+    ) -> Result<()> {
+        let (path, scope) = resolve(src, scope)?;
+        let meta = fs::symlink_metadata(&path)?;
+        if skip.is_empty() || !meta.is_dir() {
+            return self.copy(src, dst, &scope, &mut Vec::new());
+        }
+        self.take(src, 0)?;
+        DirBuilder::new()
+            .mode(0o700)
+            .create(dst)
+            .with_context(|| format!("cannot create {}", dst.display()))?;
+        let mut ancestors = vec![(meta.dev(), meta.ino())];
+        for entry in fs::read_dir(&path)? {
+            let child = entry?.path();
+            if fs::canonicalize(&child).is_ok_and(|real| skip.contains(&real)) {
+                continue;
+            }
+            let Some(name) = child.file_name() else {
+                continue;
+            };
+            if let Err(e) = self.copy(&child, &dst.join(name), &scope, &mut ancestors) {
+                if e.is::<OverBudget>() {
+                    return Err(e);
+                }
+                crate::log(&format!("not copied: {e:#}"));
+            }
+        }
+        Ok(())
     }
 
     fn copy_children(
@@ -567,6 +541,26 @@ impl Copier {
     }
 }
 
+/// Where the walk goes at `src`: a symlink is resolved, and refused when
+/// `scope` doesn't let it go there.
+fn resolve(src: &Path, scope: &Scope) -> Result<(PathBuf, Scope)> {
+    let lmeta =
+        fs::symlink_metadata(src).with_context(|| format!("cannot read {}", src.display()))?;
+    if !lmeta.file_type().is_symlink() {
+        return Ok((src.to_path_buf(), scope.clone()));
+    }
+    let target =
+        fs::canonicalize(src).with_context(|| format!("{} points to nothing", src.display()))?;
+    match scope.enter(&target) {
+        Some(s) => Ok((target, s)),
+        None => bail!(
+            "{} points outside {}; links there are not followed",
+            src.display(),
+            scope.root().display()
+        ),
+    }
+}
+
 /// Copy the regular file `src` (at most `len` bytes) to the new file `dst`.
 fn copy_file(src: &Path, dst: &Path, len: u64, mode: u32) -> Result<()> {
     // O_NONBLOCK: a FIFO swapped in after the check must not hang staging.
@@ -615,16 +609,42 @@ fn is_config_file(rel: &str) -> bool {
 // ---------------------------------------------------------------------------
 // Staging
 
+/// How much one stage copied: files and folders, and bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Totals {
+    pub entries: usize,
+    pub bytes: u64,
+}
+
+impl fmt::Display for Totals {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "staged {} files and folders ({:.1} MiB); one stage may copy {} files and \
+             folders and {} MiB",
+            self.entries,
+            self.bytes as f64 / f64::from(1 << 20),
+            MAX_ENTRIES,
+            MAX_BYTES >> 20
+        )
+    }
+}
+
 /// Make `out` hold exactly the allowlisted host config for `template`, with
 /// secrets in config files taken out. `sbx-tools stage` and `sbx env run`.
 pub fn stage(template: &str, out: &Path) -> Result<()> {
-    stage_with(template, out, false)
+    stage_with(template, out, false, Parts::DEFAULT).map(drop)
 }
 
-/// `stage`; with `with_credentials` the config files are copied as they are
-/// (`sbx-tools run --with-credentials`).
-pub fn stage_with(template: &str, out: &Path, with_credentials: bool) -> Result<()> {
-    let agents = agents_for(template)?;
+/// `stage` the `parts` asked for; with `with_credentials` the config files
+/// are copied as they are (`sbx-tools run --with-credentials`).
+pub fn stage_with(
+    template: &str,
+    out: &Path,
+    with_credentials: bool,
+    parts: Parts,
+) -> Result<Totals> {
+    let agents = agents::agents_for(template)?;
     let home = home()?;
     let name = out
         .file_name()
@@ -632,7 +652,8 @@ pub fn stage_with(template: &str, out: &Path, with_credentials: bool) -> Result<
     let parent = checked_parent(parent_of(out))?;
     let out = parent.join(name);
     let tmp = new_temp_dir(&parent, &name.to_string_lossy())?;
-    let staged = fill(&tmp, agents, &home, with_credentials).and_then(|()| move_into(&tmp, &out));
+    let staged = fill(&tmp, &agents, &home, with_credentials, parts)
+        .and_then(|totals| move_into(&tmp, &out).map(|()| totals));
     if staged.is_err() {
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -640,42 +661,119 @@ pub fn stage_with(template: &str, out: &Path, with_credentials: bool) -> Result<
 }
 
 /// Copy the config into the new folder `tmp`.
-fn fill(tmp: &Path, agents: &[&str], home: &Path, with_credentials: bool) -> Result<()> {
+fn fill(
+    tmp: &Path,
+    agents: &[&Agent],
+    home: &Path,
+    with_credentials: bool,
+    parts: Parts,
+) -> Result<Totals> {
     // First, so an interrupted stage leaves nothing git would pick up.
     write_new(&tmp.join(".gitignore"), GITIGNORE.as_bytes(), 0o644)?;
     let mut copier = Copier::new();
+    // Real paths of the shared skills: an agent that reads that folder
+    // gets each of them there only.
+    let shared = shared_skills(home);
+    let mut seen = BTreeSet::new();
     for agent in agents {
-        for rel in allow_list(agent) {
-            let src = home.join(rel);
-            if fs::metadata(&src).is_err() {
+        for rel in agent.copied(parts) {
+            if !seen.insert(rel) {
                 continue;
             }
-            let dst = tmp.join(rel);
-            if let Some(p) = dst.parent() {
-                DirBuilder::new().recursive(true).mode(0o700).create(p)?;
-            }
-            let copied = if !with_credentials && is_config_file(rel) {
-                copier.stage_config_file(&src, &dst, rel)
+            let skip = if agent.reads_shared_skills_besides(rel) {
+                &shared
             } else {
-                start_scope(home, rel, &src)
-                    .and_then(|scope| copier.copy(&src, &dst, &scope, &mut Vec::new()))
+                &BTreeSet::new()
             };
-            if let Err(e) = copied {
-                if e.is::<OverBudget>() {
-                    return Err(e);
-                }
-                crate::log(&format!("could not copy ~/{rel}: {e:#}"));
-            }
+            copy_rel(&mut copier, home, tmp, rel, rel, with_credentials, skip)?;
+        }
+        if let Some(rules) = agent
+            .rules
+            .filter(|_| parts.rules && agent.entry == Entry::Builtin)
+        {
+            let to = if rules.block {
+                format!("{RULE_BLOCKS}/{}", rules.to)
+            } else {
+                rules.to.to_string()
+            };
+            copy_rel(
+                &mut copier,
+                home,
+                tmp,
+                rules.from,
+                &to,
+                true,
+                &BTreeSet::new(),
+            )?;
         }
     }
-    if agents.contains(&"claude") {
-        stage_claude_mcp(home, tmp, false)?;
+    for agent in agents
+        .iter()
+        .filter(|a| parts.mcp && a.entry == Entry::Builtin)
+    {
+        if let Some(bytes) = staged_mcp(home, agent, &agent.copied(parts), false) {
+            let file = tmp.join(staged_mcp_file(agent.name));
+            copier.take(&file, bytes.len() as u64)?;
+            write_private(&file, &bytes)?;
+        }
+    }
+    if let Some(why) = agents.iter().find_map(|a| a.none_reason) {
+        crate::log(&format!("{}: nothing to stage ({why})", agents[0].name));
     }
     write_new(
         &tmp.join(".sbx-meta"),
         format!("host_home={}\n", home.display()).as_bytes(),
         0o600,
-    )
+    )?;
+    Ok(Totals {
+        entries: copier.entries,
+        bytes: copier.bytes,
+    })
+}
+
+/// Stage `~/from` at `to` in the staging folder `tmp`, if it exists. Config
+/// files lose their secrets unless `as_is`; entries whose real path is in
+/// `skip` are left out of a folder. Only going over budget is an error.
+fn copy_rel(
+    copier: &mut Copier,
+    home: &Path,
+    tmp: &Path,
+    from: &str,
+    to: &str,
+    as_is: bool,
+    skip: &BTreeSet<PathBuf>,
+) -> Result<()> {
+    let src = home.join(from);
+    if fs::metadata(&src).is_err() {
+        return Ok(());
+    }
+    let dst = tmp.join(to);
+    if let Some(p) = dst.parent() {
+        DirBuilder::new().recursive(true).mode(0o700).create(p)?;
+    }
+    let copied = if !as_is && is_config_file(from) {
+        copier.stage_config_file(&src, &dst, from)
+    } else {
+        start_scope(home, from, &src).and_then(|scope| copier.copy_except(&src, &dst, &scope, skip))
+    };
+    match copied {
+        Err(e) if e.is::<OverBudget>() => Err(e),
+        Err(e) => {
+            crate::log(&format!("could not copy ~/{from}: {e:#}"));
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
+}
+
+/// The real paths of the entries of `~/SHARED_SKILLS`.
+fn shared_skills(home: &Path) -> BTreeSet<PathBuf> {
+    let Ok(entries) = fs::read_dir(home.join(SHARED_SKILLS)) else {
+        return BTreeSet::new();
+    };
+    entries
+        .filter_map(|e| fs::canonicalize(e.ok()?.path()).ok())
+        .collect()
 }
 
 /// The scope a walk of `~/rel` starts in: `Own` inside the agent's config
@@ -705,7 +803,8 @@ fn move_into(tmp: &Path, out: &Path) -> Result<()> {
 pub fn stage_credentials(template: &str, out: &Path, dry_run: bool) -> Result<()> {
     let home = home()?;
     empty_private_dir(out)?;
-    for rel in CREDENTIAL_FILES {
+    let agents = agents::agents_for(template)?;
+    for rel in agents.iter().flat_map(|a| a.credential_files()) {
         let src = home.join(rel);
         if !src.is_file() {
             continue;
@@ -717,8 +816,11 @@ pub fn stage_credentials(template: &str, out: &Path, dry_run: bool) -> Result<()
         fs::copy(&src, &dst)?;
         fs::set_permissions(&dst, fs::Permissions::from_mode(0o600))?;
     }
-    if template == "claude" {
-        stage_claude_mcp(&home, out, true)?;
+    for agent in agents.iter().filter(|a| a.entry == Entry::Builtin) {
+        let staged = agent.copied(Parts::DEFAULT);
+        if let Some(bytes) = staged_mcp(&home, agent, &staged, true) {
+            write_private(&out.join(staged_mcp_file(agent.name)), &bytes)?;
+        }
     }
     if template == "omp" {
         if dry_run {
@@ -742,65 +844,62 @@ pub fn stage_credentials(template: &str, out: &Path, dry_run: bool) -> Result<()
     Ok(())
 }
 
-/// Where Claude Code's user-level MCP servers are staged, under the staging
-/// folder (`run` reads it in the sandbox at /run/host-config or
-/// /run/host-auth).
-pub const CLAUDE_MCP: &str = ".claude/mcp-servers.json";
+/// Where a built-in agent's MCP servers are staged, relative to the
+/// staging folder (`.sbx-tools/mcp/<agent>.json`, in `host_mcp`'s shape).
+/// `run` reads it in the sandbox at /run/host-config or /run/host-auth.
+pub fn staged_mcp_file(agent: &str) -> String {
+    format!(".sbx-tools/mcp/{agent}.json")
+}
 
-/// Stage the remote (url) servers of `mcpServers` in ~/.claude.json, the
-/// only part of that file that leaves the host: the rest is account and
-/// project state. Local (stdio) servers run host commands, which the Linux
-/// sandbox doesn't have. Secrets (`headers`, credentials in the URL) are
-/// kept only for the credentials folder (--with-credentials).
-fn stage_claude_mcp(home: &Path, out: &Path, keep_secrets: bool) -> Result<()> {
-    let Ok(text) = fs::read_to_string(home.join(".claude.json")) else {
-        return Ok(());
-    };
-    let json: Value = match serde_json::from_str(&text) {
-        Ok(v) => v,
-        Err(e) => {
-            crate::log(&format!("could not read ~/.claude.json: {e}"));
-            return Ok(());
-        }
-    };
-    let mut servers = serde_json::Map::new();
-    let mut found = Scrubbed::default();
-    if let Some(map) = json.get("mcpServers").and_then(|v| v.as_object()) {
-        for (name, server) in map {
-            let Some(mut server) = server.as_object().cloned() else {
-                continue;
-            };
-            // sbx's own gateway entry is the sandbox's, never the host's.
-            if name == "mcp-gateway" || !server.get("url").is_some_and(|u| u.is_string()) {
-                continue;
-            }
-            if !keep_secrets {
-                // Always dropped, as documented, so not reported.
-                server.remove("headers");
-                let mut entry = Value::Object(server);
-                if !scrub_json(&mut entry, name, &mut found) {
-                    found.dropped.insert(name.clone());
-                    continue;
-                }
-                servers.insert(name.clone(), entry);
-            } else {
-                servers.insert(name.clone(), server.into());
-            }
-        }
-    }
-    found.report("~/.claude.json");
-    if servers.is_empty() {
-        return Ok(());
-    }
-    let file = out.join(CLAUDE_MCP);
+/// Write the new file `file` (mode 0600), with its parent folders.
+fn write_private(file: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(p) = file.parent() {
         DirBuilder::new().recursive(true).mode(0o700).create(p)?;
     }
-    write_new(
-        &file,
-        serde_json::to_string_pretty(&serde_json::json!({ "mcpServers": servers }))?.as_bytes(),
-        0o600,
-    )
+    write_new(file, bytes, 0o600)
+}
+
+/// `agent`'s MCP servers that may go into a sandbox, as the staged file,
+/// or None when there are none. Only the servers leave the host (never the
+/// rest of `~/.claude.json`, for example). Each server left out is logged
+/// with the reason; without `keep_secrets` secrets are taken out as in any
+/// config file. `staged` are the paths the same stage copies.
+fn staged_mcp(home: &Path, agent: &Agent, staged: &[&str], keep_secrets: bool) -> Option<Vec<u8>> {
+    let mut servers = serde_json::Map::new();
+    for mcp in agent.mcp {
+        let file = format!("~/{}", mcp.file);
+        let Some(bytes) = read_config(&home.join(mcp.file), true) else {
+            continue;
+        };
+        let parsed = match host_mcp::parse(mcp.format, &bytes) {
+            Ok(p) => p,
+            Err(e) => {
+                crate::log(&format!("could not read MCP servers from {file}: {e:#}"));
+                continue;
+            }
+        };
+        let mut found = Scrubbed::default();
+        for server in parsed {
+            if let Err(why) = host_mcp::check(&server, home, staged) {
+                crate::log(&format!(
+                    "{file}: left out MCP server {}: {why}",
+                    server.name
+                ));
+                continue;
+            }
+            let mut entry = server.to_json();
+            if !keep_secrets && !scrub_json(&mut entry, &server.name, &mut found) {
+                found.dropped.insert(server.name);
+                continue;
+            }
+            servers.insert(server.name, entry);
+        }
+        found.report(&file);
+    }
+    if servers.is_empty() {
+        return None;
+    }
+    serde_json::to_vec_pretty(&serde_json::json!({ "mcpServers": servers })).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -1197,52 +1296,55 @@ fn url_secret(text: &str) -> Option<&'static str> {
 // ---------------------------------------------------------------------------
 // MCP hosts for the sandbox network policy
 
-/// The MCP config files `stage` writes, relative to a staging folder. Only
-/// these grant network access: files of the same name in skill or agent
+/// The MCP files `stage` writes, relative to a staging folder: the
+/// templates' own files and each built-in agent's staged file. Only these
+/// grant network access: files of the same name in skill or agent
 /// packages don't.
-const MCP_FILES: [&str; 4] = [
-    ".omp/agent/mcp.json",
-    ".gemini/config/mcp_config.json",
-    ".gemini/antigravity/mcp_config.json",
-    CLAUDE_MCP,
-];
+fn staged_mcp_files() -> Vec<String> {
+    AGENTS
+        .iter()
+        .flat_map(|a| match a.entry {
+            Entry::Template => a.mcp.iter().map(|m| m.file.to_string()).collect(),
+            Entry::Builtin if !a.mcp.is_empty() => vec![staged_mcp_file(a.name)],
+            Entry::Builtin => Vec::new(),
+        })
+        .collect()
+}
 
 /// The URLs of the servers under `mcpServers` (`url`, `serverUrl`,
-/// `httpUrl`). `skip` names a server to leave out.
-fn server_urls(json: &Value, skip: Option<&str>) -> Vec<String> {
+/// `httpUrl`).
+fn server_urls(json: &Value) -> Vec<String> {
     let Some(servers) = json.get("mcpServers").and_then(Value::as_object) else {
         return Vec::new();
     };
     servers
-        .iter()
-        .filter(|(name, _)| Some(name.as_str()) != skip)
-        .flat_map(|(_, server)| URL_KEYS.iter().filter_map(|k| server.get(*k)?.as_str()))
+        .values()
+        .flat_map(|server| URL_KEYS.iter().filter_map(|k| server.get(*k)?.as_str()))
         .map(str::to_string)
         .collect()
 }
 
-fn hosts_in(bytes: Option<Vec<u8>>, skip: Option<&str>) -> Vec<String> {
+fn hosts_in(bytes: Option<Vec<u8>>) -> Vec<String> {
     bytes
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .map(|json| server_urls(&json, skip))
+        .map(|json| server_urls(&json))
         .unwrap_or_default()
         .iter()
         .filter_map(|u| host_port(u))
         .collect()
 }
 
-/// Remote MCP hosts in the user's own config on the host ($HOME), for every
-/// agent sbx-tools stages.
+/// Remote MCP hosts in the user's own MCP files on the host ($HOME), in
+/// every agent's format, sbx's gateway entry left out.
 fn own_mcp_hosts(home: &Path) -> BTreeSet<String> {
-    let mut hosts: BTreeSet<String> = MCP_FILES[..3]
+    AGENTS
         .iter()
-        .flat_map(|rel| hosts_in(read_config(&home.join(rel), true), None))
-        .collect();
-    hosts.extend(hosts_in(
-        read_config(&home.join(".claude.json"), true),
-        Some("mcp-gateway"),
-    ));
-    hosts
+        .flat_map(|a| a.mcp)
+        .filter_map(|m| host_mcp::parse(m.format, &read_config(&home.join(m.file), true)?).ok())
+        .flatten()
+        .filter(|s| s.name != host_mcp::GATEWAY)
+        .filter_map(|s| host_port(s.url()?))
+        .collect()
 }
 
 /// Remote MCP hosts, as `host:port`, sorted: those named by the MCP config
@@ -1253,14 +1355,14 @@ pub fn mcp_hosts(dirs: &[&Path]) -> Result<Vec<String>> {
     let own = own_mcp_hosts(&home()?);
     let mut hosts = BTreeSet::new();
     for dir in dirs {
-        for rel in MCP_FILES {
-            for host in hosts_in(read_config(&dir.join(rel), false), None) {
+        for rel in staged_mcp_files() {
+            for host in hosts_in(read_config(&dir.join(&rel), false)) {
                 if own.contains(&host) {
                     hosts.insert(host);
                 } else {
                     crate::log(&format!(
                         "skipped MCP host {host} in {}: your own MCP config doesn't name it",
-                        dir.join(rel).display()
+                        dir.join(&rel).display()
                     ));
                 }
             }
@@ -1571,6 +1673,173 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.is::<OverBudget>());
+    }
+
+    /// `fill` for `agent` from the fake home `home` into a new `tmp/out`.
+    fn fill_for(home: &Path, out: &Path, agent: &str, parts: Parts) -> Totals {
+        fs::create_dir(out).unwrap();
+        fill(out, &agents::agents_for(agent).unwrap(), home, false, parts).unwrap()
+    }
+
+    #[test]
+    fn rules_are_staged_only_when_asked_and_never_over_sbx_s_file() {
+        let t = TempDir::new();
+        let home = t.0.join("home");
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        fs::write(home.join(".claude/CLAUDE.md"), "# host").unwrap();
+        fs::write(home.join(".codex/AGENTS.md"), "# host").unwrap();
+        let rules = Parts {
+            rules: true,
+            ..Parts::DEFAULT
+        };
+
+        fill_for(&home, &t.0.join("plain"), "claude", Parts::DEFAULT);
+        assert!(!t.0.join("plain/.claude/rules").exists());
+
+        fill_for(&home, &t.0.join("claude"), "claude", rules);
+        assert!(t.0.join("claude/.claude/rules/sbx-tools-host.md").is_file());
+        assert!(!t.0.join("claude/.claude/CLAUDE.md").exists());
+
+        fill_for(&home, &t.0.join("codex"), "codex", rules);
+        assert!(
+            t.0.join("codex/.sbx-tools/rules/.codex/AGENTS.md")
+                .is_file()
+        );
+        assert!(!t.0.join("codex/.codex/AGENTS.md").exists());
+    }
+
+    #[test]
+    fn a_skill_linked_into_the_shared_folder_is_staged_once() {
+        let t = TempDir::new();
+        let home = t.0.join("home");
+        fs::create_dir_all(home.join(".agents/skills/s")).unwrap();
+        fs::create_dir_all(home.join(".codex/skills/own")).unwrap();
+        fs::write(home.join(".agents/skills/s/SKILL.md"), "# s").unwrap();
+        fs::write(home.join(".codex/skills/own/SKILL.md"), "# own").unwrap();
+        std::os::unix::fs::symlink("../../.agents/skills/s", home.join(".codex/skills/s")).unwrap();
+        fs::create_dir_all(home.join(".claude/skills")).unwrap();
+        std::os::unix::fs::symlink("../../.agents/skills/s", home.join(".claude/skills/s"))
+            .unwrap();
+
+        let out = t.0.join("codex");
+        let totals = fill_for(&home, &out, "codex", Parts::DEFAULT);
+        assert!(out.join(".agents/skills/s/SKILL.md").is_file());
+        assert!(out.join(".codex/skills/own/SKILL.md").is_file());
+        assert!(!out.join(".codex/skills/s").exists());
+        // .agents/skills, s, SKILL.md, .codex/skills, own, SKILL.md
+        assert_eq!(totals.entries, 6);
+
+        // claude doesn't read the shared folder: its own gets the copy.
+        let out = t.0.join("claude");
+        fill_for(&home, &out, "claude", Parts::DEFAULT);
+        assert!(out.join(".claude/skills/s/SKILL.md").is_file());
+        assert!(!out.join(".agents").exists());
+    }
+
+    /// A host with Codex and opencode MCP servers; the values are dummies.
+    fn mcp_home(t: &TempDir) -> PathBuf {
+        let home = t.0.join("home");
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        fs::create_dir_all(home.join(".config/opencode")).unwrap();
+        fs::write(
+            home.join(".codex/config.toml"),
+            r#"# comment
+[mcp_servers.docs]
+command = "npx"
+args = ["-y", "docs-mcp"]
+env = { API_KEY = "DUMMY-ENV", MODE = "MODE_VAR" }
+
+[mcp_servers.remote]
+url = "https://u:DUMMY-PW@r.example.com/mcp?key=DUMMY-Q"
+http_headers = { Authorization = "Bearer DUMMY-HEADER", "X-Ref" = "${REF}" }
+
+[mcp_servers.tok]
+url = "https://t.example.com/s/aB3dE5fG7hJ9kL1mN3pQ/mcp"
+
+[mcp_servers.local]
+command = "/opt/homebrew/bin/local-mcp"
+
+[mcp_servers.self]
+command = "sbx-tools"
+args = ["mcp"]
+
+[mcp_servers.mcp-gateway]
+url = "http://gw:8811/mcp"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            home.join(".config/opencode/opencode.json"),
+            r#"{"mcp": {"o": {"type": "remote", "url": "https://o.example.com/mcp"}}}"#,
+        )
+        .unwrap();
+        home
+    }
+
+    fn staged_json(out: &Path, agent: &str) -> Value {
+        serde_json::from_slice(&fs::read(out.join(staged_mcp_file(agent))).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn codex_servers_are_staged_filtered_and_without_secrets() {
+        let t = TempDir::new();
+        let home = mcp_home(&t);
+        let out = t.0.join("out");
+        fill_for(&home, &out, "codex", Parts::DEFAULT);
+        let staged = staged_json(&out, "codex");
+        let servers = staged["mcpServers"].as_object().unwrap();
+        let names: Vec<&str> = servers.keys().map(String::as_str).collect();
+        assert_eq!(names, ["docs", "remote"]);
+        let text = staged.to_string();
+        assert!(!text.contains("DUMMY"), "{text}");
+        assert_eq!(servers["docs"]["env"]["MODE"], "MODE_VAR");
+        assert_eq!(servers["remote"]["url"], "https://r.example.com/mcp");
+        assert_eq!(servers["remote"]["headers"]["X-Ref"], "${REF}");
+        // Only the agent's own servers.
+        assert!(!out.join(staged_mcp_file("opencode")).exists());
+    }
+
+    #[test]
+    fn with_credentials_the_servers_keep_their_secrets_but_not_the_filters() {
+        let t = TempDir::new();
+        let home = mcp_home(&t);
+        let agent = agents::row("codex").unwrap();
+        let bytes = staged_mcp(&home, agent, &agent.copied(Parts::DEFAULT), true).unwrap();
+        let staged: Value = serde_json::from_slice(&bytes).unwrap();
+        let names: Vec<&str> = staged["mcpServers"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(names, ["docs", "remote", "tok"]);
+        assert!(staged.to_string().contains("DUMMY-HEADER"));
+    }
+
+    #[test]
+    fn no_mcp_in_parts_stages_no_servers() {
+        let t = TempDir::new();
+        let home = mcp_home(&t);
+        let out = t.0.join("out");
+        let parts = Parts {
+            mcp: false,
+            ..Parts::DEFAULT
+        };
+        fill_for(&home, &out, "codex", parts);
+        assert!(!out.join(".sbx-tools").exists());
+    }
+
+    #[test]
+    fn own_mcp_hosts_read_every_agent_s_format() {
+        let t = TempDir::new();
+        let hosts = own_mcp_hosts(&mcp_home(&t));
+        let want = [
+            "o.example.com:443",
+            "r.example.com:443",
+            "t.example.com:443",
+        ];
+        assert_eq!(hosts.iter().map(String::as_str).collect::<Vec<_>>(), want);
     }
 
     #[test]

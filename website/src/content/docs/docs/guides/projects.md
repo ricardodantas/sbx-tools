@@ -16,12 +16,12 @@ $ sbx env run
 ```
 
 Use a file when the project should always start the same way, or when
-other people start it too. For your own sandboxes, `sbx run omp` needs no
-file.
+other people start it too. For your own sandboxes, `sbx run AGENT` needs
+no file.
 
 | Option | Use it when | Without it |
 | --- | --- | --- |
-| `--agent AGENT` | Always with `--yes`: `omp`, `agy`, or a built-in sbx agent such as `claude` | You pick from a list; with `--yes` or no terminal, `init` stops and asks for it |
+| `--agent AGENT` | Always with `--yes`: `omp`, `agy`, or one of sbx's agents such as `claude` (kits only; see [What the file does](#what-the-file-does)) | You pick from a list; with `--yes` or no terminal, `init` stops and asks for it |
 | `--kit KIT` | You want a kit other than mise, or more than one. Repeat it; `mise` is short for the mise kit | The mise kit only |
 | `--no-kits` | The project needs no kits (can't be combined with `--kit`) | The mise kit |
 | `--name NAME` | Everyone should get the same sandbox name | No `name:` in the file; `sbx env run` uses `<agent>-<folder>` |
@@ -59,13 +59,13 @@ keep it:
 $ sbx-tools init --agent omp --kit mise --kit ghcr.io/example/my-kit:1 --yes
 ```
 
-### Use a built-in agent without kits
+### Use one of sbx's agents without kits
 
 ```console
 $ sbx-tools init --agent claude --no-kits --yes
 ```
 
-The file then holds only the agent and the workspace. Built-in agents get
+The file then holds only the agent and the workspace. sbx's own agents get
 no config sync from the file; see [What the file does](#what-the-file-does).
 
 ### Fix the sandbox name
@@ -115,8 +115,13 @@ The staging folder sits in the project because environment files can't
 refer to `$HOME`. The folder holds its own `.gitignore` (`*`), written on
 every start, so it stays out of git. It does hold your config between
 starts, with secrets taken out, so any sandbox that mounts the project can
-read it. For built-in agents (`claude`, `codex`, ...) the file only adds the
-kits.
+read it.
+
+For sbx's own agents (`claude`, `codex`, ...) the file only adds the kits.
+Their config is copied in after the sandbox starts and before the agent
+attaches, with `sbx exec`, and `sbx env run` has no host step at that
+point. To start one of them with your skills, subagents and MCP servers,
+use `sbx run AGENT` (or `sbx-tools run AGENT`) instead of the file.
 
 Those lifecycle commands run `sbx-tools` on the host, so everyone who
 starts the file needs sbx-tools installed. `sbx env run` asks you to

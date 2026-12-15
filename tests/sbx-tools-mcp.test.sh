@@ -21,6 +21,16 @@ setup() {
 printf '%s\n' "\$*" >> "$T/calls"
 for a in "\$@"; do printf '[%s]' "\$a"; done >> "$T/argv"
 echo >> "$T/argv"
+# The config copy and MCP merge (\`exec [-i] NAME sh -c ...\`) run here,
+# with \$T/sb/NAME as the sandbox's home and its staging folder mounted.
+if [ "\$1" = exec ]; then
+  shift; [ "\$1" = -i ] && shift
+  if [ "\$2" = sh ] && [ "\$3" = -c ]; then
+    n=\$1; shift; mkdir -p "$T/sb/\$n"
+    HOME="$T/sb/\$n" SBX_HOST_CONFIG="$T/cache/sbx-tools/\$n/config" exec "\$@"
+  fi
+  set -- exec "\$@"
+fi
 [ "\$1" = exec ] && [ -x "$T/exec-hook" ] && exec "$T/exec-hook" "\$@"
 [ "\$1" = inspect ] && [ -x "$T/inspect-hook" ] && "$T/inspect-hook"
 [ "\$1" = create ] && printf '%s' "\${OP_SERVICE_ACCOUNT_TOKEN-unset}" > "$T/create-token"
@@ -84,7 +94,7 @@ with_ws() { jq -cn --arg g "$1" --arg t "$2" --arg w "$3" '{agent:$g,task:$t,wor
 exec_hook() { printf '#!/bin/sh\n%s\n' "$1" > "$T/exec-hook"; chmod +x "$T/exec-hook"; }
 
 # exec_argv: the bracketed argv of the first `sbx exec` a delegation ran.
-exec_argv() { grep '^\[exec\]' "$T/argv" | head -n 1; }
+exec_argv() { grep '^\[exec\]\[-w\]' "$T/argv" | head -n 1; }
 # scratch AGENT: the scratch workspace the server made for AGENT.
 scratch() { (cd "$T/cache/sbx-tools/delegations/scratch/$1" && pwd -P); }
 
@@ -127,9 +137,9 @@ test_builtin_agents_run_headless_with_the_task_as_one_argument() {
     assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false "$agent isError"
     ws="$(scratch "$agent")"
     assert_eq "$(exec_argv)" "[exec][-w][$ws][dlg-$agent-$agent]$want" "$agent argv"
-    # sbx's agent as sbx ships it: no kit, no staging mounts.
-    assert_contains "$T/calls" "create --name dlg-$agent-$agent --static-mcp none $agent $ws"
-    assert_not_contains "$T/calls" "--kit"
+    # The way `sbx-tools run AGENT` makes it: mise kit and staging mounts.
+    assert_contains "$T/calls" "create --name dlg-$agent-$agent --static-mcp none "
+    assert_contains "$T/calls" "--kit mise-kit $agent $ws $T/cache/sbx-tools/dlg-$agent-$agent/config:/run/host-config:ro"
   done <<ROWS
 codex|[codex][exec][--dangerously-bypass-approvals-and-sandbox][--skip-git-repo-check][--][$TASK]
 copilot|[copilot][--yolo][--no-ask-user][-s][--prompt=$TASK]
@@ -149,7 +159,32 @@ test_claude_gets_the_sbx_tools_sandbox() {
   assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
   assert_eq "$(exec_argv)" "[exec][-w][$ws][dlg-claude-proj][claude][-p][--dangerously-skip-permissions][--][$TASK]"
   # The way `sbx-tools run claude` makes it: mise kit and staging mounts.
-  assert_contains "$T/calls" "create --name dlg-claude-proj --static-mcp none --kit mise-kit claude $ws $T/cache/sbx-tools/dlg-claude-proj/config:/run/host-config:ro"
+  assert_contains "$T/calls" "create --name dlg-claude-proj --static-mcp none --skills off --kit mise-kit claude $ws $T/cache/sbx-tools/dlg-claude-proj/config:/run/host-config:ro"
+}
+
+# A delegated codex gets the user's Codex config the way `sbx-tools run
+# codex` brings it: staged, mounted, copied in and its MCP servers merged
+# next to sbx's gateway, before the task runs. The delegation server itself
+# never comes along (no loops).
+test_delegated_codex_is_staged_mounted_and_synced() {
+  setup
+  mkdir -p "$T/home/.codex/skills/s" "$T/sb/dlg-codex-codex/.codex"
+  echo '# s' > "$T/home/.codex/skills/s/SKILL.md"
+  printf '[mcp_servers.docs]\ncommand = "npx"\nargs = ["-y", "docs-mcp"]\n[mcp_servers.self]\ncommand = "sbx-tools"\nargs = ["mcp"]\n' > "$T/home/.codex/config.toml"
+  printf '[mcp_servers.mcp-gateway]\nurl = "http://gw/mcp"\n' > "$T/sb/dlg-codex-codex/.codex/config.toml"
+  mcp "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" > "$T/out"
+  assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
+  ws="$(scratch codex)"
+  assert_contains "$T/calls" "create --name dlg-codex-codex --static-mcp none --skills off --kit mise-kit codex $ws $T/cache/sbx-tools/dlg-codex-codex/config:/run/host-config:ro $T/cache/sbx-tools/dlg-codex-codex/auth:/run/host-auth:ro"
+  assert_contains "$T/calls" "exec dlg-codex-codex sh -c"
+  assert_contains "$T/calls" "exec -i dlg-codex-codex sh -c"
+  f="$T/sb/dlg-codex-codex/.codex/config.toml"
+  assert_file "$T/sb/dlg-codex-codex/.codex/skills/s/SKILL.md"
+  assert_contains "$f" "[mcp_servers.mcp-gateway]"
+  assert_contains "$f" "[mcp_servers.docs]"
+  assert_not_contains "$f" "sbx-tools"
+  # The sync ran before the task.
+  assert_eq "$(grep -n '^exec' "$T/calls" | tail -n 1 | grep -c -- '-w')" 1 "task runs last"
 }
 
 test_builtin_agent_reuses_its_sandbox() {
@@ -740,7 +775,7 @@ test_delegate_passes_the_servers_op_token_by_name() {
   assert_eq "$(cat "$T/create-token")" "$tok"
   rm -f "$T/create-token"
   OP_TOKEN="$tok" mcp "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" >> "$T/out"
-  assert_contains "$T/calls" "create --name dlg-codex-codex --static-mcp none -e OP_SERVICE_ACCOUNT_TOKEN codex "
+  assert_contains "$T/calls" "create --name dlg-codex-codex --static-mcp none --skills off -e OP_SERVICE_ACCOUNT_TOKEN --kit mise-kit codex "
   assert_eq "$(cat "$T/create-token")" "$tok"
   assert_contains "$T/mcp-err" "passing OP_SERVICE_ACCOUNT_TOKEN into the sandbox"
   ! grep -qF -- DUMMY-TOKEN "$T/calls" "$T/out" "$T/mcp-err" || fail "the token value leaked"

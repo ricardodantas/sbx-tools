@@ -12,8 +12,8 @@ what the agent then sends.
 ## Delegation (mcp)
 
 Set up in [Delegation](/docs/guides/delegation/). Any agent that loads sbx's
-MCP gateway can call these tools; the task goes to omp, agy or one of
-sbx's built-in agents (see
+MCP gateway can call these tools; the task goes to any of sbx's agents or
+the omp and agy templates (see
 [Which agents](/docs/guides/delegation/#which-agents)).
 
 | Tool | What it does |
@@ -36,7 +36,7 @@ fails, then tell me what it changed."
 | --- | --- | --- |
 | `agent` | Required, unless `sandbox` is given | Whichever agent should do the work: `omp`, `agy`, `claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`, `kiro` or `opencode`. With `sandbox`, leave it out (the sandbox's own agent runs) or give that same agent |
 | `task` | Required | Always: it's all the other agent sees, so it must be complete |
-| `sandbox` | None: a new `dlg-<agent>-<folder>` sandbox | The user asked for one of their own sandboxes by name, and allowed it with `--allow-sandbox`. The task runs with that sandbox's agent, config, sign-ins and MCP servers |
+| `sandbox` | None: a new `dlg-<agent>-<folder>` sandbox, made as `sbx-tools run` makes it, with your host skills, subagents and MCP servers for that agent (never this server) | The user asked for one of their own sandboxes by name, and allowed it with `--allow-sandbox`. The task runs with that sandbox's agent, config, sign-ins and MCP servers |
 | `workspace` | An empty scratch folder per agent; with `sandbox`, that sandbox's primary workspace | The task needs a project. An absolute host folder inside an `--allow-root` folder, without `:`; with `sandbox`, also mounted in that sandbox at the same path |
 | `model` | The agent's default | One model's quota ran out, or the task needs a stronger or cheaper one. A name that agent's `--model` takes: for agy, one from `agy models`; for opencode and docker-agent, `provider/model` |
 | `timeout_minutes` | `20` (1 to 120) | The task is long, such as a full test run or a refactor |
@@ -120,9 +120,9 @@ codex.
 
 `delegate` runs one of these in the sandbox with `sbx exec`, never through
 a shell; `TASK` is a single argument, and `--model M` goes before the task
-when `model` is set. omp, agy and claude get the sandbox `sbx-tools run`
-makes; the others get plain `sbx create <agent>`. Every one is created with
-`--static-mcp none`.
+when `model` is set. Every agent gets the sandbox `sbx-tools run` makes,
+with your host skills, subagents and MCP servers for it, and is created
+with `--static-mcp none`.
 
 | `agent` | Command |
 | --- | --- |

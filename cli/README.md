@@ -14,17 +14,18 @@
 
 [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (`sbx`) runs
 coding agents in isolated microVMs. sbx-tools makes a sandboxed agent work
-like the one on your machine: your MCP servers, skills and settings come
-along (your tokens stay behind), a mise kit brings a ready toolchain, extra
-templates add agents sbx doesn't ship yet, and agents in different
-sandboxes can hand tasks to each other. More agents and kits are on the way.
+like the one on your machine: any agent sbx ships starts with your skills,
+subagents and MCP servers (your tokens stay behind), a mise kit brings a
+ready toolchain, two templates add agents sbx doesn't ship yet (Oh My Pi
+and Google Antigravity), and agents in different sandboxes can hand tasks
+to each other. More agents and kits are on the way.
 
 ```console
 $ cd my-project
-$ sbx run claude     # Claude Code, with your MCP servers
+$ sbx run claude     # Claude Code, with your skills, subagents and MCP servers
+$ sbx run codex      # any sbx agent the same way: codex, cursor, opencode, ...
 $ sbx run omp        # Oh My Pi, with your skills, agents and settings
 $ sbx run agy        # Google Antigravity, signed in once for every project
-$ sbx-tools run codex # any other sbx agent, plus the mise kit and your 1Password token
 $ sbx-tools init     # keep the project's sandbox setup in sbxenv.yaml
 ```
 
@@ -52,7 +53,7 @@ The script does the manual steps below for you:
    already there, and installs the sbx-tools skill for your coding agents
    through [skills.sh](https://skills.sh).
 
-Open a new terminal and run `sbx run omp`. To leave your rc file or `sbx`
+Open a new terminal and run `sbx run claude` (or any other agent). To leave your rc file or `sbx`
 settings alone or skip the skill, pass `sh -s -- --no-modify-rc`,
 `--no-sbx-settings` or `--no-skill`.
 
@@ -72,7 +73,7 @@ installing the sbx-tools agent skill, and is safe to re-run (mise already
 ran it through `--postinstall`). Or do them by hand:
 
 **2. Load the shell hook.** Add this to `~/.zshrc` or `~/.bashrc`, then open
-a new terminal. It routes `sbx run omp`, `sbx run agy` and `sbx run claude` to sbx-tools; every
+a new terminal. It routes `sbx run AGENT` to sbx-tools for every agent but `shell`; every
 other `sbx` command passes through untouched.
 
 ```sh
@@ -90,21 +91,22 @@ $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardod
 
 | Command | What it does |
 | --- | --- |
-| `sbx run omp` | Oh My Pi, with the Antigravity CLI installed too |
-| `sbx run agy` | Google's Antigravity CLI |
-| `sbx run claude` | sbx's Claude Code, plus your remote MCP servers from `~/.claude.json` |
+| `sbx run claude` | sbx's Claude Code, with your skills, subagents and the MCP servers from `~/.claude.json` that can run in the sandbox |
+| `sbx run codex` | Any other sbx agent (codex, copilot, cursor, devin, docker-agent, droid, kiro, opencode) the same way, with its own host config |
+| `sbx run omp` | Oh My Pi, a template sbx-tools adds, with the Antigravity CLI installed too |
+| `sbx run agy` | Google's Antigravity CLI, the other template |
+| `sbx run codex --sync skills,mcp` | Only some of your config: `skills`, `agents`, `mcp`, `rules` |
 | `sbx run omp -- --model sonnet` | Anything after `--` goes to the agent |
 | `sbx-tools setup` | One-time setup: shell hook, `kit.allowedSources` and the agent skill (safe to re-run) |
 | `sbx-tools init` | Write an `sbxenv.yaml` for the project, by prompts or flags |
 | `sbx-tools mcp` | Let an agent in one sandbox hand a task to another agent in its own sandbox |
-| `OP_SERVICE_ACCOUNT_TOKEN=... sbx run omp` | Pass a 1Password service account token into the new sandbox for `op` (`--no-op-token` skips it; [guide](https://github.com/ricardodantas/sbx-tools/blob/main/docs/1password.md)) |
-
-A Claude subscription works in omp through sbx's credential proxy, so the
-token never enters the sandbox.
+| `OP_SERVICE_ACCOUNT_TOKEN=... sbx run claude` | Pass a 1Password service account token into the new sandbox for `op` (`--no-op-token` skips it; [guide](https://github.com/ricardodantas/sbx-tools/blob/main/docs/1password.md)) |
 
 ## Learn more
 
-Templates, config sync, credentials and delegation are documented in the
-repo: <https://github.com/ricardodantas/sbx-tools>.
+Every agent and where its config comes from:
+<https://sbxtools.dev/docs/reference/agents/>. Templates, config sync,
+credentials and delegation: <https://sbxtools.dev/docs/> and the repo,
+<https://github.com/ricardodantas/sbx-tools>.
 
 Licensed under Apache-2.0.
