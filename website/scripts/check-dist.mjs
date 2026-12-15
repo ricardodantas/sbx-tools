@@ -11,7 +11,10 @@
 // host path leaks into the output, or when a docs code block's copy button
 // would copy the `$ ` prompt (D-W23), or when a docs page lacks "Copy as
 // Markdown" or "Copy URL for Agents" for its own twin (D-W27), or when a
-// page's footer doesn't link llms.txt and llms-full.txt (D-W28).
+// page's footer doesn't link llms.txt and llms-full.txt (D-W28). Redirect
+// stubs (the meta-refresh pages Astro writes for astro.config.mjs's
+// `redirects`) are not pages: they must point at a built page that isn't a
+// stub itself and stay out of the sitemap.
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { join, relative, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,8 +50,24 @@ const distPathOf = (urlPath) => {
   return files.includes(p) ? p : `${p}/index.html`;
 };
 
-// 1. every HTML page except the 404 has a Markdown twin and advertises it
-const htmlPages = files.filter((f) => f.endsWith(".html") && f !== "404.html");
+/** The target of an Astro redirect stub (`<meta http-equiv="refresh" content="0;url=...">`), or null. */
+const redirectTarget = (html) => /<meta http-equiv="refresh" content="\d+;url=([^"]+)"/.exec(html)?.[1] ?? null;
+const htmlFiles = files.filter((f) => f.endsWith(".html") && f !== "404.html");
+const redirects = new Map(htmlFiles.map((f) => [f, redirectTarget(read(f))]).filter(([, to]) => to !== null));
+
+// 0. a redirect stub points at a built page that isn't another stub
+for (const [stub, to] of redirects) {
+  if (!to.startsWith("/")) fail(`${stub}: redirects to ${to}, not to a path on this site`);
+  else {
+    const target = distPathOf(to);
+    if (!files.includes(target)) fail(`${stub}: redirects to ${to}, which is not in dist/`);
+    else if (redirects.has(target)) fail(`${stub}: redirects to ${to}, which is itself a redirect`);
+  }
+  if (!read(stub).includes('<meta name="robots" content="noindex">')) fail(`${stub}: redirect stub is not noindex`);
+}
+
+// 1. every HTML page except the 404 and redirect stubs has a Markdown twin and advertises it
+const htmlPages = htmlFiles.filter((f) => !redirects.has(f));
 if (!htmlPages.length) fail("no HTML pages in dist/");
 for (const page of htmlPages) {
   const twin = page === "index.html" ? "index.md" : page.replace(/\/index\.html$/, ".md").replace(/\.html$/, ".md");
@@ -76,6 +95,7 @@ if (!locs.length) fail("sitemap lists no URLs");
 for (const loc of locs) {
   if (/\.(md|txt|xml)$|\/404/.test(loc)) fail(`sitemap lists ${loc}, which is not an HTML page`);
   else if (!files.includes(distPathOf(new URL(loc).pathname))) fail(`sitemap lists ${loc}, which is not in dist/`);
+  else if (redirects.has(distPathOf(new URL(loc).pathname))) fail(`sitemap lists ${loc}, which is a redirect stub`);
 }
 
 // 4. robots.txt allows crawling and names the sitemap
@@ -167,5 +187,5 @@ if (failures.length) {
   process.exit(1);
 }
 console.log(
-  `check-dist: ok (${htmlPages.length} page(s) with Markdown twins, ${docsPages.length} docs page(s) with copy controls, ${locs.length} sitemap URL(s))`,
+  `check-dist: ok (${htmlPages.length} page(s) with Markdown twins, ${docsPages.length} docs page(s) with copy controls, ${locs.length} sitemap URL(s), ${redirects.size} redirect(s))`,
 );
