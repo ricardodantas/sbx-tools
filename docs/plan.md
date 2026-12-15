@@ -85,7 +85,7 @@ templates/
     agy.dockerfile
 shared/
   base.dockerfile           base fragment both templates build on
-  bin/                      sbx-launch, sbx-config-sync (in-sandbox scripts)
+  bin/                      sbx-launch, sbx-agent, sbx-config-sync (in-sandbox scripts)
   policy/                   network-policy snippets kept in one place
 cli/                        sbx-tools in Rust: run, stage, init, mcp, shell-init
 scripts/
@@ -1264,6 +1264,62 @@ Both were rejected.
   > - **Delegation:** sandboxes `sbx-tools mcp` creates get no token either.
   > - **Only HTTP headers** are covered: database passwords, SSH keys and
   >   files stay on the host.
+
+### Phase 17: `sbx exec` into an omp or agy sandbox
+
+`sbx exec NAME omp` ran the bare binary: the setup omp needs lives in the
+entrypoint, `sbx-launch`, which `sbx exec` doesn't run.
+
+| Question | Decision |
+| --- | --- |
+| Where the setup comes from | `omp` and `agy` on `PATH` (`/usr/local/bin`) are links to `shared/bin/sbx-agent`; the real binaries move to `/usr/local/libexec/sbx-tools/`. `sbx-agent` runs `sbx-launch NAME ARGS` unless `SBX_LAUNCHED` is set, then the real binary. Links rather than a shim per agent: one script, and each template links only the agents it installs (`command -v omp` stays false in the agy template) |
+| Recursion | `sbx-launch` exports `SBX_LAUNCHED=1` before its own `omp auth import/export` and the agent, so they reach the real binary; a `sbx-launch` started with it set only runs its command |
+| Config sync | `sbx-agent` sets `SBX_LAUNCH_SYNC=once`: skip the sync when one already ran since this boot (`/proc/sys/kernel/random/boot_id`, recorded in `/tmp/sbx-launch-<uid>/synced` after a sync that exits 0 or 3). The entrypoint keeps `always`, so a re-attach after `sbx-tools run` re-staged still picks it up |
+| Sessions side by side | `flock` (util-linux, already in the base) on `/tmp/sbx-launch-<uid>/lock` around sync, gateway and restore (fd 9) and around each save (fd 8). Two concurrent `sbx-config-sync` runs share `~/.sbx-tools/managed.new`, and two `save_omp` runs share `omp-auth.json.tmp`, so without it a sync could delete synced files and a save could store a half-written export. No second "no-op" saver: both savers copy the same files |
+| Delegation (`mcp.rs`) | Unchanged: `sbx-launch omp -p TASK` works with old and new images |
+| Images | No new package; the links ride in each agent's layer, so sizes don't change |
+
+- [x] **17.1** Reproduce, fix, test (2026-12-15, sbx v0.56.0).
+
+  *Result:* reproduced in a sandbox built from the local `templates/omp`
+  on `main` (made with `sbx create` and the `sbx-tools run --dry-run`
+  staging, auth store on a scratch `--mount`): `sbx exec NAME omp
+  --version` printed `omp/19.6.1`, but `sbx exec NAME omp -p "…"` printed
+  "No default model selected. Use /login, set an API key environment
+  variable, …"; the exec env had `SBX_CRED_ANTHROPIC_MODE=none` and no
+  `ANTHROPIC_*`, `~/.omp/agent` held only `SANDBOX.md`, no `mcp.json`, no
+  `~/.gemini`, while the proxy answered 200 to the subscription
+  placeholder. `sbx exec NAME sbx-launch omp -p` answered. With the fix,
+  in a new sandbox: the first `sbx exec NAME omp --version` took 6.5 s
+  (sync of 6,171 staged files), the second 0.5 s; `omp -p` answered
+  "pong"; `~/.omp/agent/mcp.json` had 22 servers with `sbx-gateway`; a
+  token in the auth store was restored to `~/.gemini`; an exec `omp -p`
+  run while an `sbx-launch omp -p` session was busy saw
+  `ANTHROPIC_OAUTH_TOKEN=sk-ant-oat01-proxy-managed`, `SBX_LAUNCHED=1`,
+  `SBX_LAUNCH_SYNC=once`, and both finished; an `sbx exec -it NAME omp`
+  TUI opened on Opus with the MCP servers connected. In an agy sandbox,
+  `sbx exec NAME agy --version` ran through `sbx-launch` and registered
+  `sbx-gateway`. Tests: `tests/sbx-agent.test.sh` (new) and five new
+  cases in `tests/sbx-launch.test.sh`; the concurrency case needs a real
+  `flock` (it passed in the sandbox, failed there with the lock removed,
+  and is skipped on macOS).
+
+- [x] **17.2** Review follow-ups.
+
+  *Result:* the programs `sbx-launch` runs before the agent and in saves
+  (`sbx-config-sync`, `omp auth import/export`, `curl`, `jq`, `mktemp`,
+  `cp`) run with fds 8 and 9 closed, so one that leaves a process behind
+  can't hold the lock for later launches, and (all but `cp`) with stdin
+  from `/dev/null`, so `cat f | sbx exec -i NAME omp -p ...` reaches omp
+  (before, `sbx-config-sync` and `omp auth import` could read it, and
+  `omp auth import` ran inside a loop reading the auth-files list). Tests
+  `test_children_do_not_inherit_the_lock_fds`,
+  `test_piped_stdin_reaches_the_agent` and
+  `test_piped_stdin_reaches_the_agent_through_the_shim` fail on 17.1 and
+  pass now; `test_lingering_child_does_not_hold_the_lock` needs a real
+  `flock`. Docs: `sbx exec NAME omp|agy` needs a sandbox made from omp or
+  agy 1.7.0 or later; older ones use `sbx exec -it NAME sbx-launch omp`;
+  `SBX_LAUNCH_SYNC=always` forces a config copy from an exec.
 
 ## Lessons carried over from `sandbox-dev`
 

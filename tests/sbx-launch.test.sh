@@ -6,6 +6,7 @@ TOK=.gemini/antigravity-cli/antigravity-oauth-token
 
 setup() {
   mkdir -p "$T/home" "$T/store" "$T/hostauth" "$T/bin"
+  echo boot-1 > "$T/boot_id"
   printf '%s\n' "# tokens" "$TOK" "@omp" > "$T/auth-files"
   # Fake config sync: records that it ran.
   printf '#!/bin/sh\necho synced >> "%s/events"\n' "$T" > "$T/bin/fake-sync"
@@ -14,8 +15,8 @@ setup() {
 
 # launch [ARGS...]: run sbx-launch with the test dirs.
 launch() {
-  env -u ANTHROPIC_API_KEY -u ANTHROPIC_OAUTH_TOKEN -u SBX_CRED_ANTHROPIC_MODE \
-    HOME="$T/home" PATH="$T/bin:$PATH" SBX_AUTH_DIR="$T/store" SBX_HOST_AUTH="$T/hostauth" \
+  env -u ANTHROPIC_API_KEY -u ANTHROPIC_OAUTH_TOKEN -u SBX_CRED_ANTHROPIC_MODE -u SBX_LAUNCHED \
+    SBX_LAUNCH_RUN="$T/run" SBX_BOOT_ID_FILE="$T/boot_id" HOME="$T/home" PATH="$T/bin:$PATH" SBX_AUTH_DIR="$T/store" SBX_HOST_AUTH="$T/hostauth" \
     SBX_AUTH_FILES="$T/auth-files" SBX_CONFIG_SYNC=fake-sync SBX_AGENT_ENV="$T/agent.env" SBX_AUTH_INTERVAL=1 SBX_ANTHROPIC_PROBE="${PROBE:-off}" \
     "$SCRIPT" "$@"
 }
@@ -164,7 +165,7 @@ test_no_gateway_without_url() {
   setup
   : > "$T/auth-files"
   mkdir -p "$T/home/.omp/agent"
-  env -u MCP_GATEWAY_URL HOME="$T/home" PATH="$T/bin:$PATH" SBX_AUTH_FILES="$T/auth-files" \
+  env -u MCP_GATEWAY_URL -u SBX_LAUNCHED SBX_LAUNCH_RUN="$T/run" HOME="$T/home" PATH="$T/bin:$PATH" SBX_AUTH_FILES="$T/auth-files" \
     SBX_CONFIG_SYNC=fake-sync SBX_AGENT_ENV="$T/agent.env" "$SCRIPT" true
   assert_no_file "$T/home/.omp/agent/mcp.json"
 }
@@ -184,12 +185,124 @@ test_template_lists_keep_agy_linux_sign_in() {
     rm -rf "${T:?}/store" "${T:?}/home"; mkdir -p "$T/store" "$T/home/$(dirname "$U")"
     echo signed-in > "$T/home/$U"
     SBX_AUTH_FILES_REAL="$ROOT/templates/$t/etc/sbx/auth-files"
-    env -u ANTHROPIC_API_KEY -u ANTHROPIC_OAUTH_TOKEN -u SBX_CRED_ANTHROPIC_MODE \
-      HOME="$T/home" PATH="$T/bin:$PATH" SBX_AUTH_DIR="$T/store" SBX_HOST_AUTH="$T/hostauth" \
+    env -u ANTHROPIC_API_KEY -u ANTHROPIC_OAUTH_TOKEN -u SBX_CRED_ANTHROPIC_MODE -u SBX_LAUNCHED \
+      SBX_LAUNCH_RUN="$T/run" HOME="$T/home" PATH="$T/bin:$PATH" SBX_AUTH_DIR="$T/store" SBX_HOST_AUTH="$T/hostauth" \
       SBX_AUTH_FILES="$SBX_AUTH_FILES_REAL" SBX_CONFIG_SYNC=fake-sync SBX_AGENT_ENV="$T/agent.env" \
       SBX_AUTH_INTERVAL=1 SBX_ANTHROPIC_PROBE=off "$SCRIPT" true
     assert_eq "$(cat "$T/store/$U" 2>/dev/null)" signed-in "$t keeps the agy sign-in"
   done
+}
+
+# Several launches at once (`sbx exec ... omp` beside the entrypoint):
+# the agent runs with SBX_LAUNCHED=1, and a launch inside it only runs
+# the command.
+test_nested_launch_only_runs_the_command() {
+  setup
+  launch sh -c 'echo "$SBX_LAUNCHED" > "$0/seen"; "$1" sh -c "echo inner >> \"\$0/events\"" "$0"' "$T" "$SCRIPT"
+  assert_eq "$(cat "$T/seen")" 1
+  assert_eq "$(tr '\n' ' ' < "$T/events")" "synced inner "
+}
+
+# SBX_LAUNCH_SYNC=once (what sbx-agent sets for `sbx exec ... omp`) skips
+# the config sync when one already ran since this boot; the entrypoint
+# (default: always) syncs every time.
+test_sync_once_per_boot() {
+  setup
+  SBX_LAUNCH_SYNC=once launch true
+  SBX_LAUNCH_SYNC=once launch true
+  assert_eq "$(grep -c synced "$T/events")" 1 "syncs with once"
+  launch true
+  assert_eq "$(grep -c synced "$T/events")" 2 "syncs from the entrypoint"
+  echo boot-2 > "$T/boot_id"
+  SBX_LAUNCH_SYNC=once launch true
+  assert_eq "$(grep -c synced "$T/events")" 3 "syncs after a restart"
+}
+
+test_sync_once_retries_after_a_failed_sync() {
+  setup
+  printf '#!/bin/sh\necho synced >> "%s/events"\nexit 1\n' "$T" > "$T/bin/fake-sync"
+  SBX_LAUNCH_SYNC=once launch true 2>/dev/null
+  SBX_LAUNCH_SYNC=once launch true 2>/dev/null
+  assert_eq "$(grep -c synced "$T/events")" 2
+}
+
+test_sync_once_without_boot_id_always_syncs() {
+  setup
+  rm "$T/boot_id"
+  SBX_LAUNCH_SYNC=once launch true
+  SBX_LAUNCH_SYNC=once launch true
+  assert_eq "$(grep -c synced "$T/events")" 2
+}
+
+# The setup (sync, gateway, restore) holds the lock and lets go before the
+# agent starts; each save takes it again. A fake flock records the calls.
+test_takes_the_lock_for_setup_and_saves() {
+  setup
+  printf '#!/bin/sh\necho "flock $*" >> "%s/events"\n' "$T" > "$T/bin/flock"
+  chmod +x "$T/bin/flock"
+  launch sh -c 'echo agent >> "$0/events"' "$T"
+  assert_eq "$(head -n 3 "$T/events" | tr '\n' ' ')" "flock -w 120 9 synced agent "
+  assert_eq "$(tail -n 1 "$T/events")" "flock -w 120 8"
+}
+
+# Children run with the lock fds closed, so one that leaves a process
+# behind can't hold the lock. A fake flock makes sbx-launch open them here.
+test_children_do_not_inherit_the_lock_fds() {
+  setup
+  printf '#!/bin/sh\n' > "$T/bin/flock"; chmod +x "$T/bin/flock"
+  printf '#!/bin/sh\n{ : >&9; } 2>/dev/null && echo "sync has fd 9" >> "%s/events"\nexit 0\n' "$T" > "$T/bin/fake-sync"
+  cat > "$T/bin/omp" <<SH
+#!/bin/sh
+{ : >&8; } 2>/dev/null && echo "omp \$2 has fd 8" >> "$T/events"
+{ : >&9; } 2>/dev/null && echo "omp \$2 has fd 9" >> "$T/events"
+exit 0
+SH
+  chmod +x "$T/bin/omp"
+  echo creds > "$T/store/omp-auth.json"
+  launch true
+  assert_not_contains "$T/events" "has fd"
+}
+
+# With a real flock (Linux), a sync that leaves a process running doesn't
+# keep the next launch waiting.
+test_lingering_child_does_not_hold_the_lock() {
+  command -v flock >/dev/null 2>&1 || { echo "    (no flock here; skipped)"; return 0; }
+  setup
+  printf '#!/bin/sh\nsleep 5 >/dev/null 2>&1 &\necho synced >> "%s/events"\n' "$T" > "$T/bin/fake-sync"
+  chmod +x "$T/bin/fake-sync"
+  launch true
+  SBX_LOCK_WAIT=1 launch true 2> "$T/err"
+  assert_not_contains "$T/err" "lock still busy"
+}
+
+# Setup steps don't read stdin: input piped into `sbx exec -i NAME omp`
+# reaches the agent.
+test_piped_stdin_reaches_the_agent() {
+  setup; fake_omp
+  printf '#!/bin/sh\ncat > "%s/sync-stdin"\n' "$T" > "$T/bin/fake-sync"
+  echo creds > "$T/store/omp-auth.json"
+  printf 'piped input\n' | launch sh -c 'cat > "$0/seen"' "$T"
+  assert_eq "$(cat "$T/seen")" "piped input"
+  assert_eq "$(cat "$T/sync-stdin")" ""
+}
+
+# With a real flock (Linux), two launches at once never sync together.
+test_concurrent_launches_do_not_sync_together() {
+  command -v flock >/dev/null 2>&1 || { echo "    (no flock here; skipped)"; return 0; }
+  setup
+  cat > "$T/bin/fake-sync" <<SH
+#!/bin/sh
+mkdir "$T/in-sync" 2>/dev/null || echo overlap >> "$T/events"
+sleep 1
+echo synced >> "$T/events"
+rmdir "$T/in-sync"
+SH
+  chmod +x "$T/bin/fake-sync"
+  launch true & a=$!
+  launch true & b=$!
+  wait "$a"; wait "$b"
+  assert_eq "$(grep -c synced "$T/events")" 2
+  assert_not_contains "$T/events" overlap
 }
 
 run_tests

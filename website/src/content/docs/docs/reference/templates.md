@@ -61,6 +61,26 @@ The templates' entrypoint, `sbx-launch`:
 
 So you sign in once per template, not once per sandbox.
 
+`omp` and `agy` inside the sandbox go through the same steps, so
+`sbx exec` works like the entrypoint: a second session beside the first,
+or a one-off task. The config copy runs once per sandbox start; a second
+`omp` skips it and starts in under a second.
+
+```console
+$ sbx exec -it omp-myproject omp
+$ sbx exec omp-myproject omp -p "fix the failing test"
+$ sbx exec omp-myproject env SBX_LAUNCH_SYNC=always omp   # copy the config in again first
+```
+
+This needs a sandbox made from the omp or agy image 1.7.0 or later
+(released after 1.6.0). A sandbox keeps the image it was made with; in an
+older one, start the agent through the entrypoint script, or `sbx rm` the
+sandbox and run it again:
+
+```console
+$ sbx exec -it omp-myproject sbx-launch omp
+```
+
 ## The mise kit
 
 `ghcr.io/ricardodantas/sbx-tools/mise:1` is a mixin: a file overlay built

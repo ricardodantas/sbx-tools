@@ -58,6 +58,16 @@ https://sbxtools.dev/docs/reference/agents/.
   start it with `--approve-mcps`). opencode: after a run that changed its
   servers, `sbx exec NAME opencode service restart`.
 - Agent arguments go after `--`: `sbx run omp -- --model sonnet`.
+- omp and agy sandboxes: `sbx exec -it NAME omp` (or `agy`) opens another
+  session with the sign-ins, Anthropic placeholder and MCP gateway that
+  `sbx run` sets up, and `sbx exec NAME omp -p "TASK"` runs one task
+  headless. The staged host config is copied in once per sandbox start, so
+  an exec session uses the copy made then; prefix the command with
+  `SBX_LAUNCH_SYNC=always` (`sbx exec NAME env SBX_LAUNCH_SYNC=always omp`)
+  to copy it again. This needs a sandbox made from omp or agy image 1.7.0
+  or later (released after 1.6.0); in an older one, run
+  `sbx exec -it NAME sbx-launch omp` (or `agy`), or `sbx rm` it and run
+  again.
 - Options before `--`: `--name NAME`, `--no-mise` (leave out the mise kit),
   `--sync LIST` (comma list of `skills`, `agents`, `mcp`, `rules`, or
   `none`; default `skills,agents,mcp`, or `SBX_TOOLS_SYNC`; `rules` adds

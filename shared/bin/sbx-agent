@@ -1,0 +1,26 @@
+#!/bin/sh
+# sbx-agent: what `omp` and `agy` on PATH run. In the templates,
+# /usr/local/bin/omp and /usr/local/bin/agy are links to this file and the
+# real binaries are in /usr/local/libexec/sbx-tools.
+#
+# `sbx exec SANDBOX omp ...` (or `omp` typed in an `sbx exec` shell) runs a
+# command, not the entrypoint, so without this the agent would start with no
+# Anthropic placeholder, no synced config, no MCP gateway and no sign-ins.
+# Here it goes through `sbx-launch` like the entrypoint does, with
+# SBX_LAUNCH_SYNC=once: config sync is skipped when it already ran since the
+# sandbox started.
+#
+# Inside sbx-launch (SBX_LAUNCHED is set) it runs the real binary: the agent
+# itself, sbx-launch's `omp auth export/import`, and anything the agent
+# starts.
+name="$(basename "$0")"
+real="${SBX_AGENT_LIBEXEC:-/usr/local/libexec/sbx-tools}/$name"
+if [ ! -x "$real" ]; then
+  echo "sbx-agent: $name is not installed in this sandbox (no $real)" >&2
+  exit 127
+fi
+if [ -n "${SBX_LAUNCHED:-}" ]; then
+  exec "$real" "$@"
+fi
+export SBX_LAUNCH_SYNC="${SBX_LAUNCH_SYNC:-once}"
+exec sbx-launch "$name" "$@"

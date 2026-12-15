@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # sbx-launch: the templates' entrypoint. `sbx-launch omp [ARGS...]`
+# Also what `omp` and `agy` on PATH run first (sbx-agent), so
+# `sbx exec SANDBOX omp ...` gets the same setup.
 #
 # 0. Exports the KEY=VALUE lines in SBX_AGENT_ENV (default /etc/sbx/agent.env).
 # 1. Runs sbx-config-sync, so host config is in place before the agent reads
@@ -19,11 +21,23 @@
 # which lives in a SQLite database and moves with `omp auth export/import`.
 # Files holding a proxy-managed sentinel (sbx's own credential injection)
 # are not saved.
+#
+# Several launches can run at once (an `sbx exec ... omp` beside the
+# entrypoint's session). Steps 1 and 2, and every save, hold a lock
+# (flock, when installed), so they never run over each other. With
+# SBX_LAUNCH_SYNC=once (what sbx-agent sets) step 1's config sync is
+# skipped when one already ran since the sandbox started (same boot id).
+# The agent runs with SBX_LAUNCHED=1: a nested sbx-launch, or `omp`
+# through sbx-agent, then just runs the command.
 # `a && b || log` is used on purpose: log when any step fails.
 # shellcheck disable=SC2015
 set -uo pipefail
 
 [ $# -ge 1 ] || { echo "usage: sbx-launch AGENT [ARGS...]" >&2; exit 2; }
+
+# Already set up by an outer sbx-launch: no second setup or saver.
+[ -z "${SBX_LAUNCHED:-}" ] || exec "$@"
+export SBX_LAUNCHED=1
 
 store="${SBX_AUTH_DIR:-$HOME/.sbx-auth}"
 host_auth="${SBX_HOST_AUTH:-/run/host-auth}"
@@ -32,8 +46,24 @@ interval="${SBX_AUTH_INTERVAL:-30}"
 omp_every="${SBX_AUTH_OMP_EVERY:-10}"
 config_sync="${SBX_CONFIG_SYNC:-sbx-config-sync}"
 omp_marker="$HOME/.omp/agent/.sbx-auth-imported"
+run_dir="${SBX_LAUNCH_RUN:-/tmp/sbx-launch-$(id -u)}"
+boot_id_file="${SBX_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
 
 log() { printf 'sbx-launch: %s\n' "$*" >&2; }
+
+mkdir -p "$run_dir" 2>/dev/null && chmod 700 "$run_dir" 2>/dev/null
+
+# lock 8|9: hold $run_dir/lock on that fd until it is closed (`exec 9>&-`):
+# 9 for setup, 8 for saves. Without flock, or when the lock stays busy, it
+# goes on unlocked.
+lock() {
+  command -v flock >/dev/null 2>&1 || return 0
+  case "$1" in
+    8) exec 8>>"$run_dir/lock" ;;
+    9) exec 9>>"$run_dir/lock" ;;
+  esac 2>/dev/null || return 0
+  flock -w "${SBX_LOCK_WAIT:-120}" "$1" || log "lock still busy after ${SBX_LOCK_WAIT:-120}s; going on without it"
+}
 
 entries() { [ -f "$list" ] && grep -v '^[[:space:]]*\(#\|$\)' "$list"; }
 
@@ -58,7 +88,7 @@ restore() {
       from="$(newest "$host_auth/omp-auth.json" "$store/omp-auth.json")"
       [ -n "$from" ] && command -v omp >/dev/null 2>&1 || continue
       if [ ! -f "$omp_marker" ] || [ "$from" -nt "$omp_marker" ]; then
-        if omp auth import "$from" >/dev/null 2>&1; then
+        if omp auth import "$from" >/dev/null 2>&1 </dev/null 8>&- 9>&-; then
           mkdir -p "$(dirname "$omp_marker")" && touch -r "$from" "$omp_marker"
         else
           log "omp auth import failed; sign in with: omp login"
@@ -73,7 +103,7 @@ restore() {
     # credential injection is in use for that agent.
     grep -q 'proxy-managed' "$target" 2>/dev/null && continue
     if [ ! -f "$target" ] || [ "$from" -nt "$target" ]; then
-      mkdir -p "$(dirname "$target")" && cp -p "$from" "$target" && chmod 600 "$target" \
+      mkdir -p "$(dirname "$target")" && cp -p "$from" "$target" 8>&- 9>&- && chmod 600 "$target" \
         || log "could not restore $rel"
     fi
   done < <(entries)
@@ -85,7 +115,7 @@ save_file() {
   grep -q 'proxy-managed' "$target" 2>/dev/null && return 0
   cmp -s "$target" "$store/$rel" && return 0
   mkdir -p "$(dirname "$store/$rel")" \
-    && cp -p "$target" "$store/$rel.tmp" && chmod 600 "$store/$rel.tmp" \
+    && cp -p "$target" "$store/$rel.tmp" 8>&- 9>&- && chmod 600 "$store/$rel.tmp" \
     && mv "$store/$rel.tmp" "$store/$rel" \
     || log "could not save $rel"
 }
@@ -94,7 +124,7 @@ save_omp() {
   command -v omp >/dev/null 2>&1 || return 0
   local tmp="$store/omp-auth.json.tmp"
   mkdir -p "$store"
-  if omp auth export > "$tmp" 2>/dev/null && [ -s "$tmp" ] && ! cmp -s "$tmp" "$store/omp-auth.json"; then
+  if omp auth export > "$tmp" 2>/dev/null </dev/null 8>&- 9>&- && [ -s "$tmp" ] && ! cmp -s "$tmp" "$store/omp-auth.json"; then
     chmod 600 "$tmp" && mv "$tmp" "$store/omp-auth.json"
     mkdir -p "$(dirname "$omp_marker")" && touch -r "$store/omp-auth.json" "$omp_marker"
   fi
@@ -104,6 +134,7 @@ save_omp() {
 # save [with-omp]
 save() {
   local rel
+  lock 8
   while IFS= read -r rel; do
     if [ "$rel" = "@omp" ]; then
       [ "${1:-}" = with-omp ] && save_omp
@@ -111,6 +142,7 @@ save() {
       save_file "$rel"
     fi
   done < <(entries)
+  exec 8>&-
 }
 
 # KEY=VALUE lines the template's install hooks wrote (e.g. the sbx
@@ -134,15 +166,29 @@ if [ "${SBX_CRED_ANTHROPIC_MODE:-none}" = none ] && [ "${SBX_ANTHROPIC_PROBE:-on
   code="$(curl -s -o /dev/null -m 5 -w '%{http_code}' \
     -H 'Authorization: Bearer sk-ant-oat01-proxy-managed' \
     -H 'anthropic-version: 2023-06-01' -H 'anthropic-beta: oauth-2025-04-20' \
-    https://api.anthropic.com/v1/models 2>/dev/null)" || code=""
+    https://api.anthropic.com/v1/models 2>/dev/null </dev/null 8>&- 9>&-)" || code=""
   [ "$code" = 200 ] && export ANTHROPIC_OAUTH_TOKEN=sk-ant-oat01-proxy-managed
 fi
 
+# Held until sign-ins are restored. Children in steps 1 to 4 (and in
+# saves) run with the lock fds closed, so one that leaves a process behind
+# can't keep the lock, and with stdin from /dev/null, so input piped into
+# `sbx exec -i NAME omp` reaches the agent.
+lock 9
+
 # Exit 3: no staging folder (the sandbox was made without the mount).
-if command -v "$config_sync" >/dev/null 2>&1; then
-  "$config_sync"; sync_rc=$?
-  [ "$sync_rc" = 0 ] || [ "$sync_rc" = 3 ] ||
+# The boot id of the last good sync goes in $run_dir/synced.
+boot="$(cat "$boot_id_file" 2>/dev/null)" || boot=""
+if [ "${SBX_LAUNCH_SYNC:-always}" = once ] && [ -n "$boot" ] \
+  && [ "$(cat "$run_dir/synced" 2>/dev/null)" = "$boot" ]; then
+  :
+elif command -v "$config_sync" >/dev/null 2>&1; then
+  "$config_sync" </dev/null 8>&- 9>&-; sync_rc=$?
+  if [ "$sync_rc" = 0 ] || [ "$sync_rc" = 3 ]; then
+    [ -z "$boot" ] || printf '%s\n' "$boot" > "$run_dir/synced" 2>/dev/null
+  else
     log "config sync failed; starting with the sandbox's own config"
+  fi
 fi
 
 # Register sbx's MCP gateway (MCP_GATEWAY_URL, set in every sandbox) with
@@ -152,8 +198,8 @@ add_gateway() {
   local file="$1" entry="$2" tmp
   mkdir -p "$(dirname "$file")" || return 0
   [ -s "$file" ] || echo '{}' > "$file"
-  tmp="$(mktemp)"
-  if jq --argjson e "$entry" '.mcpServers = ({"sbx-gateway": $e} + (.mcpServers // {}))' "$file" > "$tmp"; then
+  tmp="$(mktemp </dev/null 8>&- 9>&-)"
+  if jq --argjson e "$entry" '.mcpServers = ({"sbx-gateway": $e} + (.mcpServers // {}))' "$file" > "$tmp" </dev/null 8>&- 9>&-; then
     cat "$tmp" > "$file"
   else
     log "could not add the sbx MCP gateway to $file"
@@ -170,11 +216,13 @@ if [ -n "${MCP_GATEWAY_URL:-}" ] && command -v jq >/dev/null 2>&1; then
 fi
 
 if [ -z "$(entries)" ]; then
+  exec 9>&-
   exec "$@"
 fi
 
 mkdir -p "$store" 2>/dev/null && chmod 700 "$store" 2>/dev/null
 restore
+exec 9>&-
 
 (
   tick=0
