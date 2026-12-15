@@ -4,30 +4,31 @@ description: Give any sandboxed agent a ready toolchain that follows the project
 ---
 
 The `mise` kit is a mixin that adds [mise](https://mise.jdx.dev) and a small
-baked toolchain to any sandbox. `sbx-tools run AGENT` (and `sbx run omp`,
-`agy` or `claude` after setup) adds it by default; for a plain `sbx run`,
-add it with `--kit`.
+baked toolchain to any sandbox. `sbx-tools run AGENT` (and `sbx run AGENT`
+after setup, for every agent) adds it by default; for plain sbx
+(`command sbx run AGENT`), add it with `--kit`.
 
 | Option | Use it when | Without it |
 | --- | --- | --- |
-| `--kit ghcr.io/ricardodantas/sbx-tools/mise:1` | The agent isn't started by sbx-tools (plain `sbx run codex`) | Only sandboxes `sbx-tools run` makes get the kit |
-| `--no-mise` | You use `sbx run omp`, `agy` or `claude` and don't want the kit | The kit is added |
+| `--kit ghcr.io/ricardodantas/sbx-tools/mise:1` | The agent isn't started by sbx-tools (`command sbx run codex`, or `sbx env run` without the kit) | Only sandboxes `sbx-tools run` makes get the kit |
+| `--no-mise` | You use `sbx run AGENT` and don't want the kit | The kit is added |
 | `--kit-arg mise.writeProjectConfig=false` | You don't want a `.mise.toml` added to projects that have none | A `.mise.toml` is written where no mise config exists |
-| `SBX_MISE_KIT=REF` | You want another version of the kit with `sbx run omp`, `agy` or `claude` | `ghcr.io/ricardodantas/sbx-tools/mise:1` |
+| `SBX_MISE_KIT=REF` | You want another version of the kit with `sbx run AGENT` | `ghcr.io/ricardodantas/sbx-tools/mise:1` |
 
 All of them apply when the sandbox is created. To change them later, remove
 the sandbox (`sbx rm NAME`) and run again.
 
 ## Examples
 
-### Add it to another agent
+### Add it to a sandbox sbx-tools doesn't start
 
 ```console
-$ sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1
+$ command sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1
 ```
 
-Don't add `--kit` to `sbx run omp`, `agy` or `claude`: they already include
-the kit.
+`command` skips the `sbx run` hook, so this is plain sbx. Don't add `--kit`
+to `sbx run AGENT` through the hook or `sbx-tools run`: they already
+include the kit.
 
 ### Leave it out
 
@@ -43,7 +44,7 @@ servers that start with `npx` or `node` won't run.
 
 ```console
 $ sbx run omp --kit-arg mise.writeProjectConfig=false
-$ sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1 --kit-arg mise.writeProjectConfig=false
+$ command sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1 --kit-arg mise.writeProjectConfig=false
 $ sbx env run --kit-arg mise.writeProjectConfig=false
 ```
 

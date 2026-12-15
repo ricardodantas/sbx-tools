@@ -31,6 +31,18 @@ SH
   chmod +x "$T/bin/omp"
 }
 
+# Exit 3 is "no staging folder" (a sandbox made without the mount): normal,
+# so nothing is logged. Any other failure is.
+test_sync_without_staging_is_quiet_and_other_failures_are_logged() {
+  setup
+  printf '#!/bin/sh\nexit 3\n' > "$T/bin/fake-sync"
+  launch true 2> "$T/err"
+  assert_not_contains "$T/err" "config sync failed"
+  printf '#!/bin/sh\nexit 1\n' > "$T/bin/fake-sync"
+  launch true 2> "$T/err"
+  assert_contains "$T/err" "config sync failed"
+}
+
 test_runs_sync_before_agent_and_passes_exit_code() {
   setup
   set +e

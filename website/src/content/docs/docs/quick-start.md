@@ -19,12 +19,13 @@ later. Then:
 2. **Open a new terminal**, so your shell loads the hook. `type sbx` should
    now say `sbx` is a shell function.
 
-3. **Start an agent from a project folder.** Pick `claude` for Claude
-   Code, `omp` for Oh My Pi, or `agy` for Google Antigravity.
+3. **Start an agent from a project folder.** Pick any agent sbx ships
+   (`claude`, `codex`, `copilot`, `opencode`, ...) or one of the two
+   templates, `omp` (Oh My Pi) and `agy` (Google Antigravity).
 
    ```console
    $ cd my-project
-   $ sbx run claude     # or omp, agy
+   $ sbx run claude     # or codex, copilot, omp, any sbx agent
    ```
 
 The first run creates a sandbox called `<agent>-<folder>` (here
@@ -36,22 +37,28 @@ you changed since copied in again. `sbx ls` lists your sandboxes.
 To see what a run would do before it creates anything:
 
 ```console
-$ sbx run omp --dry-run
+$ sbx run claude --dry-run
 ```
 
-It prints the `sbx create` and `sbx run` commands instead of running them.
+It prints the `sbx create` and `sbx run` commands, and the `sbx exec`
+lines that copy your config in, instead of running them.
 
 ## What came along
 
-- **For `omp` and `agy`:** your MCP servers, skills, agents, rules, models
-  and settings for those agents, and the mise kit with node, python, go and
-  friends.
-- **For `claude`:** your user-level remote MCP servers from
-  `~/.claude.json`, with their hosts allowed in the sandbox's network
-  policy.
+- **For every agent but `shell`:** your skills, subagents and MCP servers
+  for that agent, from its own folders on your host (`~/.claude` for
+  Claude Code, `~/.codex` and `~/.agents/skills` for Codex, and so on).
+  MCP servers that can run in the sandbox come along (remote ones, and
+  local ones started with `npx`, `uvx` and the like), with their hosts
+  allowed in the sandbox's network policy. Your rules file comes too with
+  `--sync rules`.
+- **For `omp` and `agy`:** their whole config besides, models and settings
+  included.
+- **For every agent:** the mise kit with node, python, go and friends.
 - **Left on the host:** tokens, sign-ins, sessions, history and agent
-  databases. [Config sync](/docs/guides/config-sync/) lists exactly what is
-  copied.
+  databases. [Supported agents](/docs/reference/agents/) lists each
+  agent's folders, and [Config sync](/docs/guides/config-sync/) what is
+  copied and what never is.
 
 ## Next
 

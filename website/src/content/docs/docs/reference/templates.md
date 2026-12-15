@@ -1,11 +1,15 @@
 ---
-title: Templates
+title: Templates (omp, agy)
 description: "The omp and agy templates and the mise kit: contents and differences."
 ---
 
-Each template is a workload kit published to GHCR. `sbx run omp` and
-`sbx run agy` use them with your host config; plain `sbx` can run them too,
-without it:
+sbx-tools ships two agents sbx doesn't have yet, Oh My Pi and Google
+Antigravity, as templates: workload kits published to GHCR. For every other
+agent, `sbx run AGENT` uses sbx's own; see
+[Supported agents](/docs/reference/agents/).
+
+`sbx run omp` and `sbx run agy` use the templates with your host config;
+plain `sbx` can run them too, without it:
 
 ```console
 $ sbx run omp                                      # with your host config (through sbx-tools)
@@ -20,8 +24,9 @@ $ sbx run ghcr.io/ricardodantas/sbx-tools/omp:1           # plain sbx: works, bu
   in it too.
 - **`agy`** when you only want the Google Antigravity CLI, in a smaller
   image.
-- **`claude`** (sbx's built-in agent, not a template here) when you want
-  Claude Code itself, with your MCP servers: `sbx run claude`.
+- **Any other agent** (Claude Code, Codex, Copilot, ...): sbx's own, with
+  your skills, subagents and MCP servers: `sbx run claude`,
+  `sbx run codex`.
 
 | Template | `omp` | `agy` |
 | --- | --- | --- |
@@ -60,18 +65,18 @@ So you sign in once per template, not once per sandbox.
 
 `ghcr.io/ricardodantas/sbx-tools/mise:1` is a mixin: a file overlay built
 `FROM scratch`, added to any sandbox with `--kit`. `sbx-tools run AGENT`
-(and `sbx run omp|agy|claude` after setup) adds it for you.
+(and `sbx run AGENT` after setup) adds it for you.
 
 | Option | Default | Use it when |
 | --- | --- | --- |
 | `--no-mise` (on `sbx-tools run`) | The kit is added | The project doesn't need a toolchain |
-| `--kit ghcr.io/ricardodantas/sbx-tools/mise:1` (on plain `sbx`) | Not added | You start an agent with plain `sbx run` and want the toolchain |
+| `--kit ghcr.io/ricardodantas/sbx-tools/mise:1` (on plain `sbx`) | Not added | You start an agent with plain sbx (`command sbx run AGENT`) and want the toolchain |
 | `--kit-arg mise.writeProjectConfig=false` | `true`: writes a `.mise.toml` into a project that has none | You don't want the kit to add a file to your project |
 
 ```console
 $ sbx run omp --no-mise
-$ sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1
-$ sbx run claude --kit ghcr.io/ricardodantas/sbx-tools/mise:1 --kit-arg mise.writeProjectConfig=false
+$ command sbx run codex --kit ghcr.io/ricardodantas/sbx-tools/mise:1
+$ sbx run claude --kit-arg mise.writeProjectConfig=false
 ```
 
 Like every create flag, these only apply when the sandbox is created. See

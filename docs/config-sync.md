@@ -1,8 +1,13 @@
 # Config sync: your agent config, inside the sandbox
 
-The `omp` and `agy` templates open with the MCP servers, skills, agents,
-rules, models and settings you already set up on the host for omp and agy.
-This page describes how.
+Every agent `sbx-tools run` takes, sbx's own and this repo's two
+templates, opens with the skills, subagents and MCP servers you already set
+up on the host for that agent; rules come too with `--sync rules`. The `omp`
+and `agy` templates also bring their rules, models and settings. This page
+describes how. The user-facing list of each agent's folders is the
+[supported agents page](https://sbxtools.dev/docs/reference/agents/)
+(`website/src/content/docs/docs/reference/agents.md`, checked against
+`cli/src/agents.rs` by a unit test).
 
 ## Why it needs work
 
@@ -12,7 +17,8 @@ other files under directories such as `~/.claude` stay on the host. The only
 exception is shared skills (`sbx skills`). Project-level config in the
 workspace is visible, because the workspace is mounted.
 
-So a fresh sandbox starts with an empty `~/.omp` and `~/.gemini`.
+So a fresh sandbox starts with an empty `~/.claude/skills`, `~/.codex`,
+`~/.omp` or `~/.gemini`.
 
 ## What sbx gives us to work with
 
@@ -61,19 +67,26 @@ on every `sbx run omp`.
 `sbx env run`. `sbx-tools init` writes the file (see
 [below](#with-sbxenvyaml)).
 
-## Host side: `sbx-tools run omp|agy`
+## Host side: `sbx-tools run AGENT`
 
-`sbx run omp` reaches this command through the shell function that
-`eval "$(sbx-tools shell-init)"` defines. Code: `cli/src/run.rs`.
+`sbx run AGENT` reaches this command, for every agent with a row but
+`shell`, through the shell function that `eval "$(sbx-tools shell-init)"`
+defines (its patterns come from the table). Code: `cli/src/run.rs`.
 
 ```console
-$ sbx-tools run omp|agy [--name NAME] [--with-credentials] [--no-sync] [--no-mise] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
+$ sbx-tools run AGENT [--name NAME] [--with-credentials] [--sync LIST] [--no-sync] [--no-mise] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
 ```
+
+`--sync LIST` picks the parts: a comma list of `skills`, `agents`
+(subagents), `mcp` and `rules`, or `none` (`--no-sync`). Unset, it is
+`SBX_TOOLS_SYNC`, else `skills,agents,mcp`. Templates copy their whole
+list unless it is `none`.
 
 1. Resolve the sandbox name: `--name`, else `<template>-<project folder>`,
    lowercased to `[a-z0-9-]`, at most 63 characters.
 2. Stage config into `${XDG_CACHE_HOME:-$HOME/.cache}/sbx-tools/<name>/config`
-   (mode `0700`) with `sbx-tools stage`. `--no-sync` leaves it empty. The
+   (mode `0700`) with `sbx-tools stage`. `--sync none` leaves it empty
+   (still mounted, so a later run can sync). `shell` stages nothing. The
    sibling `auth/` folder is empty unless `--with-credentials` is passed.
    Both folders are emptied and refilled in place, so a running sandbox
    keeps its mounts. A `--name` must be up to 63 letters, digits, `.`, `_`
@@ -83,34 +96,42 @@ $ sbx-tools run omp|agy [--name NAME] [--with-credentials] [--no-sync] [--no-mis
 3. If `sbx inspect <name>` finds no sandbox, create one:
    `sbx create --name <name> [SBX_CREATE_FLAGS] --kit ghcr.io/ricardodantas/sbx-tools/mise:1 ghcr.io/ricardodantas/sbx-tools/<template>:1 <PATH>... <config>:/run/host-config:ro <auth>:/run/host-auth:ro`.
    `--no-mise` drops the mise kit. The first `PATH` (default `.`) is the
-   workspace.
+   workspace. For sbx's own agents the image is the agent name (`claude`,
+   `codex`, ...). For claude, codex, cursor and opencode, `--skills off` is
+   added when skills are synced and the create flags have no `--skills`:
+   sbx otherwise mounts its skills store read-only over their skills folder
+   (plan decision 9).
 4. Allow the remote MCP hosts found in the staged config, for this sandbox
    only (`sbx-tools allow-mcp-hosts`, below).
-5. Hand the terminal to `sbx run --name <name> [-- AGENT_ARGS]`.
+5. For sbx's own agents, copy and merge (`run::sync_into`; see
+   [sbx's own agents](#sbxs-own-agents-sbx-exec)).
+6. Hand the terminal to `sbx run --name <name> [-- AGENT_ARGS]`.
 
-On re-attach, steps 2 and 4 still run, so the next agent launch picks up
+On re-attach, steps 2, 4 and 5 still run, so the next agent launch picks up
 host changes. Step 3 is skipped, so kits, create flags and workspaces only
 take effect when the sandbox is created; `sbx rm` it to change them.
 
 `--dry-run` prints the `sbx` commands instead of running them (it still
-stages, but runs no host program: `--with-credentials` skips
-`omp auth export`). Environment overrides: `SBX_OMP_KIT`, `SBX_AGY_KIT` and
+stages, and logs the staged totals against the limits below, but runs no
+host program: `--with-credentials` skips `omp auth export`). Environment overrides: `SBX_OMP_KIT`, `SBX_AGY_KIT` and
 `SBX_MISE_KIT` replace the kit references, `SBX_BIN` the `sbx` binary.
 
 The building blocks are commands too:
 
-- `sbx-tools stage TEMPLATE DIR` makes `DIR` hold exactly the allowlisted
-  config for `TEMPLATE` (secrets in config files taken out), plus
+- `sbx-tools stage AGENT DIR` makes `DIR` hold exactly the allowlisted
+  config for `AGENT` (secrets in config files taken out), plus
   `.sbx-meta` (`host_home=<your $HOME>`) and `.gitignore` (`*`). See
   [The staging folder](#the-staging-folder) for how it treats `DIR`.
 - `sbx-tools allow-mcp-hosts DIR SANDBOX [--dry-run]` reads the MCP config
   files `stage` writes under `DIR` (`.omp/agent/mcp.json`,
   `.gemini/config/mcp_config.json`, `.gemini/antigravity/mcp_config.json`,
-  `.claude/mcp-servers.json`), collects the `url`, `serverUrl` and
-  `httpUrl` of each `mcpServers` entry, and runs `sbx policy allow network
-  <host:port,...> --sandbox SANDBOX`. A host passes only when the user's
-  own MCP config on the host (the same files under `$HOME`, and
-  `~/.claude.json`) names it too, since `DIR` may be in a project a sandbox
+  and `.sbx-tools/mcp/<agent>.json` for each of sbx's agents), collects the
+  `url`, `serverUrl` and `httpUrl` of each `mcpServers` entry, and runs
+  `sbx policy allow network <host:port,...> --sandbox SANDBOX`. A host
+  passes only when the user's own MCP config on the host names it too
+  (every agent's MCP file under `$HOME`, in its own format:
+  `~/.claude.json`, `~/.codex/config.toml`,
+  `~/.config/opencode/opencode.json` and the rest of the table), since `DIR` may be in a project a sandbox
   writes; skipped hosts are logged. Only public DNS names and public IPv4
   addresses pass: no `localhost`, private, loopback, link-local or CGNAT
   addresses, IPv6 literals, user names, wildcards or commas. Files of the
@@ -120,8 +141,11 @@ The building blocks are commands too:
 
 ## What gets copied
 
-The lists live in `cli/src/stage.rs` (`allow_list`, `EXCLUDES`). Paths are
-relative to `$HOME`; folders are copied whole, minus the exclusions.
+The lists live in the adapter table, `cli/src/agents.rs` (one row per
+agent `sbx-tools run` takes; a unit test fails when a name in
+`stage::TEMPLATES` or `init::BUILTIN_AGENTS` has no row), and `EXCLUDES`
+in `cli/src/stage.rs`. Paths are relative to `$HOME`; folders are copied
+whole, minus the exclusions.
 
 | Template | Agents | Copied |
 | --- | --- | --- |
@@ -130,8 +154,39 @@ relative to `$HOME`; folders are copied whole, minus the exclusions.
 
 | Agent | Copied |
 | --- | --- |
-| omp | `.omp/agent/`: `config.yml`, `mcp.json`, `models.yml`, `AGENTS.md`, `SYSTEM.md`, `agents/`, `hooks/`, `skills/`, `commands/`, `rules/` |
-| agy | `.gemini/GEMINI.md`, `.gemini/skills/`; `.gemini/config/`: `config.json`, `hooks.json`, `mcp_config.json`, `agents/`, `skills/`; `.gemini/antigravity/mcp_config.json`; `.gemini/antigravity-cli/settings.json` |
+| omp | `.omp/agent/`: `config.yml`, `mcp.json`, `models.yml`, `AGENTS.md`, `SYSTEM.md`, `agents/`, `hooks/`, `skills/`, `commands/`, `rules/`; `.agents/skills/` |
+| agy | `.gemini/GEMINI.md`, `.gemini/skills/`; `.gemini/config/`: `config.json`, `hooks.json`, `mcp_config.json`, `agents/`, `skills/`; `.gemini/antigravity/mcp_config.json`; `.gemini/antigravity-cli/settings.json`; `.agents/skills/` |
+
+sbx's own agents get the skills and subagent folders of their row (plan
+"Per-agent locations"), their MCP servers (see
+[Built-in agents: MCP servers](#built-in-agents-mcp-servers)) and, only
+when asked for, their rules. Never their settings file (sbx writes its
+own), plugins, history, sessions, caches, logs, SQLite files or sign-ins:
+a unit test fails when a built-in row names one.
+
+| Agent | Skills | Subagents | Rules (`to` in the sandbox) |
+| --- | --- | --- | --- |
+| claude | `.claude/skills/` | `.claude/agents/` | `.claude/CLAUDE.md` to `.claude/rules/sbx-tools-host.md` |
+| codex | `.agents/skills/`, `.codex/skills/` | `.codex/agents/` | `.codex/AGENTS.md`, as a marked block in sbx's file |
+| copilot | `.copilot/skills/`, `.agents/skills/` | `.copilot/agents/` | none yet |
+| cursor | `.cursor/skills/` | none | none |
+| devin | `.agents/skills/`, `.config/devin/skills/` | `.config/devin/agents/` | `.config/devin/AGENTS.md` |
+| docker-agent | `.agents/skills/` | none | none |
+| droid | `.factory/skills/`, `.agents/skills/` | `.factory/droids/` | `.factory/AGENTS.md` |
+| kiro | `.kiro/skills/`, `.agents/skills/` | `.kiro/agents/` | none yet |
+| opencode | `.config/opencode/skills/`, `.claude/skills/`, `.agents/skills/` | `.config/opencode/agents/` | `.config/opencode/AGENTS.md`, as a marked block in sbx's file |
+| shell | none | none | none |
+
+A rule that goes into a file sbx owns is staged under
+`.sbx-tools/rules/<path>` (for example `.sbx-tools/rules/.codex/AGENTS.md`)
+for the in-sandbox step to add between `<!-- sbx-tools:host-rules start -->`
+and `<!-- sbx-tools:host-rules end -->`, with `--sync` containing `rules`.
+
+**Copy each skill once.** For an agent that reads `.agents/skills` and
+another skills folder, an entry of the other folder whose real path is
+also an entry of `~/.agents/skills` (a link to it) is left out there, so
+the agent doesn't list it twice. An agent that doesn't read
+`.agents/skills` (claude) gets the real copy in its own folder.
 
 **Never copied**, even inside a copied folder: `*.db`, `*.db-*`,
 `*.sqlite*`, `*.lock`, `*credentials*`, `*oauth*token*`, `.env`, `.env.*`,
@@ -142,7 +197,7 @@ conversations) stays on the host.
 One stage copies at most 20,000 files and folders and 256 MiB; past that
 it stops with an error naming the path (a link loop or a huge folder).
 
-To carry a new path, add it to `allow_list`. Keep the exclusions.
+To carry a new path, add it to the agent's row. Keep the exclusions.
 
 ### Secrets in config files
 
@@ -205,36 +260,89 @@ swaps `.sbx/host-config` for a link in the instant between them could
 still redirect a write. `sbx-tools run` stages into the private cache
 instead and isn't exposed.
 
-## Claude Code: `sbx run claude`
+## Built-in agents: MCP servers
 
-`claude` is sbx's built-in agent, so its entrypoint is sbx's, not
-`sbx-launch`, and nothing in the sandbox copies host config. sbx-tools
-still routes `sbx run claude`, for one thing: your user-level MCP servers.
+`cli/src/host_mcp.rs` reads the host MCP file of each of sbx's agents in its own
+format (the row's `mcp`): `mcpServers` JSON (Claude's `~/.claude.json`,
+copilot, cursor, devin, droid, kiro), Codex's `[mcp_servers.NAME]` tables
+in `~/.codex/config.toml` (with `toml_edit`, which keeps comments and
+layout for the later merge), and opencode's `mcp` object (`type: local`
+with a `command` array, or `type: remote`). Each server becomes one shape:
+local `{command, args, env, cwd}` or remote `{type: http|sse, url,
+headers}`, plus the entry's other keys as they are (Codex's
+`bearer_token_env_var`, opencode's `enabled`, ...). Codex's `http_headers`
+and opencode's `environment` map to `headers` and `env`.
 
-1. Stage: from `mcpServers` in `~/.claude.json`, the servers with a `url`
-   go to `.claude/mcp-servers.json` in the staging folder. Nothing else in
-   that file leaves the host (it holds account and project state). Local
-   (stdio) servers are skipped: their host commands don't exist in the
-   Linux sandbox. `headers` (bearer tokens, API keys) are dropped, URLs
-   lose their user name, password and query string, and a server whose
-   URL path looks like a token is left out (see
-   [Secrets in config files](#secrets-in-config-files)); with
-   `--with-credentials` the full entries go to the `auth/` folder instead.
-   An entry named `mcp-gateway` is skipped: that name is sbx's gateway.
-2. Create the sandbox as for the templates, with `claude` (the built-in
-   agent; `SBX_CLAUDE_KIT` overrides it) in place of the template image.
-3. Allow the servers' hosts for the sandbox (`allow-mcp-hosts`).
-4. Before each attach, `sbx exec <name> sh -c ...` merges the staged
-   servers into the sandbox's `~/.claude.json` with `jq` (built into sbx's
-   claude image), replacing the servers it merged last time (their names
-   are kept in `~/.claude/.sbx-tools-mcp.json`) and leaving every other
-   entry alone, sbx's `mcp-gateway` included. `sbx exec` starts a stopped
-   sandbox first.
+Then, per server, with one log line for each one left out:
 
-Tested with sbx v0.56: servers written this way survive sbx's launcher and
-show up in `claude mcp list`. A sandbox made earlier by plain
-`sbx run claude` has no staging mount, so sbx-tools says to `sbx rm` it
-once. A remote server that signs in with OAuth discovers its sign-in host
+1. `mcp-gateway` is sbx's own gateway entry: left out.
+2. A server whose command, or any argument word, is `sbx-tools` (by base
+   name) is left out: a sandbox must not reach the delegation server this
+   way.
+3. A local server that runs `npx`, `uvx`, `bunx`, `node`, `python3`, `uv`
+   or `bun` by name is kept: the mise kit has them.
+4. A local server whose command is a path inside a folder the same stage
+   copies (a script in a staged skill) is kept.
+5. Any other local server is left out, and the line says how to run it on
+   the host behind sbx's gateway instead:
+   `sbx mcp add NAME --command CMD --args ...` (its arguments are never
+   logged; they may hold a key). It then runs with the user's full host
+   permissions.
+6. Secrets are taken out as in any config file (below): `env` and
+   `headers` values that only name a variable stay, literal ones go; URLs
+   lose credentials and query strings; a token-like URL path drops the
+   server.
+
+The kept servers go to `.sbx-tools/mcp/<agent>.json` in the staging folder,
+as `{"mcpServers": {...}}`; with `--with-credentials` the unscrubbed
+entries (still filtered) go to the `auth/` folder at the same path. Only
+the servers leave the host, never the rest of the file. `--sync` without
+`mcp` stages none.
+
+## sbx's own agents: `sbx exec`
+
+sbx's own agents (claude, codex, copilot, cursor, devin, docker-agent,
+droid, kiro, opencode) start from sbx's entrypoint, not `sbx-launch`, so
+nothing in the sandbox copies host config. `sbx-tools run` does it from the
+host, after `sbx create` and before `sbx run` attaches (`run::sync_into`).
+`sbx exec` starts a stopped sandbox first, so this runs after sbx's
+container start, which rewrites devin's and kiro's MCP files; servers
+written after it survive the agent's launch (plan step 0). Nothing runs
+with `--sync none`.
+
+1. **Copy.** `sbx exec <name> sh -c <sbx-config-sync>`: the same POSIX
+   script `sbx-launch` runs ([below](#sbx-config-sync)), embedded in the
+   CLI. Exit 3 means the sandbox has no staging mount (made by plain
+   `sbx run` or an older sbx-tools): sbx-tools prints one line, "NAME was
+   not made by sbx-tools, so your config can't reach it; to fix: sbx rm
+   NAME, then sbx-tools run AGENT", and skips the merge.
+2. **Merge MCP servers** (with `mcp` in `--sync`, for a row with an MCP
+   file). One `sbx exec` reads the sandbox's `$HOME`, the names the last
+   merge added (`~/.sbx-tools/mcp-<agent>.json`; for claude, the old
+   `~/.claude/.sbx-tools-mcp.json` the first time) and the agent's MCP file
+   (at most 16 MiB). The merge runs on the host, in Rust
+   (`host_mcp::merge`), in the file's own format: JSON `mcpServers`;
+   Codex TOML `[mcp_servers.NAME]` (`headers` becomes `http_headers`, no
+   `type`; sbx's comments and order stay); opencode's `mcp.NAME` or
+   `mcp.servers.NAME`, whichever the file uses (`command` as one array,
+   `env` as `environment`, `type` `local` or `remote`). The last run's
+   names are removed first; every other entry stays, `mcp-gateway`
+   included; a staged name the file still has is left out with a log line.
+   The host home path in local servers' strings becomes the sandbox's
+   `$HOME`. A second `sbx exec -i` writes the file through a temp file and
+   `mv` (so a link there is replaced, not written through) and the names.
+   An unchanged file is not rewritten.
+3. **Notes.** cursor loads a new server only once approved
+   (`cursor-agent mcp enable NAME` or `--approve-mcps`): sbx-tools says so
+   when it adds one. opencode's background service caches its config:
+   `opencode service restart` in the sandbox after a run that changed its
+   servers (documented, not automated).
+
+A failure in either step is logged and the agent still starts. With
+`--dry-run` both steps print a placeholder `sbx exec` line.
+
+Tested with sbx v0.56 for claude: servers written this way survive sbx's
+launcher and show up in `claude mcp list`. A remote server that signs in with OAuth discovers its sign-in host
 at run time (for example `api.polar.sh` behind `mcp.polar.sh`), which no
 allowlist can know ahead: sbx holds the request and `claude mcp list` shows
 "Review and respond with: sbx policy approval ls". Approve it once on the
@@ -259,16 +367,45 @@ Source: `shared/bin/sbx-launch`, copied into each template by
 
 ### `sbx-config-sync`
 
-Source: `shared/bin/sbx-config-sync`. It:
+Source: `shared/bin/sbx-config-sync`, POSIX `sh` (it runs under dash and
+bash; the suite runs both). One script, two callers: the templates run it
+from `sbx-launch`, and the CLI embeds a copy (`cli/src/sbx-config-sync.sh`,
+written by `scripts/sync-shared`, so the crate packs on its own) to run it
+in sbx's own agents' sandboxes with `sbx exec NAME sh -c SCRIPT`. It:
 
-- copies every file under `/run/host-config` (except `.sbx-meta`) to the
-  same path under `$HOME`, replacing existing files. Files that exist only
-  in the sandbox stay.
-- replaces the host home path from `.sbx-meta` with `/home/agent` in copied
-  `.json`, `.yml`, `.yaml`, `.toml`, `.md`, `.sh` and `.txt` files.
-- never fails the launch: problems are logged to stderr.
+- copies every file under `/run/host-config` to the same path under
+  `$HOME`, replacing existing files, except `.sbx-meta`, the root
+  `.gitignore` and `.sbx-tools/` (the CLI's: it merges the MCP servers
+  staged there itself). Files that exist only in the sandbox stay.
+- puts each `.sbx-tools/rules/PATH` into `~/PATH` between
+  `<!-- sbx-tools:host-rules start -->` and
+  `<!-- sbx-tools:host-rules end -->`, replacing the block from the last
+  run, and removes the block once those rules are no longer staged. The
+  rest of the file is sbx's and stays.
+- records the files it copied in `~/.sbx-tools/managed` (and the files it
+  put a block in, in `~/.sbx-tools/rule-blocks`). On the next run it
+  removes listed files that are no longer staged, then the folders that
+  leaves empty, up to `$HOME`. Files it didn't copy are never removed, so
+  a skill removed on the host disappears from the sandbox and anything the
+  agent made stays.
+- never writes through a symlink: when a part of the target path is a
+  link (sbx links its skills store entries in read-only for copilot, devin
+  and droid), that copy is skipped with one line per link and the store's
+  copy wins.
+- skips a read-only folder with one line (sbx's store mounted over the
+  skills folder of a claude, codex, cursor or opencode sandbox made
+  without `--skills off`).
+- replaces the host home path from `.sbx-meta` with `$HOME` in the
+  `.json`, `.yml`, `.yaml`, `.toml`, `.md`, `.sh` and `.txt` files it
+  copied, and in rule blocks.
+- exits 0 (problems are logged to stderr, never fatal), 3 when there is no
+  `/run/host-config` (`sbx-launch` says nothing then; `sbx-tools run`
+  prints the "`sbx rm` once" note), or 1 when `~/.sbx-tools` isn't a
+  folder it can use.
 
-It does nothing else. In particular, it does not edit MCP server entries:
+It does nothing else. In particular, it does not edit MCP server entries
+(for sbx's own agents the CLI merges them; see
+[Built-in agents: MCP servers](#built-in-agents-mcp-servers)):
 
 - Remote (HTTP) servers work once their hosts are allowed (step 4 of
   `sbx-tools run`). Their OAuth tokens stay on the host, so they answer
@@ -284,8 +421,11 @@ Every sandbox gets `MCP_GATEWAY_URL`, sbx's gateway to MCP servers
 registered on the host with `sbx mcp add`. `sbx-launch` adds it as an
 `sbx-gateway` entry to `~/.omp/agent/mcp.json` (`type: http`) and
 `~/.gemini/config/mcp_config.json` (`serverUrl`), when those folders exist.
-An entry of the same name from the host config wins. This is how the
-`sbx-tools mcp` delegation server (plan D11) reaches the agents.
+An entry of the same name from the host config wins. sbx itself writes an
+`mcp-gateway` entry into the MCP file of claude, codex, copilot, devin,
+kiro and opencode (plan phase 15.0); the host-side merge keeps it, and a
+host server of that name is left out. This is how the `sbx-tools mcp`
+delegation server (plan D11) reaches the agents.
 
 ## Credentials
 
@@ -296,6 +436,7 @@ Default: no host secret enters the sandbox.
 | omp, Anthropic | The `omp` template declares an optional `credential@1` for service `anthropic` (API key or Claude subscription OAuth). Its install hook reads `SBX_CRED_ANTHROPIC_MODE` and writes `/etc/sbx/agent.env` with the sbx placeholder: `ANTHROPIC_OAUTH_TOKEN=sk-ant-oat01-proxy-managed` for OAuth, `ANTHROPIC_API_KEY=proxy-managed` for a key. sbx reports `none` to third-party templates even with an approved binding, so for `none` `sbx-launch` sends one request with the subscription placeholder and exports it when the proxy answers 200. The proxy swaps in the real token. Store it once on the host (`sbx setup` or `sbx secret set`) and approve the binding the first time an interactive `sbx run omp` asks. |
 | omp, other providers | Sign in once inside omp (`/login`). Kept in the auth store. Without a binding, `/login anthropic` works too. |
 | agy | Google sign-in once inside the sandbox. Kept in the auth store. |
+| sbx's own agents | Whatever sbx gives that agent: a secret stored with `sbx secret set` and injected by sbx's proxy, or a sign-in inside the sandbox, which sbx keeps. sbx-tools adds nothing. |
 
 **Auth store.** Each template declares a `host-mount@1` at
 `/home/agent/.sbx-auth` (mode `0700`). sbx backs it with a managed host
@@ -324,7 +465,10 @@ sign-ins into the `auth/` folder, mounted at `/run/host-auth`: agy's two
 token files, and for `omp` the output of `omp auth export` on the host,
 run in that private folder (omp loads project config from the folder it
 runs in, and the project is sandbox-writable). The omp and agy config
-files are then also copied with their secrets.
+files are then also copied with their secrets. For claude, whose row lists
+no sign-in file, it stages the MCP servers from `~/.claude.json` with their
+headers, `env` values and full URLs, merged instead of the scrubbed ones.
+Every other agent refuses the flag (plan decision 5).
 `sbx-launch` restores the newer of each file from `/run/host-auth` and the
 auth store. Use it only for sandboxes you trust with those tokens.
 
@@ -360,5 +504,8 @@ config (MCP server names and URLs, skills, the host home path in
 `.sbx-meta`). Moving it out of the workspace needs a design change, since
 env files can't point at `$HOME`.
 There is no `/run/host-auth` mount, so `--with-credentials` has no
-equivalent here; sign in inside the sandbox instead. For a built-in agent
-(`claude`, `codex`, ...) the file only lists the kits.
+equivalent here; sign in inside the sandbox instead. For sbx's own agents
+(`claude`, `codex`, ...) the file only lists the kits: their copy runs
+with `sbx exec` after the sandbox starts and before the agent attaches,
+and `sbx env run` has no host hook at that point (`initialize` runs
+before the start). Plan decision 6.

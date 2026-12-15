@@ -15,10 +15,15 @@ Before changing something, read the design doc for the part you touch:
   [docs/templates/omp.md](docs/templates/omp.md),
   [docs/templates/agy.md](docs/templates/agy.md)
 - anything that moves host config or credentials into a sandbox (allowlist
-  in `cli/src/stage.rs`, `shared/bin/`): [docs/config-sync.md](docs/config-sync.md).
-  `sbx-tools run` takes `stage::TEMPLATES` plus `init::BUILTIN_AGENTS`, but
-  stages config only for omp, agy and claude (`stage::agents_for`); the
-  other agents get the mise kit and the 1Password token, nothing mounted
+  in `cli/src/agents.rs`, `stage.rs`, `host_mcp.rs`, `shared/bin/`):
+  [docs/config-sync.md](docs/config-sync.md). `agents::AGENTS` has one row
+  per agent `sbx-tools run` takes (`stage::TEMPLATES` plus
+  `init::BUILTIN_AGENTS`): its skills, subagents, rules and MCP file. The
+  templates copy the staged config in `sbx-launch`; for sbx's own agents
+  `run::sync_into` runs the same `sbx-config-sync` with `sbx exec` and
+  merges MCP servers on the host. A new agent needs a row, a row on the
+  supported-agents page (`reference/agents.md`; a Rust test compares its
+  paths with the rows) and a name in the README's "Supported agents"
 - the CLI (`cli/`): `scripts/test` builds it and runs its Rust and shell
   tests; `tests/sbx-tools*.test.sh` run the built binary (`SBX_TOOLS`), with a
   fake `sbx` where they need one
@@ -60,8 +65,9 @@ Before changing something, read the design doc for the part you touch:
   and `docs.css`): plan D-W18 to D-W28. `scripts/check-docs.mjs` fails when a
   page names an `sbx-tools` command or flag that `cli/src/main.rs` or
   `run.rs` lacks, or an MCP tool `mcp.rs` lacks, or when the
-  CLI and MCP reference pages miss one. Update the pages in the same change
-  as the CLI
+  CLI and MCP reference pages miss one, or when the agents page or the
+  README's agent list disagrees with `BUILTIN_AGENTS` and `TEMPLATES`.
+  Update the pages in the same change as the CLI
 
 `shared/` is the source for `templates/*/bin/` and the generated blocks in
 the template files; edit it, then run `scripts/sync-shared`.
@@ -161,5 +167,6 @@ Leave tags, GHCR pushes, the tap and crates.io to the workflows.
 - `ci.yml`: pull requests that change `kits/`, `templates/` or `shared/`.
 - `website.yml`: builds the site on pull requests and pushes that change
   `website/` or a file its checks read (`README.md`, `install.sh`,
-  `sbxenv.yaml`, `cli/src/main.rs`, `run.rs`, `mcp.rs`), and
+  `sbxenv.yaml`, `cli/src/main.rs`, `run.rs`, `mcp.rs`, `init.rs`,
+  `stage.rs`, `agents.rs`), and
   deploys it to GitHub Pages from `main`. It releases nothing else.

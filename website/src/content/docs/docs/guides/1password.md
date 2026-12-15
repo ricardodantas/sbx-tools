@@ -11,8 +11,8 @@ service account token in from your shell.
 
 ```text
  host (macOS / Linux)                      sandbox
- export OP_SERVICE_ACCOUNT_TOKEN=...       claude / omp / agy / ...
- sbx-tools run omp ──────────────────────► op run -- hcloud server list
+ export OP_SERVICE_ACCOUNT_TOKEN=...       any agent: claude, codex, omp, ...
+ sbx-tools run AGENT ────────────────────► op run -- hcloud server list
    sbx create -e OP_SERVICE_ACCOUNT_TOKEN    └─ 1Password: only the vaults
    (the name only; sbx reads the value)         the service account reaches
 ```
@@ -50,17 +50,17 @@ Export the token in the shell you start sandboxes from:
 
 ```console
 $ export OP_SERVICE_ACCOUNT_TOKEN="$(op read 'op://Private/sbx-agents/credential')"
-$ sbx-tools run omp
+$ sbx-tools run claude
 sbx-tools: passing OP_SERVICE_ACCOUNT_TOKEN into the sandbox (--no-op-token to skip)
 ```
 
 When `OP_SERVICE_ACCOUNT_TOKEN` is set and not empty, `sbx-tools run`
-(and `sbx run omp|agy|claude` after [setup](/docs/install/)) adds
+(and `sbx run AGENT` after [setup](/docs/install/)) adds
 `-e OP_SERVICE_ACCOUNT_TOKEN` to `sbx create`, by name only: `sbx` reads
 the value from the environment it inherits, so the token is never on a
 command line, in `--dry-run` output or in a log.
 
-- **Skip it** for one sandbox: `sbx-tools run omp --no-op-token`.
+- **Skip it** for one sandbox: `sbx-tools run codex --no-op-token`.
 - **Your own `-e` wins.** With `-e OP_SERVICE_ACCOUNT_TOKEN` or
   `-e OP_SERVICE_ACCOUNT_TOKEN=...` on the line, sbx-tools adds no second
   one.
@@ -71,10 +71,10 @@ command line, in `--dry-run` output or in a log.
   the same for the sandboxes it creates, with the token in its own
   environment: the one sbx's daemon started it with, not your shell's.
 
-Plain sbx works too:
+Plain sbx works too (`command` skips the `sbx run` hook):
 
 ```console
-$ sbx run -e OP_SERVICE_ACCOUNT_TOKEN claude .
+$ command sbx run -e OP_SERVICE_ACCOUNT_TOKEN claude .
 ```
 
 ## Get op in the sandbox
@@ -88,7 +88,7 @@ hosts `op` needs: its downloads (`app-updates.agilebits.com`,
 those hosts:
 
 ```console
-$ sbx policy allow network '*.1password.com:443' --sandbox omp-my-project
+$ sbx policy allow network '*.1password.com:443' --sandbox claude-my-project
 ```
 
 ## How agents use it

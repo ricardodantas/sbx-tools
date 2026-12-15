@@ -7,7 +7,7 @@ Four workflows, all in `.github/workflows/`:
 | [`ci.yml`](../.github/workflows/ci.yml) | pull requests that change `kits/`, `templates/` or `shared/` | checks, image builds, size budgets |
 | [`release.yml`](../.github/workflows/release.yml) | push to `main` that changes `kits/` or `templates/` | releases each changed image with the next minor version |
 | [`cli-release.yml`](../.github/workflows/cli-release.yml) | push to `main` that changes `cli/` | tests the CLI; releases it when `cli/Cargo.toml` has a new version |
-| [`website.yml`](../.github/workflows/website.yml) | pull requests and pushes to `main` that change `website/`, `README.md`, `install.sh`, `sbxenv.yaml`, `cli/src/main.rs`, `cli/src/run.rs` or `cli/src/mcp.rs` | builds and checks https://sbxtools.dev; deploys it to GitHub Pages from `main` |
+| [`website.yml`](../.github/workflows/website.yml) | pull requests and pushes to `main` that change `website/`, `README.md`, `install.sh`, `sbxenv.yaml`, `cli/src/main.rs`, `run.rs`, `mcp.rs`, `init.rs`, `stage.rs` or `agents.rs` | builds and checks https://sbxtools.dev; deploys it to GitHub Pages from `main` |
 
 Tags, GHCR pushes, the Homebrew tap and crates.io are written only by these
 workflows.
@@ -163,11 +163,16 @@ D-W18 to D-W26).
 
 - **Triggers.** Pull requests and pushes to `main` whose paths include
   `website/**`, `.github/workflows/website.yml`, `README.md`, `install.sh`,
-  `sbxenv.yaml`, `cli/src/main.rs`, `cli/src/run.rs` or `cli/src/mcp.rs`,
-  plus `workflow_dispatch`. A change only under
+  `sbxenv.yaml`, `cli/src/main.rs`, `cli/src/run.rs`, `cli/src/mcp.rs`,
+  `cli/src/init.rs`, `cli/src/stage.rs` or `cli/src/agents.rs`, plus
+  `workflow_dispatch`. A change only under
   `website/` starts no other workflow. `install.sh` and the `cli/src/`
   files also start `cli-release.yml`, so the CLI is tested and the pages
-  re-checked (the docs name its commands, flags and MCP tools).
+  re-checked (the docs name its commands, flags, MCP tools and agents).
+  The paths on the supported-agents page are checked by a Rust test in
+  `cli/src/agents.rs`, which only `cargo test` (`scripts/test`,
+  `cli-release.yml`) runs: after editing that page alone, run
+  `scripts/test --no-sbx`.
 - **`build`** runs on every trigger: `withastro/action` in `website/` with
   `pnpm run build:ci`. That runs `astro check`, the content check, the
   docs check (`check-docs.mjs`: commands, flags and MCP tools against the

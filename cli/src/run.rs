@@ -1,14 +1,17 @@
-//! `sbx-tools run AGENT`: stage host config (omp, agy, claude), create the sandbox
-//! once, allow its remote MCP hosts, then hand the terminal to `sbx run`.
-//! `claude` is sbx's built-in agent; its MCP servers are merged in with
-//! `sbx exec` before the terminal is handed over.
+//! `sbx-tools run AGENT`: stage host config for AGENT, create the sandbox
+//! once (with the staging folders mounted), allow its remote MCP hosts, then
+//! hand the terminal to `sbx run`. The templates (omp, agy) copy the config
+//! in themselves (`sbx-launch`); for sbx's own agents `sync_into` copies it
+//! and merges their MCP servers with `sbx exec` first.
 //!
 //! A 1Password service account token in `OP_SERVICE_ACCOUNT_TOKEN` goes into
 //! the sandbox it creates, as a bare `-e OP_SERVICE_ACCOUNT_TOKEN`: `sbx`
 //! reads the value from the environment it inherits, so the token is never
 //! on a command line or in any output.
 
-use crate::stage::{self, agents_for};
+use crate::agents::{self, Agent, Credentials, Entry, Mcp, Parts};
+use crate::host_mcp;
+use crate::stage;
 use anyhow::{Context, Result, bail};
 use std::ffi::OsStr;
 use std::os::unix::process::CommandExt;
@@ -48,11 +51,35 @@ fn check_agent(template: &str) -> Result<()> {
     )
 }
 
-/// Whether `sbx-tools run` stages host config for TEMPLATE. sbx's other
-/// agents start as sbx makes them, with the mise kit and the 1Password
-/// token but no staged config.
+/// Whether `sbx-tools run` stages and mounts host config for TEMPLATE: every
+/// agent with a row, except one that has nothing to bring (`shell`). The
+/// mounts are made even with `--sync none`, so a later run can sync.
 fn syncs_config(template: &str) -> bool {
-    agents_for(template).is_ok()
+    agents::row(template).is_some_and(|a| a.none_reason.is_none())
+}
+
+/// The default `--sync` list, when `SBX_TOOLS_SYNC` doesn't set one.
+pub const SYNC_ENV: &str = "SBX_TOOLS_SYNC";
+
+/// What this run brings from the host: `--sync` / `--no-sync`, else
+/// `SBX_TOOLS_SYNC`, else skills, subagents and MCP servers.
+fn parts(r: &RunArgs) -> Result<Parts> {
+    if let Some(p) = r.sync {
+        return Ok(p);
+    }
+    match std::env::var(SYNC_ENV) {
+        Ok(v) if !v.trim().is_empty() => {
+            Parts::parse(&v).with_context(|| format!("{SYNC_ENV}={v}"))
+        }
+        _ => Ok(Parts::DEFAULT),
+    }
+}
+
+/// Whether `sbx create` flags set `flag` (as `FLAG VALUE` or `FLAG=VALUE`).
+fn has_flag(create_flags: &[String], flag: &str) -> bool {
+    create_flags
+        .iter()
+        .any(|f| f == flag || f.strip_prefix(flag).is_some_and(|v| v.starts_with('=')))
 }
 
 pub fn mise_kit_ref() -> String {
@@ -195,7 +222,9 @@ fn op_token_set(skip: bool) -> bool {
 #[derive(Debug, Default)]
 pub struct RunArgs {
     pub with_credentials: bool,
-    pub no_sync: bool,
+    /// `--sync LIST` or `--no-sync` (none); None: `SBX_TOOLS_SYNC` or the
+    /// default.
+    pub sync: Option<Parts>,
     pub no_mise: bool,
     /// Don't pass OP_SERVICE_ACCOUNT_TOKEN into a new sandbox.
     pub no_op_token: bool,
@@ -220,7 +249,11 @@ fn parse(args: &[String]) -> Result<RunArgs> {
         let a = args[i].as_str();
         match a {
             "--with-credentials" => r.with_credentials = true,
-            "--no-sync" => r.no_sync = true,
+            "--no-sync" => r.sync = Some(Parts::NONE),
+            "--sync" => {
+                i += 1;
+                r.sync = Some(Parts::parse(args.get(i).context("--sync needs a value")?)?);
+            }
             "--no-mise" => r.no_mise = true,
             "--no-op-token" => r.no_op_token = true,
             "--dry-run" => r.dry_run = true,
@@ -233,6 +266,7 @@ fn parse(args: &[String]) -> Result<RunArgs> {
                 break;
             }
             _ if a.starts_with("--name=") => r.name = Some(a["--name=".len()..].to_string()),
+            _ if a.starts_with("--sync=") => r.sync = Some(Parts::parse(&a["--sync=".len()..])?),
             _ if a.starts_with('-') && a.contains('=') => r.create_flags.push(a.into()),
             _ if a.starts_with('-') => {
                 r.create_flags.push(a.into());
@@ -314,54 +348,203 @@ fn allow_hosts(dirs: &[&Path], name: &str, dry_run: bool) -> Result<()> {
     Ok(())
 }
 
-/// Runs in a claude sandbox before each attach: replaces the MCP servers it
-/// merged last time with the staged ones (credentials folder first), and
-/// leaves every other entry, sbx's `mcp-gateway` included, alone.
-/// Exit 3: the sandbox has no staging mount (made by plain `sbx run claude`).
-const CLAUDE_MCP_SYNC: &str = r#"set -e
-[ -d /run/host-config ] || exit 3
-f=/run/host-auth/__FILE__
-[ -f "$f" ] || f=/run/host-config/__FILE__
-c="$HOME/.claude.json" o="$HOME/.claude/.sbx-tools-mcp.json"
-mkdir -p "$HOME/.claude"
-[ -s "$c" ] || echo '{}' > "$c"
-[ -s "$o" ] || echo '[]' > "$o"
-s=$(mktemp) t=$(mktemp)
-if [ -f "$f" ]; then cat "$f" > "$s"; else echo '{"mcpServers":{}}' > "$s"; fi
-jq --slurpfile s "$s" --slurpfile o "$o" '.mcpServers = (((.mcpServers // {}) | with_entries(select(.key as $k | ($o[0] | index($k)) == null))) + $s[0].mcpServers)' "$c" > "$t"
-cat "$t" > "$c"
-jq '.mcpServers | keys' "$s" > "$o"
-rm -f "$s" "$t"
+/// The sync script (`shared/bin/sbx-config-sync`, copied here by
+/// `scripts/sync-shared`), run in sbx's own agents' sandboxes.
+const SYNC_SCRIPT: &str = include_str!("sbx-config-sync.sh");
+
+/// Reads, in the sandbox: its `$HOME`, the names the last merge added
+/// (`~/.sbx-tools/mcp-AGENT.json`, or the old claude list `$3`), and the
+/// agent's MCP file `$1` (at most 16 MiB and one byte). Exit 3: no staging
+/// mount.
+const MCP_READ: &str = r#"[ -d "${SBX_HOST_CONFIG:-/run/host-config}" ] || exit 3
+printf '%s\n--sbx-tools--\n' "$HOME"
+n="$HOME/.sbx-tools/mcp-$2.json"
+if [ -f "$n" ]; then head -c 65536 "$n"
+elif [ -n "$3" ] && [ -f "$HOME/$3" ]; then head -c 65536 "$HOME/$3"; fi
+printf '\n--sbx-tools--\n'
+if [ -f "$HOME/$1" ]; then echo present; head -c 16777217 "$HOME/$1"; else echo missing; fi
 "#;
 
-/// Merge the staged Claude MCP servers into sandbox `name`.
-fn sync_claude_mcp(name: &str, dry_run: bool) -> Result<()> {
-    let script = CLAUDE_MCP_SYNC.replace("__FILE__", stage::CLAUDE_MCP);
-    let cmd: Vec<String> = [&sbx_bin(), "exec", name, "sh", "-c", &script]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    if dry_run {
-        let quoted: Vec<String> = cmd[..5].iter().map(|a| format!("'{a}'")).collect();
-        println!(
-            "+ {} '<merge MCP servers into ~/.claude.json>'",
-            quoted.join(" ")
-        );
+/// Writes, in the sandbox: stdin to the agent's MCP file `$1` (when `$4` is
+/// `write`) through a temp file and `mv`, so a link there is replaced, not
+/// written through; then the managed names `$3`.
+const MCP_WRITE: &str = r#"umask 077
+f="$HOME/$1" n="$HOME/.sbx-tools/mcp-$2.json"
+mkdir -p "$HOME/.sbx-tools" || exit 1
+if [ "$4" = write ]; then
+  mkdir -p "$(dirname "$f")" && cat > "$f.sbx-tmp" && mv -f "$f.sbx-tmp" "$f" ||
+    { rm -f "$f.sbx-tmp"; exit 1; }
+fi
+printf '%s\n' "$3" > "$n.sbx-tmp" && mv -f "$n.sbx-tmp" "$n"
+"#;
+
+/// The largest MCP file the merge reads from a sandbox (as `read_config`).
+const MAX_MCP_FILE: usize = 16 << 20;
+
+/// The one-line note for a sandbox made without the staging mount.
+fn not_ours(name: &str, template: &str) -> String {
+    format!(
+        "{name} was not made by sbx-tools, so your config can't reach it; \
+         to fix: sbx rm {name}, then sbx-tools run {template}"
+    )
+}
+
+/// Copy the staged config into sandbox `name` of sbx's agent `template`,
+/// then merge its MCP servers into the agent's MCP file, before `sbx run`
+/// attaches: `sbx exec` starts a stopped sandbox first, so this runs after
+/// sbx's container start (which rewrites devin's and kiro's MCP files). The
+/// templates copy their config themselves (`sbx-launch`). Failures are
+/// logged; the agent still starts. Nothing goes to stdout but dry-run
+/// lines (the delegation server's stdout is its protocol channel).
+pub fn sync_into(name: &str, template: &str, r: &RunArgs) -> Result<()> {
+    let Some(agent) =
+        agents::row(template).filter(|a| a.entry == Entry::Builtin && a.none_reason.is_none())
+    else {
+        return Ok(());
+    };
+    let parts = parts(r)?;
+    if parts.is_none() {
         return Ok(());
     }
-    let status = Command::new(&cmd[0])
-        .args(&cmd[1..])
+    let mcp = agent.mcp.first().filter(|_| parts.mcp);
+    if r.dry_run {
+        let sbx = sbx_bin();
+        println!("+ '{sbx}' 'exec' '{name}' 'sh' '-c' '<copy your config into the sandbox>'");
+        if let Some(mcp) = mcp {
+            println!(
+                "+ '{sbx}' 'exec' '-i' '{name}' 'sh' '-c' '<merge your MCP servers into ~/{}>'",
+                mcp.file
+            );
+        }
+        return Ok(());
+    }
+    let copied = Command::new(sbx_bin())
+        .args(["exec", name, "sh", "-c", SYNC_SCRIPT])
+        .stdin(Stdio::null())
+        .stdout(std::io::stderr())
+        .status()
+        .with_context(|| format!("cannot run {}", sbx_bin()))?;
+    match copied.code() {
+        Some(0) => {}
+        Some(3) => {
+            crate::log(&not_ours(name, template));
+            return Ok(());
+        }
+        _ => crate::log(&format!("could not copy your config into {name}")),
+    }
+    if let Some(mcp) = mcp
+        && let Err(e) = merge_mcp(name, agent, mcp, r.with_credentials)
+    {
+        crate::log(&format!("could not add your MCP servers to {name}: {e:#}"));
+    }
+    Ok(())
+}
+
+/// The staged servers of `agent` for sandbox `name`: the credentials
+/// folder's with --with-credentials, else the config folder's. Empty when
+/// none were staged.
+fn staged_servers(
+    name: &str,
+    agent: &Agent,
+    with_credentials: bool,
+) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let dir = cache_dir()?.join(name);
+    let rel = stage::staged_mcp_file(agent.name);
+    let mut folders = vec![dir.join("config")];
+    if with_credentials {
+        folders.insert(0, dir.join("auth"));
+    }
+    for folder in folders {
+        let Ok(bytes) = std::fs::read(folder.join(&rel)) else {
+            continue;
+        };
+        let json: serde_json::Value = serde_json::from_slice(&bytes)
+            .with_context(|| format!("cannot read {}", folder.join(&rel).display()))?;
+        return Ok(json["mcpServers"].as_object().cloned().unwrap_or_default());
+    }
+    Ok(serde_json::Map::new())
+}
+
+/// Read the agent's MCP file from sandbox `name`, merge the staged servers
+/// in (host_mcp::merge) and write it back, with the names it manages now.
+fn merge_mcp(name: &str, agent: &Agent, mcp: &Mcp, with_credentials: bool) -> Result<()> {
+    let mut staged = staged_servers(name, agent, with_credentials)?;
+    // The old claude merge kept its names here.
+    let legacy = if agent.name == "claude" {
+        ".claude/.sbx-tools-mcp.json"
+    } else {
+        ""
+    };
+    let out = Command::new(sbx_bin())
+        .args(["exec", name, "sh", "-c", MCP_READ, "sh"])
+        .args([mcp.file, agent.name, legacy])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .with_context(|| format!("cannot run {}", sbx_bin()))?;
+    match out.status.code() {
+        Some(0) => {}
+        Some(3) => bail!("it has no staging folder (sbx rm {name}, then run again)"),
+        _ => bail!("cannot read ~/{} there", mcp.file),
+    }
+    let text = String::from_utf8(out.stdout).context("not UTF-8")?;
+    let mut sections = text.splitn(3, "\n--sbx-tools--\n");
+    let (Some(sandbox_home), Some(names), Some(file)) =
+        (sections.next(), sections.next(), sections.next())
+    else {
+        bail!("unexpected answer from the sandbox");
+    };
+    let previous: Vec<String> = serde_json::from_str(names.trim()).unwrap_or_default();
+    let current = match file.split_once('\n') {
+        Some(("present", body)) if body.len() > MAX_MCP_FILE => {
+            bail!("~/{} is larger than 16 MiB", mcp.file)
+        }
+        Some(("present", body)) => Some(body),
+        _ => None,
+    };
+    if current.is_none() && staged.is_empty() && previous.is_empty() {
+        return Ok(());
+    }
+    let host_home = stage::home()?;
+    for entry in staged.values_mut() {
+        host_mcp::rewrite_home(entry, &host_home.to_string_lossy(), sandbox_home.trim());
+    }
+    let merged = host_mcp::merge(mcp.format, current, &staged, &previous)?;
+    for clash in &merged.clashes {
+        crate::log(&format!(
+            "left out MCP server {clash}: {name}'s ~/{} has its own server of that name",
+            mcp.file
+        ));
+    }
+    let mut write = Command::new(sbx_bin())
+        .args(["exec", "-i", name, "sh", "-c", MCP_WRITE, "sh"])
+        .args([mcp.file, agent.name])
+        .arg(serde_json::to_string(&merged.names)?)
+        .arg(if merged.changed { "write" } else { "keep" })
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .with_context(|| format!("cannot run {}", cmd[0]))?;
-    match status.code() {
-        Some(0) => {}
-        Some(3) => crate::log(&format!(
-            "{name} was not made by sbx-tools, so your MCP servers can't reach it; \
-             to fix: sbx rm {name}, then sbx run claude"
-        )),
-        _ => crate::log(&format!("could not add your MCP servers to {name}")),
+        .spawn()
+        .with_context(|| format!("cannot run {}", sbx_bin()))?;
+    if let Some(mut stdin) = write.stdin.take() {
+        use std::io::Write;
+        if merged.changed {
+            stdin.write_all(merged.text.as_bytes())?;
+        }
+    }
+    if !write.wait()?.success() {
+        bail!("cannot write ~/{} there", mcp.file);
+    }
+    let added: Vec<&String> = merged
+        .names
+        .iter()
+        .filter(|n| !previous.contains(n))
+        .collect();
+    if agent.name == "cursor" && !added.is_empty() {
+        crate::log(&format!(
+            "cursor-agent loads a new MCP server only once you approve it: in {name}, \
+             run cursor-agent mcp enable NAME, or start it with --approve-mcps"
+        ));
     }
     Ok(())
 }
@@ -526,8 +709,14 @@ fn same_folder(recorded: &str, ws: &Path) -> bool {
 pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
     check_agent(template)?;
     let syncs = syncs_config(template);
-    if r.with_credentials && !syncs {
-        bail!("--with-credentials works with omp, agy and claude only, not {template}");
+    let parts = parts(r)?;
+    if r.with_credentials
+        && agents::row(template).is_none_or(|a| a.credentials == Credentials::Refused)
+    {
+        bail!(
+            "--with-credentials works with {} only, not {template}",
+            agents::with_credentials_names()
+        );
     }
     let ws = r.paths[0].split(':').next().unwrap_or(".");
     let ws_abs = Path::new(ws)
@@ -555,7 +744,7 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
     let exists = reusable_sandbox(&name, &ws_abs)?;
 
     let staging = if syncs {
-        Some(stage_dirs(template, &name, r)?)
+        Some(stage_dirs(template, &name, r, parts)?)
     } else {
         None
     };
@@ -570,6 +759,14 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
         }
         let mut cmd = vec![sbx.clone(), "create".into(), "--name".into(), name.clone()];
         cmd.extend(r.create_flags.iter().cloned());
+        // sbx mounts its skills store read-only over these agents' skills
+        // folder; off, the folder takes the host's skills (decision 9).
+        if parts.skills
+            && agents::row(template).is_some_and(|a| a.store_over_skills)
+            && !has_flag(&r.create_flags, "--skills")
+        {
+            cmd.extend(["--skills".into(), "off".into()]);
+        }
         cmd.extend(op_token_flags(&r.create_flags, r.no_op_token));
         if !r.no_mise {
             cmd.extend(["--kit".into(), mise_kit_ref()]);
@@ -604,16 +801,19 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
 /// Stage config (and, with --with-credentials, sign-ins) into the private
 /// cache folders of sandbox `name`; returns them (config, auth). Refuses a
 /// cache folder that is a symlink or belongs to another user.
-fn stage_dirs(template: &str, name: &str, r: &RunArgs) -> Result<(PathBuf, PathBuf)> {
+fn stage_dirs(template: &str, name: &str, r: &RunArgs, parts: Parts) -> Result<(PathBuf, PathBuf)> {
     let cache = cache_dir()?;
     let dir = cache.join(name);
     stage::private_dir(&cache)?;
     stage::private_dir(&dir)?;
     let (config, auth) = (dir.join("config"), dir.join("auth"));
-    if r.no_sync {
+    if parts.is_none() {
         stage::empty_private_dir(&config)?;
     } else {
-        stage::stage_with(template, &config, r.with_credentials)?;
+        let totals = stage::stage_with(template, &config, r.with_credentials, parts)?;
+        if r.dry_run {
+            crate::log(&format!("dry run: {totals}"));
+        }
     }
     if r.with_credentials {
         stage::stage_credentials(template, &auth, r.dry_run)?;
@@ -638,9 +838,7 @@ pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
     {
         crate::log(&note);
     }
-    if template == "claude" && !r.no_sync {
-        sync_claude_mcp(&name, r.dry_run)?;
-    }
+    sync_into(&name, template, &r)?;
     let sbx = sbx_bin();
 
     let mut cmd = vec![sbx.clone(), "run".into(), "--name".into(), name];
@@ -706,7 +904,8 @@ mod tests {
             e.contains("unknown agent 'nope'") && e.contains("opencode"),
             "{e}"
         );
-        assert!(syncs_config("claude") && !syncs_config("codex") && !syncs_config("shell"));
+        assert!(syncs_config("claude") && syncs_config("codex") && syncs_config("omp"));
+        assert!(!syncs_config("shell"));
     }
 
     #[test]
@@ -785,6 +984,36 @@ mod tests {
 
     fn strings(s: &[&str]) -> Vec<String> {
         s.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_sync_lists() {
+        let r = parse(&strings(&["--sync", "skills,mcp", "."])).unwrap();
+        assert_eq!(
+            r.sync,
+            Some(Parts {
+                skills: true,
+                mcp: true,
+                ..Parts::NONE
+            })
+        );
+        assert!(r.create_flags.is_empty());
+        let r = parse(&strings(&["--sync=none"])).unwrap();
+        assert_eq!(r.sync, Some(Parts::NONE));
+        assert_eq!(
+            parse(&strings(&["--no-sync"])).unwrap().sync,
+            Some(Parts::NONE)
+        );
+        assert!(parse(&strings(&["--sync", "settings"])).is_err());
+        assert!(parse(&strings(&["--sync"])).is_err());
+        assert_eq!(parse(&[]).unwrap().sync, None);
+    }
+
+    #[test]
+    fn finds_a_create_flag_in_either_form() {
+        assert!(has_flag(&strings(&["--skills", "readonly"]), "--skills"));
+        assert!(has_flag(&strings(&["--skills=off"]), "--skills"));
+        assert!(!has_flag(&strings(&["--skills-x"]), "--skills"));
     }
 
     #[test]

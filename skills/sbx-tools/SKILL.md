@@ -1,13 +1,15 @@
 ---
 name: sbx-tools
-description: Run AI coding agents (omp, agy, claude, or any other sbx agent such as codex) in Docker Sandboxes with sbx-tools. Use when the user wants to start or re-attach to an `sbx run omp` / `sbx run agy` / `sbx run claude` sandbox, bring their MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or use 1Password secrets with `op` inside a sandbox through a service account token (OP_SERVICE_ACCOUNT_TOKEN).
+description: Run any Docker Sandboxes agent (claude, codex, copilot, opencode and the rest, or the omp and agy templates) with the user's skills, subagents and MCP servers, using sbx-tools. Use when the user wants to start or re-attach to an `sbx run <agent>` sandbox, bring their skills, subagents or MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or use 1Password secrets with `op` inside a sandbox through a service account token (OP_SERVICE_ACCOUNT_TOKEN).
 ---
 
 # sbx-tools
 
-`sbx-tools` starts the `omp` (Oh My Pi, with agy installed too) and `agy`
-(Antigravity CLI) templates in Docker Sandboxes (`sbx`) microVMs, with the
-user's host agent config copied in and secrets left on the host. Run every
+`sbx-tools` starts any agent sbx ships in a Docker Sandboxes (`sbx`)
+microVM with the user's own host config for that agent (skills, subagents,
+MCP servers), the mise toolchain kit and secrets left on the host. It also
+ships two extra agents as templates: `omp` (Oh My Pi, with agy installed
+too) and `agy` (Antigravity CLI). Run every
 command here **on the host**, unless the step says you are inside a sandbox.
 `sbx-tools <command> --help` is the source of truth for flags.
 
@@ -29,23 +31,40 @@ already in place.
 
 ## Start an agent
 
-From the project folder: `sbx run omp` (or `sbx-tools run omp`; `agy` the
-same way). The first run creates sandbox `<template>-<folder>`; later runs
-re-attach to it. `sbx run claude` starts sbx's built-in Claude Code and adds
-the user's remote MCP servers from `~/.claude.json` (headers and URL
-credentials stay on the host without `--with-credentials`, as do keys in
-omp/agy config files); a `claude-<folder>` sandbox made by
-plain `sbx run claude` needs `sbx rm` once.
+From the project folder: `sbx run AGENT` (or `sbx-tools run AGENT`), for
+any sbx agent (claude, codex, copilot, cursor, devin, docker-agent, droid,
+kiro, opencode) or the omp and agy templates. The first run creates sandbox
+`<agent>-<folder>`; later runs re-attach to it. Each agent gets its own
+host skills, subagents and MCP servers (copied in, and merged into its MCP
+file with `sbx exec` for sbx's agents, keeping sbx's `mcp-gateway`): remote
+servers, and local ones that run `npx`, `uvx`, `bunx`, `node`, `python3`,
+`uv` or `bun` (other local servers stay on the host; the log names the
+`sbx mcp add` command to serve one through sbx's gateway). Literal header,
+env and URL secrets stay on the host without `--with-credentials` (claude,
+omp and agy only; refused for the rest). A sandbox made by plain
+`sbx run AGENT`, or by sbx-tools 1.18 or 1.19 for an agent other than
+claude, omp and agy, has no staging mount and needs `sbx rm` once
+(sbx-tools says so). Where each agent's config comes from:
+https://sbxtools.dev/docs/reference/agents/.
 
-- Any other sbx agent (codex, copilot, cursor, devin, docker-agent, droid,
-  kiro, opencode, shell): `sbx-tools run codex`. It gets the mise kit and
-  the 1Password token but no host config (`--with-credentials` is refused);
-  plain `sbx run codex` stays sbx's own command.
+- `shell` has nothing to bring: `sbx run shell` stays sbx's own command;
+  `sbx-tools run shell` adds the mise kit and the 1Password token.
+  `command sbx run AGENT` is plain sbx for any agent.
+- claude, codex, cursor and opencode sandboxes are made with
+  `--skills off` when skills sync: the host skills replace sbx's skills
+  store there. A user-passed `--skills` keeps the store and skips the
+  host skills for that folder.
+- cursor: approve a new MCP server with `cursor-agent mcp enable NAME` (or
+  start it with `--approve-mcps`). opencode: after a run that changed its
+  servers, `sbx exec NAME opencode service restart`.
 - Agent arguments go after `--`: `sbx run omp -- --model sonnet`.
 - Options before `--`: `--name NAME`, `--no-mise` (leave out the mise kit),
-  `--no-sync` (copy no host config), `--no-op-token` (don't pass
-  `OP_SERVICE_ACCOUNT_TOKEN` in), `--dry-run` (print the sbx commands),
-  folders to mount as `PATH[:TARGET][:ro]` (the first is the workspace,
+  `--sync LIST` (comma list of `skills`, `agents`, `mcp`, `rules`, or
+  `none`; default `skills,agents,mcp`, or `SBX_TOOLS_SYNC`; `rules` adds
+  the host rules file as a marked block), `--no-sync` (same as
+  `--sync none`), `--no-op-token` (don't pass
+  `OP_SERVICE_ACCOUNT_TOKEN` in), `--dry-run` (print the sbx commands and
+  the staged totals), folders to mount as `PATH[:TARGET][:ro]` (the first is the workspace,
   default `.`, so pass `.` before extra folders). Any other flag goes to
   `sbx create`.
 - Create-time options only apply when the sandbox is created. To change
@@ -65,6 +84,10 @@ plain `sbx run claude` needs `sbx rm` once.
   binding isn't approved.
 - **agy**: no credential sbx can hold. The user signs in once inside
   `sbx run agy`; sandboxes of that template share the sign-in.
+- **sbx's own agents**: a key or sign-in the user stores in sbx
+  (`sbx secret set openai --oauth` for codex, for example), served by
+  sbx's proxy, or a sign-in inside the sandbox. The delegation section
+  below has the line per agent.
 - **Blocked host**: the sandbox allows a fixed network list. The user runs
   `sbx policy allow network "<host>:443" --sandbox NAME` on the host. A
   sandbox created before a mise kit release lacks the hosts that release
@@ -75,6 +98,10 @@ plain `sbx run claude` needs `sbx rm` once.
 `sbx-tools init --yes --agent omp` writes `sbxenv.yaml` (default kit:
 mise; `--kit REF` repeatable, `--no-kits`, `--name`, `--force`). Without
 `--yes` it asks interactively, so use `--yes` when you run it yourself.
+For omp and agy the file copies the host config before each start; for
+sbx's own agents it only adds the kits (their copy runs after the sandbox
+starts, where `sbx env run` has no host step), so use `sbx run AGENT` when
+the user wants their config there.
 
 ## Hand a task to another agent
 
@@ -97,8 +124,8 @@ until the user runs `sbx mcp load NAME --sandbox <name>`; restarting the
 sandbox isn't enough.
 
 The caller can be any agent whose sandbox loads sbx's MCP gateway (omp
-and agy do; Docker documents claude, codex, devin, kiro and opencode; only
-omp is tested as the caller). If `delegate` isn't among your tools, this
+and agy do; sbx adds it to claude, codex, copilot, devin, kiro and
+opencode; only omp is tested as the caller). If `delegate` isn't among your tools, this
 agent can't delegate. The task runs in `omp`, `agy`, or any agent sbx
 runs: `claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`,
 `droid`, `kiro`, `opencode` (headless, tool use approved). `shell` is

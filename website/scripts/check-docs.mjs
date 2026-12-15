@@ -5,8 +5,9 @@
 //   node scripts/check-docs.mjs [--root DIR] [--docs DIR]
 //
 // DIR for --root is the repo root (default: ..); --docs is the folder of
-// docs pages (default: src/content/docs). Reads cli/src/main.rs, run.rs and
-// mcp.rs and README.md in the repo, and src/styles/*.css here.
+// docs pages (default: src/content/docs). Reads cli/src/main.rs, run.rs,
+// mcp.rs, init.rs and stage.rs and README.md in the repo, and
+// src/styles/*.css here.
 // Prints each problem with the page it is in. No dependencies.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, dirname, join, relative } from "node:path";
@@ -43,6 +44,8 @@ const mainRs = read(join(root, "cli/src/main.rs"));
 const runRs = read(join(root, "cli/src/run.rs"));
 const mcpRs = read(join(root, "cli/src/mcp.rs"));
 const readme = read(join(root, "README.md"));
+const initRs = read(join(root, "cli/src/init.rs"));
+const stageRs = read(join(root, "cli/src/stage.rs"));
 
 const kebab = (s) => s.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/_/g, "-").toLowerCase();
 
@@ -85,6 +88,19 @@ if (runFlags.size < 4) throw new Error("check-docs: found too few run flags in c
 
 const tools = new Set([...mcpRs.matchAll(/"name": "([a-z_]+)"/g)].map((m) => m[1]));
 if (tools.size < 4) throw new Error("check-docs: found too few MCP tools; did mcp.rs change?");
+/** The strings of a Rust `const NAME: [&str; N] = [...]`. */
+function stringArray(source, name, file) {
+  const body = new RegExp(`const ${name}: \\[&str; \\d+\\] = \\[([\\s\\S]*?)\\];`).exec(source)?.[1];
+  if (!body) throw new Error(`check-docs: no string array ${name} in ${file}`);
+  return [...body.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+}
+// Every agent `sbx-tools run` takes: this repo's templates, then sbx's own.
+const agents = [
+  ...stringArray(stageRs, "TEMPLATES", "cli/src/stage.rs"),
+  ...stringArray(initRs, "BUILTIN_AGENTS", "cli/src/init.rs"),
+];
+if (agents.length < 4) throw new Error("check-docs: found too few agents; did init.rs or stage.rs change?");
+
 // op_* are the 1Password server's tools, removed in 1.17.0: a page that
 // still names one fails here.
 const toolLike = /^(op_[a-z_]+|delegate|delegation_result|list_delegations|remove_delegation)$/;
@@ -118,6 +134,7 @@ const flagsIn = (text) => [...text.matchAll(/(?:^|[\s[])(--?[a-zA-Z][\w-]*)/g)].
 
 let cliPage = null;
 let toolsPage = null;
+let agentsPage = null;
 for (const page of pages) {
   const where = relative(site, page);
   const text = read(page);
@@ -127,6 +144,7 @@ for (const page of pages) {
   if (page.endsWith(".mdx")) fail(where, "is MDX; docs pages are plain .md so their Markdown twin is the source (D-W24)");
   if (page.endsWith(join("reference", "cli.md"))) cliPage = text;
   if (page.endsWith(join("reference", "mcp-tools.md"))) toolsPage = text;
+  if (page.endsWith(join("reference", "agents.md"))) agentsPage = text;
 
   const code = codeOf(text);
   // (a) every `sbx-tools <command> [<sub>] --flag` names a real command and flags
@@ -174,6 +192,38 @@ if (!toolsPage) fail("reference/mcp-tools.md", "missing");
 else {
   const listed = new Set(firstCells(toolsPage));
   for (const tool of tools) if (!listed.has(tool)) fail("reference/mcp-tools.md", `does not list \`${tool}\``);
+}
+
+// (f) the supported-agents page has one row per agent in each of its
+// tables, and no row for an agent the CLI doesn't take. The paths in those
+// rows are checked against cli/src/agents.rs by a Rust test.
+/** Markdown tables: runs of lines starting with `|`, as arrays of rows. */
+const tablesOf = (markdown) =>
+  markdown
+    .split(/\n(?!\|)/)
+    .map((block) => block.split("\n").filter((l) => l.startsWith("|")))
+    .filter((rows) => rows.length > 2);
+const known = new Set(agents);
+if (!agentsPage) fail("reference/agents.md", "missing");
+else {
+  const agentTables = tablesOf(agentsPage).filter((rows) => /^\| Agent \|/.test(rows[0]));
+  if (!agentTables.length) fail("reference/agents.md", 'no table whose first column is "Agent"');
+  for (const rows of agentTables) {
+    const header = rows[0];
+    const names = rows.slice(2).map((r) => /^\| `([^`]+)` \|/.exec(r)?.[1] ?? r);
+    for (const name of names) if (!known.has(name)) fail("reference/agents.md", `row ${name} in "${header}": not an agent in TEMPLATES or BUILTIN_AGENTS`);
+    for (const name of agents) {
+      const count = names.filter((n) => n === name).length;
+      if (count !== 1) fail("reference/agents.md", `"${header}" has ${count} rows for ${name}, not 1`);
+    }
+  }
+}
+// (g) the README's supported-agents section names every agent
+const readmeAgents = /^(#{2,3}) Supported agents\n([\s\S]*?)(?=^#{1,3} )/m.exec(readme);
+if (!readmeAgents) fail("README.md", "no Supported agents section");
+else {
+  const named = new Set([...readmeAgents[2].matchAll(/`([a-z-]+)`/g)].map((m) => m[1]));
+  for (const name of agents) if (!named.has(name)) fail("README.md", `Supported agents doesn't name \`${name}\``);
 }
 
 // --- The docs theme follows the design system's tokens (D-W21) -------------
@@ -226,5 +276,5 @@ if (failures.length) {
   process.exit(1);
 }
 console.log(
-  `check-docs: ok (${pages.length} pages, ${commands.size} commands, ${flags.size} flags, ${tools.size} MCP tools, ${themed.length} theme files)`,
+  `check-docs: ok (${pages.length} pages, ${commands.size} commands, ${flags.size} flags, ${tools.size} MCP tools, ${agents.length} agents, ${themed.length} theme files)`,
 );

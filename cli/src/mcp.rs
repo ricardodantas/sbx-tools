@@ -89,16 +89,6 @@ pub fn serve(opts: Options) -> Result<()> {
     served
 }
 
-/// How a delegated sandbox is made.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Create {
-    /// The way `sbx-tools run` makes it (`run::prepare`): host config staged,
-    /// the mise kit added. omp and agy (templates) and claude.
-    SbxTools,
-    /// Plain `sbx create AGENT`: sbx's built-in agent as sbx ships it.
-    Builtin,
-}
-
 /// Where the task goes on the agent's command line.
 #[derive(Clone, Copy, Debug)]
 enum Task {
@@ -115,7 +105,6 @@ enum Task {
 /// docs/plan.md, Phase 10.
 struct Agent {
     name: &'static str,
-    create: Create,
     /// The binary and its non-interactive, auto-approve flags.
     command: &'static [&'static str],
     task: Task,
@@ -131,7 +120,6 @@ struct Agent {
 const AGENTS: [Agent; 11] = [
     Agent {
         name: "omp",
-        create: Create::SbxTools,
         command: &["sbx-launch", "omp"],
         task: Task::After(&["-p"]),
         after: &[],
@@ -139,7 +127,6 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "agy",
-        create: Create::SbxTools,
         command: &["sbx-launch", "agy"],
         task: Task::After(&["-p"]),
         after: &["--dangerously-skip-permissions"],
@@ -147,7 +134,6 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "claude",
-        create: Create::SbxTools,
         command: &["claude", "-p", "--dangerously-skip-permissions"],
         task: Task::After(&["--"]),
         after: &[],
@@ -155,7 +141,6 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "codex",
-        create: Create::Builtin,
         command: &[
             "codex",
             "exec",
@@ -169,7 +154,6 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "copilot",
-        create: Create::Builtin,
         command: &["copilot", "--yolo", "--no-ask-user", "-s"],
         task: Task::Joined("--prompt="),
         after: &[],
@@ -177,7 +161,6 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "cursor",
-        create: Create::Builtin,
         command: &[
             "cursor-agent",
             "-p",
@@ -192,7 +175,6 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "devin",
-        create: Create::Builtin,
         command: &[
             "devin",
             "--permission-mode",
@@ -205,7 +187,6 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "docker-agent",
-        create: Create::Builtin,
         // `default` is docker-agent's built-in coding agent; the first
         // positional is the agent file, so a task needs one named.
         command: &[
@@ -222,7 +203,6 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "droid",
-        create: Create::Builtin,
         command: &["droid", "exec", "--skip-permissions-unsafe"],
         task: Task::After(&["--"]),
         after: &[],
@@ -230,7 +210,6 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "kiro",
-        create: Create::Builtin,
         command: &[
             "kiro-cli",
             "chat",
@@ -245,7 +224,6 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "opencode",
-        create: Create::Builtin,
         command: &["opencode", "run", "--auto"],
         task: Task::After(&["--"]),
         after: &[],
@@ -379,10 +357,12 @@ fn agent_of_sandbox(sandbox: &str, column: &str) -> Result<&'static Agent> {
     }
     let image = column.rsplit('/').next().unwrap_or_default();
     let base = image.split(['@', ':']).next().unwrap_or_default();
+    // The agents whose sandbox can run a kit image of that name: the
+    // templates, and claude. Any agent honours `SBX_<NAME>_KIT`, but only
+    // these were tested with a kit image here (plan phase 15.6).
     if column.contains('/')
-        && let Some(a) = AGENTS
-            .iter()
-            .find(|a| a.name == base && a.create == Create::SbxTools)
+        && ["omp", "agy", "claude"].contains(&base)
+        && let Some(a) = AGENTS.iter().find(|a| a.name == base)
     {
         return Ok(a);
     }
@@ -425,7 +405,7 @@ fn mounted_at(info: &SandboxInfo, ws: &Path) -> Option<String> {
     })
 }
 
-const INSTRUCTIONS: &str = "Hand a task to another coding agent (omp, agy, claude, codex, copilot, cursor, devin, docker-agent, droid, kiro or opencode) running in its own Docker sandbox and get its answer: call delegate, then call delegation_result until it returns the answer (a run takes minutes; each call waits up to 40 seconds). By default each delegated agent gets a new sandbox of its own (dlg-AGENT-FOLDER), keeps it between calls for the same workspace, and only sees the workspace it was given. A delegated agent needs a sign-in the user set up on the host; if it has none, the error says how. If the user allowed one of their own sandboxes when registering this server (--allow-sandbox NAME; list_delegations shows them), pass its name as `sandbox` to run the task there instead. Such a task runs with that sandbox's own agent, config, sign-ins and MCP servers, so it can reach any MCP server loaded there, such as 1Password or this server itself (a loop). Name a sandbox only when the user asked for it, and never the sandbox you are running in.";
+const INSTRUCTIONS: &str = "Hand a task to another coding agent (omp, agy, claude, codex, copilot, cursor, devin, docker-agent, droid, kiro or opencode) running in its own Docker sandbox and get its answer: call delegate, then call delegation_result until it returns the answer (a run takes minutes; each call waits up to 40 seconds). By default each delegated agent gets a new sandbox of its own (dlg-AGENT-FOLDER) with the user's host skills, subagents and MCP servers for that agent, keeps it between calls for the same workspace, and only sees the workspace it was given. A delegated agent needs a sign-in the user set up on the host; if it has none, the error says how. If the user allowed one of their own sandboxes when registering this server (--allow-sandbox NAME; list_delegations shows them), pass its name as `sandbox` to run the task there instead. Such a task runs with that sandbox's own agent, config, sign-ins and MCP servers, so it can reach any MCP server loaded there, such as 1Password or this server itself (a loop). Name a sandbox only when the user asked for it, and never the sandbox you are running in.";
 
 /// The `sandbox` argument's description: which sandboxes this server allows.
 fn sandbox_help(allowed: &[String]) -> String {
@@ -445,7 +425,7 @@ fn tools(allowed: &[String]) -> Value {
     json!([
         {
             "name": "delegate",
-            "description": "Start a task with another coding agent. Returns at once with the run's name; get the answer with delegation_result. By default the agent runs in a new sandbox of its own, dlg-AGENT-FOLDER: omp, agy and claude start with the user's host config for that agent; the others start as sbx ships them. The same agent and workspace reuse one sandbox, so later tasks can build on earlier work; one task runs per sandbox at a time. The server runs at most 4 tasks at once and keeps at most 12 sandboxes (remove_delegation frees one). With `sandbox`, the task runs in one of the user's own sandboxes instead (only those allowed with --allow-sandbox), with that sandbox's own agent, config, sign-ins and MCP servers: it can reach every MCP server loaded there, such as 1Password or this server itself (a loop). Never name the sandbox you are running in.",
+            "description": "Start a task with another coding agent. Returns at once with the run's name; get the answer with delegation_result. By default the agent runs in a new sandbox of its own, dlg-AGENT-FOLDER: each starts with the user's host skills, subagents and MCP servers for that agent, never this server. The same agent and workspace reuse one sandbox, so later tasks can build on earlier work; one task runs per sandbox at a time. The server runs at most 4 tasks at once and keeps at most 12 sandboxes (remove_delegation frees one). With `sandbox`, the task runs in one of the user's own sandboxes instead (only those allowed with --allow-sandbox), with that sandbox's own agent, config, sign-ins and MCP servers: it can reach every MCP server loaded there, such as 1Password or this server itself (a loop). Never name the sandbox you are running in.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -977,59 +957,27 @@ impl Server {
             return Err(changed(ws));
         }
         // No MCP servers in a delegated sandbox: it can't attach this
-        // server and start more sandboxes.
-        let no_mcp = ["--static-mcp".to_string(), "none".to_string()];
-        match spec.create {
-            Create::SbxTools => {
-                let r = RunArgs {
-                    name: Some(name.to_string()),
-                    paths: vec![ws.display().to_string()],
-                    create_flags: no_mcp.to_vec(),
-                    output_to_stderr: true,
-                    checked_workspace: Some(ws.to_path_buf()),
-                    ..Default::default()
-                };
-                run::prepare(spec.name, &r).map_err(|e| {
-                    // Don't tell the caller which folder the other sandbox has.
-                    if e.downcast_ref::<run::OtherWorkspace>().is_some() {
-                        other_folder(name)
-                    } else {
-                        e
-                    }
-                })?;
+        // server and start more sandboxes. Made the way `sbx-tools run`
+        // makes it: host config staged and mounted, mise kit, 1Password
+        // token; then, for sbx's own agents, the config copied in and the
+        // MCP servers merged.
+        let r = RunArgs {
+            name: Some(name.to_string()),
+            paths: vec![ws.display().to_string()],
+            create_flags: vec!["--static-mcp".into(), "none".into()],
+            output_to_stderr: true,
+            checked_workspace: Some(ws.to_path_buf()),
+            ..Default::default()
+        };
+        run::prepare(spec.name, &r).map_err(|e| {
+            // Don't tell the caller which folder the other sandbox has.
+            if e.downcast_ref::<run::OtherWorkspace>().is_some() {
+                other_folder(name)
+            } else {
+                e
             }
-            Create::Builtin => {
-                if run::reusable_sandbox(name, ws).map_err(|_| other_folder(name))? {
-                    // Reused: its folder was mounted when it was made.
-                } else if !self.still_allowed(ws) {
-                    return Err(changed(ws));
-                } else {
-                    self.create_builtin(spec.name, name, ws, &no_mcp)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Plain `sbx create AGENT WS` for one of sbx's own agents, with this
-    /// server's 1Password token, as `sbx-tools run` passes it.
-    fn create_builtin(&self, agent: &str, name: &str, ws: &Path, no_mcp: &[String]) -> Result<()> {
-        // stdout is the MCP channel: sbx's progress goes to stderr.
-        let ok = Command::new(sbx_bin())
-            .args(["create", "--name", name])
-            .args(no_mcp)
-            .args(run::op_token_flags(no_mcp, false))
-            .arg(agent)
-            .arg(ws)
-            .stdin(Stdio::null())
-            .stdout(std::io::stderr())
-            .status()
-            .context("cannot run sbx create")?
-            .success();
-        if !ok {
-            bail!("sbx create {agent} failed for sandbox {name}");
-        }
-        Ok(())
+        })?;
+        run::sync_into(name, spec.name, &r)
     }
 
     fn list(&self) -> Result<Value> {

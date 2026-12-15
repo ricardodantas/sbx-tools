@@ -38,7 +38,8 @@ reasons below applies.
 | --- | --- | --- |
 | `SBX_BIN` | `sbx` | Your `sbx` isn't on `PATH`, or you want sbx-tools to call a wrapper or another build |
 | `SBX_OMP_KIT`, `SBX_AGY_KIT`, `SBX_MISE_KIT` | `ghcr.io/ricardodantas/sbx-tools/<image>:1` | You want a pinned release (such as `omp:1.2.0`) instead of the newest `1.x` |
-| `SBX_CLAUDE_KIT` | `claude` | You start `claude` from another kit than sbx's built-in agent |
+| `SBX_<AGENT>_KIT` for sbx's agents, such as `SBX_CLAUDE_KIT` (`-` becomes `_`: `SBX_DOCKER_AGENT_KIT`) | The agent's name: sbx's own agent | You start one of sbx's agents from another kit |
+| `SBX_TOOLS_SYNC` | `skills,agents,mcp` | You want another default for `run --sync`, for example `skills,agents,mcp,rules`. `--sync` and `--no-sync` win over it |
 | `OP_SERVICE_ACCOUNT_TOKEN` | Unset: no 1Password token goes into sandboxes | Agents should run `op` with a 1Password service account. `run`, and the delegation server for the sandboxes it creates, pass it by name to each new sandbox (`--no-op-token` skips it). See [1Password in the sandbox](/docs/guides/1password/) |
 | `XDG_CACHE_HOME` | `$HOME/.cache` | You keep caches elsewhere. Staged config goes to `$XDG_CACHE_HOME/sbx-tools/<sandbox>/`, delegation state to `$XDG_CACHE_HOME/sbx-tools/delegations/` |
 
@@ -51,43 +52,54 @@ $ SBX_OMP_KIT=ghcr.io/ricardodantas/sbx-tools/omp:1.2.0 sbx-tools run omp --name
 ## sbx-tools run
 
 ```console
-$ sbx-tools run AGENT [--name NAME] [--with-credentials] [--no-sync] [--no-mise] [--no-op-token] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
+$ sbx-tools run AGENT [--name NAME] [--with-credentials] [--sync LIST] [--no-sync] [--no-mise] [--no-op-token] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
 ```
 
-Use it to work in a project with an agent in a sandbox that has the mise kit
-and your 1Password token. `AGENT` is `omp` or `agy` (this repo's templates),
-`claude` (sbx's built-in agent, plus your MCP servers), or any other agent
-sbx ships: `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`,
-`kiro`, `opencode` or `shell`. omp, agy and claude also get your host
-config; the others start as sbx makes them, so `--with-credentials` is
-refused for them. After [`setup`](#sbx-tools-setup), `sbx run
-omp|agy|claude` calls it for you; type `sbx-tools run` for the other agents,
-or in a shell that hasn't loaded the hook yet.
+Use it to work in a project with an agent in a sandbox that has your host
+config for that agent, the mise kit and your 1Password token. `AGENT` is
+`omp` or `agy` (this repo's templates), or any agent sbx ships: `claude`,
+`codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`, `kiro`,
+`opencode` or `shell`. Every agent but `shell` gets its own skills,
+subagents and MCP servers from your host ([Supported
+agents](/docs/reference/agents/) lists where each one keeps them).
+`--with-credentials` works for claude, omp and agy only. After
+[`setup`](#sbx-tools-setup), `sbx run AGENT` calls it for you, for every
+agent but `shell`; type `sbx-tools run` in a shell that hasn't loaded the
+hook yet.
 
 ```console
 $ cd my-project
 $ sbx-tools run omp                         # creates omp-my-project, or re-attaches to it
 $ sbx-tools run claude --name claude-api    # a name that isn't tied to the folder
 $ sbx-tools run agy --no-sync --no-mise     # a clean agy: no host config, no mise kit
-$ sbx-tools run codex                       # sbx's Codex, plus the mise kit and the 1Password token
+$ sbx-tools run codex --sync skills,mcp     # sbx's Codex with your skills and MCP servers only
 ```
 
 Each run copies your host config again, creates the sandbox if it doesn't
 exist, allows the remote MCP hosts in that config, then attaches. On
 re-attach it also checks the sandbox against the current mise kit: if the
 kit now allows hosts the sandbox was created without, it names them and
-prints the `sbx policy allow network` command that adds them. For
-`claude` it also merges your MCP servers into the sandbox's
-`~/.claude.json`.
+prints the `sbx policy allow network` command that adds them. For sbx's
+own agents it then copies your config in with `sbx exec` (a skill you
+removed on the host is removed there too) and merges your MCP servers into
+the agent's MCP file, keeping sbx's own entries. A sandbox made without
+sbx-tools can't get your config: sbx-tools says to `sbx rm` it once.
+
+For `claude`, `codex`, `cursor` and `opencode`, a new sandbox is made with
+`--skills off` when skills are synced: sbx would otherwise mount its
+skills store read-only over the folder your skills go to. Pass your own
+`--skills` to keep sbx's store; your skills for that folder are then
+skipped.
 
 | Flag | Default | Use it when |
 | --- | --- | --- |
 | `--name NAME` | `<template>-<folder>`, lowercased, letters, digits and dashes, at most 63 characters | You want two sandboxes for one folder, or another folder with the same name already has a sandbox. Up to 63 letters, digits, `.`, `_` and `-`, not starting with `.` or `-` |
 | `--with-credentials` | Off: tokens, sign-ins, MCP `headers` and keys in config files stay on the host | You trust this sandbox with your host sign-ins and don't want to sign in again inside it |
-| `--no-sync` | Off: your config is copied on every run | You want the agent without your MCP servers, skills and settings, for example to rule them out while debugging |
+| `--sync LIST` | `skills,agents,mcp`, or `SBX_TOOLS_SYNC` when set | You want only some of your config: a comma list of `skills`, `agents` (subagents), `mcp` and `rules`, or `none`. `rules` adds your rules file (`CLAUDE.md`, `AGENTS.md`), off by default because host rules often name host-only tools. omp and agy copy their whole list unless it is `none` |
+| `--no-sync` | Off: your config is copied on every run | Same as `--sync none`: the agent without your MCP servers, skills and settings, for example to rule them out while debugging |
 | `--no-mise` | Off: the mise kit is added | The project doesn't need the toolchain, or you add your own kit. Applies only when the sandbox is created |
 | `--no-op-token` | Off: when `OP_SERVICE_ACCOUNT_TOKEN` is set and not empty, `-e OP_SERVICE_ACCOUNT_TOKEN` is added to `sbx create` (by name, so the value is on no command line) and stderr says so | This sandbox shouldn't get your 1Password service account token. Applies only when the sandbox is created; see [1Password in the sandbox](/docs/guides/1password/) |
-| `--dry-run` | Off | You want to see the `sbx` commands (name, kits, mounts) before anything is created. It still copies your config, but runs no host program (`omp auth export`) |
+| `--dry-run` | Off | You want to see the `sbx` commands (name, kits, mounts) before anything is created. It still copies your config, and says how much (files, folders and MiB, against the 20,000 and 256 MiB a stage may copy), but runs no host program (`omp auth export`) |
 
 `--dry-run` prints each command quoted, one per line. From `my-project`,
 with your home folder in place of `$HOME`:
@@ -143,7 +155,7 @@ $ sbx-tools setup
   sbx: allowed ghcr.io/ricardodantas/sbx-tools/ in kit.allowedSources
 
 Done. Open a new terminal, then from any project folder:
-  sbx run omp
+  sbx run claude    (or codex, omp, any sbx agent)
 ```
 
 Above the `sbx:` line, a `shell:` line names the rc file it changed; below
@@ -181,7 +193,7 @@ entry. With `--path-dir`, the block it appends looks like this (`$HOME`
 stays literal):
 
 ```sh
-# sbx-tools: `sbx run omp` and `sbx run agy`
+# sbx-tools: `sbx run AGENT` with your host config
 export PATH="$HOME/bin:$PATH"
 eval "$(sbx-tools shell-init)"
 ```
@@ -198,17 +210,20 @@ your rc file, so you only call it yourself when you skipped that step
 opening a new terminal. It works in bash and zsh. It prints:
 
 ```sh
-# sbx-tools: `sbx run omp`, `sbx run agy` and `sbx run claude` start with
-# your host config; every other sbx command is unchanged.
+# sbx-tools: `sbx run AGENT` starts AGENT with your host config (skills,
+# subagents, MCP servers); `command sbx run AGENT` is plain sbx. Every
+# other sbx command is unchanged.
 sbx() {
   case "${1-} ${2-}" in
-    "run omp"|"run agy"|"run claude") shift; command sbx-tools run "$@" ;;
+    "run omp"|"run agy"|"run claude"|"run codex"|"run copilot"|"run cursor"|"run devin"|"run docker-agent"|"run droid"|"run kiro"|"run opencode") shift; command sbx-tools run "$@" ;;
     *) command sbx "$@" ;;
   esac
 }
 ```
 
-`command sbx ...` skips the function and calls `sbx` itself.
+Every agent but `shell` goes through sbx-tools. `command sbx ...` skips
+the function and calls `sbx` itself, so `command sbx run codex` is sbx's
+own command.
 
 ## sbx-tools init
 
@@ -252,27 +267,34 @@ writes.
 ## sbx-tools stage
 
 ```console
-$ sbx-tools stage TEMPLATE DIR
+$ sbx-tools stage AGENT DIR
 ```
 
-Makes `DIR` hold exactly the allowlisted host config for `TEMPLATE` (`omp`,
-`agy` or `claude`), plus a `.sbx-meta` file with your home path, which the
+Makes `DIR` hold exactly the allowlisted host config for `AGENT`, plus a `.sbx-meta` file with your home path, which the
 sandbox uses to rewrite paths, and a `.gitignore` (`*`) that keeps it out
 of git. **Anything already in `DIR` is deleted.** It refuses a `DIR`, or a
 parent of it, that is a symlink or belongs to another user, and it takes
 secrets out of config files ([Config sync](/docs/guides/config-sync/#secrets-in-config-files)).
 `run` does this for you; `init` writes it as the file's `initialize` step.
-Call it yourself to see exactly what a sandbox would get:
+`AGENT` is any agent `run` takes. For `omp` and `agy` that is the
+template's allowlist; for one of sbx's agents, its skills and subagent
+folders and its MCP servers, as with the default `--sync` (for `shell`,
+nothing). Call it yourself to see exactly what a sandbox would get:
 
 ```console
-$ sbx-tools stage omp /tmp/omp-config
-$ find /tmp/omp-config -type f       # for example, with only an omp MCP config on the host
-/tmp/omp-config/.gitignore
-/tmp/omp-config/.sbx-meta
-/tmp/omp-config/.omp/agent/mcp.json
+$ sbx-tools stage codex /tmp/codex-config
+$ find /tmp/codex-config -type f     # for example, with one skill and Codex MCP servers on the host
+/tmp/codex-config/.gitignore
+/tmp/codex-config/.sbx-meta
+/tmp/codex-config/.agents/skills/review/SKILL.md
+/tmp/codex-config/.sbx-tools/mcp/codex.json
 ```
 
-See [Config sync](/docs/guides/config-sync/#what-gets-copied) for the list.
+The MCP servers are staged in `.sbx-tools/mcp/AGENT.json` and merged into
+the agent's own MCP file in the sandbox. See
+[Supported agents](/docs/reference/agents/) for each agent's folders, and
+[Config sync](/docs/guides/config-sync/#what-gets-copied) for the
+templates' lists.
 
 ## sbx-tools allow-mcp-hosts
 
@@ -281,7 +303,8 @@ $ sbx-tools allow-mcp-hosts DIR SANDBOX [--dry-run]
 ```
 
 Reads the MCP config files `stage` writes under `DIR` (omp's `mcp.json`,
-agy's `mcp_config.json` files, Claude's `mcp-servers.json`), collects the
+agy's `mcp_config.json` files, and `.sbx-tools/mcp/<agent>.json` for sbx's
+own agents), collects the
 `url`, `serverUrl` and `httpUrl` hosts of their `mcpServers`, and allows
 them for `SANDBOX` with `sbx policy allow network`. A host is allowed only
 when your own MCP config on the host names it too, and only public host
