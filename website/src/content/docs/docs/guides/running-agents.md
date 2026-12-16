@@ -228,6 +228,52 @@ sandbox of that template shares. Tokens copied in once stay there after
 you stop passing the flag.
 :::
 
+## Run omp or agy with `sbx exec`
+
+`sbx run` attaches you to the agent's session. To open another session
+in the same sandbox, or to run one task and get the answer back, use
+`sbx exec` with the sandbox's name: `<agent>-<folder>`, as `sbx run`
+made it (`sbx ls` lists them).
+
+```console
+$ sbx exec -it omp-myproject omp                         # another omp session
+$ sbx exec omp-myproject omp -p "fix the failing test"   # one task, headless
+$ sbx exec -it agy-myproject agy                         # the same for agy
+```
+
+- **`-it` for the TUI.** An interactive session needs a terminal; a
+  headless `-p` call doesn't. Add `-i` to pipe input in:
+  `cat notes.md | sbx exec -i omp-myproject omp -p "summarize"`.
+- **Same setup as `sbx run`.** `omp` and `agy` started this way get your
+  synced config, MCP servers (and sbx's MCP gateway) and sign-ins, omp
+  its Claude access too, and they work beside a session that is already
+  open.
+  `sbx exec` starts the sandbox first if it is stopped.
+- **Config is copied in once per sandbox start.** A second `omp` skips the
+  copy and starts in under a second. To copy in what a later `sbx run`
+  staged, force it:
+  `sbx exec omp-myproject env SBX_LAUNCH_SYNC=always omp`.
+- **Other commands are plain.** `sbx exec -it omp-myproject bash` opens a
+  shell; `omp` typed in it gets the same setup.
+
+This needs a sandbox made from the omp or agy image 1.7.0 or later, and a
+sandbox keeps the image it was made with. To check one, run
+`sbx exec omp-myproject readlink /usr/local/bin/omp`: it prints
+`sbx-agent` on 1.7.0 or later, and nothing on older images. In an older
+sandbox, start the agent through the template's launcher, or remove the
+sandbox and make it again. sbx reuses a kit image it already has unless
+you pass `--pull always`:
+
+```console
+$ sbx exec -it omp-myproject sbx-launch omp
+
+$ sbx rm omp-myproject
+$ sbx run omp --pull always
+```
+
+How it works: [the omp template doc](https://github.com/ricardodantas/sbx-tools/blob/main/docs/templates/omp.md#sbx-exec)
+in the repo.
+
 ## MCP servers
 
 Every agent gets the MCP servers from its own host config

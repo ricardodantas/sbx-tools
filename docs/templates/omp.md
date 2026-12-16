@@ -32,7 +32,9 @@ $ sbx exec omp-myproject agy --version
 
 Only sandboxes made from an image released after this change (omp 1.7.0
 or later) have it. In an older sandbox, `sbx exec -it NAME sbx-launch omp`
-does the same, or `sbx rm` it and run again.
+does the same, or `sbx rm` it and run `sbx run omp --pull always` (without
+it, sbx reuses a kit image it already has). User guide:
+[Running agents](https://sbxtools.dev/docs/guides/running-agents/#run-omp-or-agy-with-sbx-exec).
 
 ## Files
 
@@ -119,9 +121,9 @@ Now `omp` and `agy` on `PATH` are links to `sbx-agent`
 - **Config sync once per boot.** With `once`, `sbx-launch` skips the sync
   when one already ran since the sandbox started (the boot id in
   `/tmp/sbx-launch-<uid>/synced`). The entrypoint keeps syncing on every
-  start. `sbx exec NAME env SBX_LAUNCH_SYNC=always omp` forces a copy. A sync of a large staging folder takes seconds (6 s for 6,000
-  files), so a second `omp` beside a running session starts in under a
-  second.
+  start. `sbx exec NAME env SBX_LAUNCH_SYNC=always omp` forces a copy.
+  A sync of a large staging folder takes seconds (6 s for 6,000 files),
+  so a second `omp` beside a running session starts in under a second.
 - **No recursion.** `sbx-launch` runs the agent with `SBX_LAUNCHED=1`.
   With it set, `sbx-agent` runs the real binary in
   `/usr/local/libexec/sbx-tools/`: the agent itself, `sbx-launch`'s

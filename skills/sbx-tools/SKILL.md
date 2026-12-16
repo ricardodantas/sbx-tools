@@ -66,8 +66,9 @@ https://sbxtools.dev/docs/reference/agents/.
   `SBX_LAUNCH_SYNC=always` (`sbx exec NAME env SBX_LAUNCH_SYNC=always omp`)
   to copy it again. This needs a sandbox made from omp or agy image 1.7.0
   or later (released after 1.6.0); in an older one, run
-  `sbx exec -it NAME sbx-launch omp` (or `agy`), or `sbx rm` it and run
-  again.
+  `sbx exec -it NAME sbx-launch omp` (or `agy`), or `sbx rm` it and
+  `sbx run omp --pull always` (sbx otherwise reuses a kit image it already
+  has).
 - Options before `--`: `--name NAME`, `--no-mise` (leave out the mise kit),
   `--sync LIST` (comma list of `skills`, `agents`, `mcp`, `rules`, or
   `none`; default `skills,agents,mcp`, or `SBX_TOOLS_SYNC`; `rules` adds

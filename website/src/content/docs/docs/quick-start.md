@@ -64,6 +64,9 @@ lines that copy your config in, instead of running them.
 
 - Sign in once per agent: see
   [Running agents](/docs/guides/running-agents/#sign-in-once).
+- Open a second omp or agy session, or run one task headless, with
+  `sbx exec`: see
+  [Running agents](/docs/guides/running-agents/#run-omp-or-agy-with-sbx-exec).
 - Keep the project's setup in a file:
   [Projects and sbxenv.yaml](/docs/guides/projects/).
 - Let an agent hand work to another agent:
