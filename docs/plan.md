@@ -83,20 +83,24 @@ templates/
   agy/
     agy.yaml
     agy.dockerfile
+  claude-acp/               Claude Code + claude-agent-acp (delegation plan DL19)
+  codex-acp/                Codex + codex-acp, the adapter built from source
 shared/
-  base.dockerfile           base fragment both templates build on
+  base.dockerfile           base fragment every template builds on
   bin/                      sbx-launch, sbx-agent, sbx-config-sync (in-sandbox scripts)
   policy/                   network-policy snippets kept in one place
 cli/                        sbx-tools in Rust: run, stage, init, mcp, shell-init
 scripts/
   image-size                sums compressed layer sizes, enforces the budgets
   sync-shared               copies shared/ into each template
+  acp-watch                 one PR per upstream release of the ACP templates' pins
   test, brew-formula
 tests/                      shell test suites
 .github/workflows/
   release.yml               push to main: release changed images (minor bump)
   cli-release.yml           push to main: test the CLI, release a new version
-  ci.yml                    PRs touching kits or templates: checks, builds, sizes
+  ci.yml                    every PR: checks, builds, sizes, smoke test; ci-ok
+  acp-watch.yml             hourly: bump PRs for claude-acp and codex-acp
 docs/                       this plan and its design docs
 ```
 
@@ -1356,6 +1360,30 @@ probe results in its Phase 0.
 - Docs: the delegation guide leads with "how it's set up" and moves
   `sbx mcp add` to "plain sbx and old sandboxes"; CLI and MCP references,
   README, SKILL.md, site.ts, config-sync.md.
+
+### Phase 19: the `claude-acp` and `codex-acp` templates (CLI 1.23.0)
+
+Plan: [delegation-plan.md](delegation-plan.md), Phase 3 (DL19, DL23).
+
+- Two workload templates on the shared base: `claude-acp` (claude-agent-acp
+  0.118.1's archive, adapter and Claude Code, pinned by digest) and
+  `codex-acp` (the codex 0.178.0 package, codex-acp 2.16.1 compiled with
+  `bun build --compile` from its pinned commit). 225 and 249 MB compressed,
+  budgets 270 and 300 MB. Design: [templates/claude-acp.md](templates/claude-acp.md),
+  [templates/codex-acp.md](templates/codex-acp.md).
+- `sbx-launch` sets up Claude Code and Codex as sbx's own images do: the
+  proxy's sentinel credentials, trust, approvals off, the `sbx-gateway`
+  MCP entry.
+- CLI: rows `claude-acp` and `codex-acp` (claude's and codex's paths, the
+  template's image), `stage::TEMPLATES`, `init`, `shell-init`.
+- `acp-watch.yml` and `scripts/acp-watch`: one PR per upstream release
+  (claude-agent-acp, Codex, codex-acp), auto-merged when `ci-ok` passes.
+  `ci.yml` runs on every PR with a `changes` job, an offline `--version`
+  smoke test for the ACP images and the always-reporting `ci-ok`;
+  `release.yml` releases both images and names the upstream versions.
+- Docs: the two design docs, release-workflow.md, image-size.md,
+  config-sync.md, the templates, agents, releases and index pages, README,
+  SKILL.md, AGENTS.md.
 
 ## Lessons carried over from `sandbox-dev`
 

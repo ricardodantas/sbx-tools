@@ -876,12 +876,13 @@ headless command (`acp_checked: false`), or has no live path, or no chat
      `checks` and each image's `build`, smoke test and size budget).
   3. Create a GitHub App for this repo only, with Contents and Pull
      requests read and write (Issues write for the failure issue); install
-     it on `ricardodantas/sbx-tools`; store its id as the repo variable
-     `ACP_WATCH_APP_ID` and its private key as the secret
+     it on `ricardodantas/sbx-tools`; store its client ID as the repo
+     variable `ACP_WATCH_CLIENT_ID` (create-github-app-token v3 deprecates
+     the App ID input) and its private key as the secret
      `ACP_WATCH_APP_KEY`.
   4. Optional: the repo variable `ACP_WATCH_PAUSED`, unset (set it to `1`
      to pause).
-- [ ] **3.6** Docs in the same change: `docs/templates/claude-acp.md` and
+- [x] **3.6** Docs in the same change: `docs/templates/claude-acp.md` and
   `docs/templates/codex-acp.md` (design docs, shaped like
   [templates/omp.md](templates/omp.md)); [config-sync.md](config-sync.md)
   for the two new rows; the supported-agents page
@@ -893,6 +894,19 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   issue, how to skip a version by closing its PR), and `claude-acp` and
   `codex-acp` in the images section;
   `pnpm check` passes. Bump `cli/Cargo.toml` to 1.23.0.
+  **Done.** Both design docs; config-sync.md (two rows, the image note);
+  `reference/agents.md` (rows from 3.4, `--with-credentials` for
+  claude-acp), `reference/templates.md` (which one to use, a table for the
+  two), `project/releases.md` (the watcher, `ci-ok`), the docs index, the
+  README's component table and "Supported agents", `docs/README.md`, the
+  plan's repo layout and Phase 19, SKILL.md (when to pick the ACP
+  templates), AGENTS.md (built list, design docs, workflows);
+  release-workflow.md: five workflows, the new `ci.yml` jobs, an "ACP
+  watch" section (sources, token, auto-merge, skipping, pausing, rollback,
+  the failure issue), both images in the images section and release notes.
+  `cli/Cargo.toml` 1.23.0. `scripts/test` (run with the system bash): all
+  steps ok, `acp-watch.test.sh` 15, `sbx-launch.test.sh` 30,
+  `sbx-tools.test.sh` 54, all five kits valid; `pnpm check`: ok.
 
 ### Phase 4: ACP client in the broker (DL17, DL18, DL20, DL21)
 

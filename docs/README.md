@@ -10,6 +10,8 @@ Start with the [plan](plan.md). The other pages are its design documents.
 | [kits/mise.md](kits/mise.md) | The `mise` kit |
 | [templates/omp.md](templates/omp.md) | The `omp` template |
 | [templates/agy.md](templates/agy.md) | The `agy` template |
+| [templates/claude-acp.md](templates/claude-acp.md) | The `claude-acp` template: Claude Code with its ACP adapter |
+| [templates/codex-acp.md](templates/codex-acp.md) | The `codex-acp` template: Codex with its ACP adapter |
 | [release-workflow.md](release-workflow.md) | CI and automatic releases |
 | [secrets.md](secrets.md) | API keys for agents: sbx custom secrets, so a sandbox only sees a placeholder |
 | [1password-in-sandbox-plan.md](1password-in-sandbox-plan.md) | Plan for 1.17.0: `op` in the sandbox with a service account token (superseded in 1.21.0 by [secrets.md](secrets.md)) |

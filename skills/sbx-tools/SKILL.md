@@ -33,7 +33,9 @@ already in place.
 
 From the project folder: `sbx run AGENT` (or `sbx-tools run AGENT`), for
 any sbx agent (claude, codex, copilot, cursor, devin, docker-agent, droid,
-kiro, opencode) or the omp and agy templates. The first run creates sandbox
+kiro, opencode) or the omp, agy, claude-acp and codex-acp templates. Pick
+`claude-acp` or `codex-acp` over sbx's `claude` or `codex` when delegation
+should drive that agent over ACP; by hand they are the same chat. The first run creates sandbox
 `<agent>-<folder>`; later runs re-attach to it. Each agent gets its own
 host skills, subagents and MCP servers (copied in, and merged into its MCP
 file with `sbx exec` for sbx's agents, keeping sbx's `mcp-gateway`): remote

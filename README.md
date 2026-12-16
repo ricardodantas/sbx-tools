@@ -98,7 +98,8 @@ sandbox. Other ways to install are [below](#install).
 | [`mise`](docs/kits/mise.md) | kit (mixin) | Adds [mise](https://mise.jdx.dev) and a small baked toolchain (node, pnpm, bun, python, uv, go, gh, ripgrep, fd, fzf, just) to any sandbox. Writes a `.mise.toml` into projects that have none, and installs what the project asks for. Extra tools install on first use into a cache shared across sandboxes. |
 | [`omp`](docs/templates/omp.md) | template (workload) | Runs [Oh My Pi](https://github.com/can1357/oh-my-pi) as the agent, with `agy` installed too. Brings in your host omp and agy config (MCP servers, skills, agents, settings), and uses the Claude subscription or Anthropic key stored in `sbx`. |
 | [`agy`](docs/templates/agy.md) | template (workload) | Runs the Google Antigravity CLI as the agent, with your host agy config brought in the same way. |
-| `sbx-tools` | CLI | Starts any sbx agent, and the `omp` and `agy` templates, with your host config ([supported agents](#supported-agents)), sets up your shell and `sbx` in one step, writes `sbxenv.yaml` files, and runs a host-side MCP server that lets agents hand tasks to each other. |
+| [`claude-acp`](docs/templates/claude-acp.md), [`codex-acp`](docs/templates/codex-acp.md) | templates (workload) | Claude Code and Codex with their ACP adapters, which delegation drives; kept on every upstream release by a watcher workflow. |
+| `sbx-tools` | CLI | Starts any sbx agent, and this project's templates, with your host config ([supported agents](#supported-agents)), sets up your shell and `sbx` in one step, writes `sbxenv.yaml` files, and runs a host-side MCP server that lets agents hand tasks to each other. |
 
 Here a *template* is a **workload kit** (it decides which agent starts) and a
 *kit* is a **mixin** (an overlay you add with `--kit`). Neither is
@@ -269,7 +270,7 @@ which take `--with-credentials`:
 | Option | Effect |
 | --- | --- |
 | `--name NAME` | Use this sandbox name instead of `<agent>-<folder>` |
-| `--with-credentials` | Also hand over your host sign-ins (claude, omp and agy) |
+| `--with-credentials` | Also hand over your host sign-ins (claude, claude-acp, omp and agy) |
 | `--sync LIST` | Copy only these parts: `skills`, `agents`, `mcp`, `rules` (default `skills,agents,mcp`, or `SBX_TOOLS_SYNC`) |
 | `--no-sync` | Don't copy your host config |
 | `--no-mise` | Leave out the mise kit |

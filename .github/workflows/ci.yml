@@ -1,15 +1,14 @@
 name: CI
 
-# Pull requests that change a kit or template. shared/ is copied into the
-# templates by scripts/sync-shared, so a shared/ change shows up there too.
-# The CLI is tested by cli-release.yml before each release.
+# Every pull request. The first job works out what changed: the checks run
+# for any change outside the docs and the website, and each image builds
+# when its folder (or anything every image shares) changed. Jobs with
+# nothing to do are skipped, which counts as passed, and `ci-ok` always
+# reports, so it can be the one required check on main (acp-watch's bump
+# PRs merge on it). The CLI is also tested by cli-release.yml before each
+# release.
 on:
   pull_request:
-    paths:
-      - kits/**
-      - templates/**
-      - shared/**
-      - .github/workflows/ci.yml
 
 permissions:
   contents: read
@@ -19,7 +18,45 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+      images: ${{ steps.diff.outputs.images }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          changed="$(git diff --name-only "$BASE...$HEAD")"
+          printf '%s\n' "$changed"
+          # Docs and the website have their own workflow (website.yml).
+          code=false
+          grep -qvE '^(docs/|website/)|\.md$' <<< "$changed" && code=true
+          all="mise omp agy claude-acp codex-acp"
+          # shared/ is copied into the templates; these files build them all.
+          if grep -qE '^(shared/|scripts/image-size$|\.github/workflows/ci\.yml$)' <<< "$changed"; then
+            images="$all"
+          else
+            images=""
+            grep -q '^kits/mise/' <<< "$changed" && images+=" mise"
+            for t in omp agy claude-acp codex-acp; do
+              grep -q "^templates/$t/" <<< "$changed" && images+=" $t"
+            done
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          # shellcheck disable=SC2086 # split the list into words
+          echo "images=$(printf '%s\n' $images | jq -Rcs 'split("\n") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
+
   checks:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,14 +74,17 @@ jobs:
       # The image builds below decode each descriptor strictly instead.
       - run: scripts/test --no-sbx
 
-  # Build every image for both platforms into a throwaway local registry,
-  # then check its compressed size against the budget.
+  # Build each changed image for both platforms into a throwaway local
+  # registry, check its compressed size against the budget, and for the
+  # ACP images run the agents' --version on both platforms, offline.
   build:
+    needs: changes
+    if: needs.changes.outputs.images != '[]'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        image: [mise, omp, agy, claude-acp, codex-acp]
+        image: ${{ fromJSON(needs.changes.outputs.images) }}
     services:
       registry:
         image: registry:3
@@ -77,3 +117,33 @@ jobs:
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
       - name: Size budget
         run: scripts/image-size "$REF" "$IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"
+      # Each agent and its adapter start and print a version, on both
+      # platforms, with no network and no sign-in (plan P24).
+      - name: Smoke test
+        if: matrix.image == 'claude-acp' || matrix.image == 'codex-acp'
+        run: |
+          set -euo pipefail
+          case "$IMAGE" in
+            claude-acp) cmds="claude claude-agent-acp" ;;
+            codex-acp)  cmds="codex codex-acp" ;;
+          esac
+          for p in linux/amd64 linux/arm64; do
+            for c in $cmds; do
+              out="$(docker run --rm --network none --platform "$p" --entrypoint "$c" "$REF" --version)"
+              echo "$p $c: $out" | tee -a "$GITHUB_STEP_SUMMARY"
+              [ -n "$out" ]
+            done
+          done
+
+  # The required check: fails when any job above failed or was cancelled;
+  # a skipped job (nothing to do) passes.
+  ci-ok:
+    needs: [changes, checks, build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          case " $RESULTS " in *" failure "*|*" cancelled "*) exit 1 ;; esac

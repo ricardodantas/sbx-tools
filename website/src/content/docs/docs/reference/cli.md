@@ -62,7 +62,7 @@ config for that agent and the mise kit. `AGENT` is
 `opencode` or `shell`. Every agent but `shell` gets its own skills,
 subagents and MCP servers from your host ([Supported
 agents](/docs/reference/agents/) lists where each one keeps them).
-`--with-credentials` works for claude, omp and agy only. After
+`--with-credentials` works for claude, claude-acp, omp and agy only. After
 [`setup`](#sbx-tools-setup), `sbx run AGENT` calls it for you, for every
 agent but `shell`; type `sbx-tools run` in a shell that hasn't loaded the
 hook yet.

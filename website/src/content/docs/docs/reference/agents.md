@@ -98,7 +98,7 @@ over the agent's skills folder, so nothing else can be copied there. When
 with a log line. A sandbox made before sbx-tools 1.20 keeps the read-only
 mount: `sbx rm` it once to get your skills in.
 
-**`--with-credentials`** works for claude, omp and agy. For every other
+**`--with-credentials`** works for claude, claude-acp, omp and agy. For every other
 agent it is refused: sign in inside the sandbox, or store a key in `sbx`
 ([sign-in per agent](/docs/guides/delegation/#agents-that-do-the-task)).
 

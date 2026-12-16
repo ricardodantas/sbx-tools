@@ -39,7 +39,7 @@ enum Cmd {
     /// subagents and MCP servers by default); every agent gets the mise kit.
     ///
     /// Options: --with-credentials (also hand your host sign-ins over;
-    /// claude, omp and agy only), --sync LIST (what to bring: skills, agents, mcp,
+    /// claude, claude-acp, omp and agy only), --sync LIST (what to bring: skills, agents, mcp,
     /// rules, or none; default skills,agents,mcp or SBX_TOOLS_SYNC),
     /// --no-sync (same as --sync none), --no-mise (leave the mise kit out),
     /// --no-delegate (no delegation server of its own; also

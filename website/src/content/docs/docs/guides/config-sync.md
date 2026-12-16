@@ -40,7 +40,7 @@ staging folder holds a `.gitignore` (`*`), so git never picks it up.
 | You want | Run | Notes |
 | --- | --- | --- |
 | Your config, no secrets | `sbx run claude` | The default, for every agent but `shell` |
-| Your config and your host sign-ins | `sbx run omp --with-credentials` | claude, omp and agy only. Only for sandboxes you trust with those tokens |
+| Your config and your host sign-ins | `sbx run omp --with-credentials` | claude, claude-acp, omp and agy only. Only for sandboxes you trust with those tokens |
 | Only some of it | `sbx run codex --sync skills,mcp` | A comma list of `skills`, `agents` (subagents), `mcp` and `rules`; the default is `skills,agents,mcp`, or `SBX_TOOLS_SYNC`. omp and agy copy their whole list unless it is `none` |
 | Your rules file too | `sbx run claude --sync skills,agents,mcp,rules` | Added as a marked block at the end of the agent's own rules file, so sbx's guidance stays |
 | Nothing from the host | `sbx run omp --no-sync` | Same as `--sync none`. For omp and agy, what earlier runs copied is removed (files copied before CLI 1.20 stay); sbx's own agents keep it |
@@ -198,7 +198,7 @@ every sandbox of the same template shares, kept after `sbx rm`. Your host
 tokens are never touched.
 
 `--with-credentials` also copies your host sign-ins in, through a second
-read-only mount (`/run/host-auth`). It works for claude, omp and agy; the
+read-only mount (`/run/host-auth`). It works for claude, claude-acp, omp and agy; the
 other agents refuse it:
 
 | With | It copies |
