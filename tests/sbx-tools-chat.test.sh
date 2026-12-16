@@ -36,7 +36,8 @@ CHATS() { echo "$T/cache/sbx-tools/chats"; }
 # The socket the registry names (in /tmp/sbx-tools-UID when the chats
 # folder's path is too long for a socket, as under macOS's $TMPDIR).
 SOCK() { jq -r .socket "$(CHATS)/claude-proj.json"; }
-mode() { stat -f %Lp "$1" 2>/dev/null || stat -c %a "$1"; }
+# GNU stat first: on Linux `stat -f` is the file system's status, and works.
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 
 # Start `sbx-tools run AGENT` in the background, its stdin the FIFO on fd 3.
 start() {
@@ -240,7 +241,13 @@ s = socket.socket(socket.AF_UNIX)
 s.connect(sys.argv[1])
 s.sendall((json.dumps({"id": "x1", "text": "hi"}) + "\n").encode())
 s.settimeout(5)
-print("answer:" + s.recv(4096).decode() if True else "")
+# Refused: closed without an answer. Linux resets a connection closed with
+# unread data, macOS ends it.
+try:
+    data = s.recv(4096).decode()
+except ConnectionResetError:
+    data = ""
+print("answer:" + data)
 PY
   chmod 700 "$dir"
   assert_eq "$(cat "$T/nobody")" "answer:"
