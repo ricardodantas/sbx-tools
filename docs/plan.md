@@ -119,6 +119,9 @@ comment.
 - [references.md](references.md): the sources these docs rely on.
 - [secrets.md](secrets.md): API keys for agents as sbx custom secrets (D13,
   phase 16).
+- [delegation-plan.md](delegation-plan.md): delegation with no setup,
+  delegated agents driven over ACP, and answers in chats the user has open
+  (proposed; extends D11).
 
 ## Decisions to confirm
 
