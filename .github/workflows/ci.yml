@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [mise, omp, agy]
+        image: [mise, omp, agy, claude-acp, codex-acp]
     services:
       registry:
         image: registry:3

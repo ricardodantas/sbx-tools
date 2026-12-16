@@ -357,6 +357,23 @@ test_run_dry_run_reports_staged_totals() {
   assert_contains "$T/err" "one stage may copy 20000 files and folders and 256 MiB"
 }
 
+# The claude-acp template: claude's config and the same copy and merge as
+# sbx's claude, but from this project's image (F25).
+test_run_claude_acp_uses_the_template_image_and_claudes_config() {
+  fake_home; fake_sbx
+  mkdir -p "$T/sb"
+  echo '{"mcpServers":{"sbx-gateway":{"type":"http","url":"http://gw/mcp"}}}' > "$T/sb/.claude.json"
+  kits run claude-acp
+  c="$T/calls"
+  assert_contains "$c" "create --name claude-acp-my-project --skills off --kit ghcr.io/ricardodantas/sbx-tools/mise:1 ghcr.io/ricardodantas/sbx-tools/claude-acp:1 . "
+  assert_contains "$c" "exec claude-acp-my-project sh -c"
+  assert_eq "$(jq -c '.mcpServers|keys' "$T/sb/.claude.json")" '["docs","remote","sbx-gateway"]'
+  SBX_CLAUDE_ACP_KIT=./local-kit kits run codex-acp --name cx --dry-run > "$T/out" 2>/dev/null
+  assert_contains "$T/out" "'ghcr.io/ricardodantas/sbx-tools/codex-acp:1'"
+  SBX_CODEX_ACP_KIT=./local-kit kits run codex-acp --name cx2 --dry-run > "$T/out" 2>/dev/null
+  assert_contains "$T/out" "'./local-kit'"
+}
+
 test_run_claude_uses_builtin_agent_and_merges_mcp() {
   fake_home; fake_sbx
   mkdir -p "$T/sb"

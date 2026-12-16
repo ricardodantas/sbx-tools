@@ -11,8 +11,9 @@ and how CI enforces them.
    files it adds (binaries, one config file, one script) out of a build
    stage. No package manager, shell or libc comes along. Docker's own
    mixins (`claude-mixin`, `dev-tools`) are built this way.
-2. **One shared base for both templates.** `omp` and `agy` build on the same
-   base image at the same digest, so `sbx` stores and pulls its layers once.
+2. **One shared base for every template.** `omp`, `agy`, `claude-acp` and
+   `codex-acp` build on the same base image at the same digest, so `sbx`
+   stores and pulls its layers once.
    The base is the smallest one that meets the `sbx@1` floor (bash, an
    `agent` user with uid 1000, git, CA certificates). Choosing it is phase 0,
    step 1.
@@ -63,6 +64,8 @@ holds the same numbers.
 | `sbx-tools/mise` (overlay only) | 267 / 260 MB | 350 MB | mise and the baked runtimes |
 | `sbx-tools/agy` (base + overlay) | 154 / 145 MB | 250 MB | base plus the `agy` binary |
 | `sbx-tools/omp` (base + overlay) | 290 / 278 MB | 320 MB | base plus `omp` and `agy` (Claude Code was dropped: about 150 MB) |
+| `sbx-tools/claude-acp` (base + overlay) | 225 / 225 MB | 270 MB | base plus the claude-agent-acp release archive: the adapter and the Claude Code it runs, both Bun single-file builds (not stripped) |
+| `sbx-tools/codex-acp` (base + overlay) | 249 / 249 MB | 300 MB | base plus the codex package (codex, its exec server and `rg`) and the codex-acp adapter compiled with `bun build --compile` (not stripped) |
 
 The shared base counts toward both templates in the table, but on a machine
 that has both it is stored once.

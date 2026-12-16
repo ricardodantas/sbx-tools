@@ -767,7 +767,7 @@ headless command (`acp_checked: false`), or has no live path, or no chat
 
 ### Phase 3: the `claude-acp` and `codex-acp` templates (DL19)
 
-- [ ] **3.1** `templates/claude-acp/` (`claude-acp.yaml` +
+- [x] **3.1** `templates/claude-acp/` (`claude-acp.yaml` +
   `claude-acp.dockerfile`, matching stems, `# syntax=docker/sandbox-kit:3`
   first): the shared base at the omp digest; a build stage downloads the
   claude-agent-acp archive for `TARGETARCH`, checks the `sha256` from the
@@ -778,19 +778,58 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   `shared/policy/`, plus Anthropic's hosts as omp has them). `sbx-launch`
   learns the agent `claude`: Anthropic access, gateway entry, config sync
   with claude's rows. `scripts/sync-shared` after editing `shared/`.
-- [ ] **3.2** `templates/codex-acp/`: the shared base; the official codex
+  **Done.** As planned, pinned to claude-agent-acp 0.118.1 (Agent SDK
+  0.3.347, Claude Code 2.1.347; digests from the release API, no checksum
+  file upstream); `etc/sbx/auth-files` keeps `.claude/.credentials.json`.
+  `sbx-launch`: a subscription binding becomes a credentials file of the
+  proxy's sentinels (unless the sandbox has its own sign-in), an API key
+  binding comes from `agent.env`; onboarding and trust for `/` and the
+  start folder in `~/.claude.json`, `bypassPermissions` in a missing
+  `settings.json`, the `sbx-gateway` entry. `sbx kit validate` ok; built
+  for both platforms into a local registry; `sbx-tools run claude-acp`
+  made a sandbox, and `sbx exec -i dlgp-cacp claude-agent-acp` answered
+  ACP `initialize` (0.118.1, `loadSession: true`), `session/new` (mode
+  `bypassPermissions`) and a prompt ("PONG", `end_turn`) through the
+  proxied subscription. Tests in `tests/sbx-launch.test.sh`
+  (`test_claude_gets_the_subscription_placeholder_and_gateway`,
+  `test_claude_keeps_an_api_key_or_its_own_sign_in`).
+- [x] **3.2** `templates/codex-acp/`: the shared base; the official codex
   release binary for `TARGETARCH`, checked against its published checksum;
   the codex-acp single binary from a CI build stage (`bun build --compile`
   from the pinned tag, P21), with `CODEX_PATH` set in the launcher; `codex`
   and `codex-acp` links to `sbx-agent`; OpenAI's hosts in the network
   policy; sign-in per P22 (proxy, or a kit-managed auth folder, D6).
-- [ ] **3.3** Size: budgets in `scripts/image-size` and the
+  **Done.** codex 0.178.0 from `codex-package-<arch>-unknown-linux-musl`
+  (codex 0.178 refuses to start from the bare binary; digests from
+  `codex-package_SHA256SUMS`); codex-acp 2.16.1 checked out at its pinned
+  commit (the tag must point at it) and compiled with `bun build
+  --compile` on the build platform (oven/bun 1.4.5 by digest); `CODEX_PATH`
+  and `CODEX_HOME` are image `ENV` (a workload's `ENV` reaches the agent;
+  only a mixin's doesn't). OpenAI's hosts in `shared/policy/openai.txt`.
+  Sign-in per P22: the `openai` binding through sbx's proxy, as sbx's codex
+  image does it (`sbx-launch` writes the `sandboxd` model provider with the
+  sentinel token, or exports `OPENAI_API_KEY=proxy-managed` for a key),
+  approval `never`, `danger-full-access`, the start folder trusted, the
+  `sbx-gateway` table. `sbx kit validate` ok; `sbx exec -i dlgp-cxacp
+  codex-acp` answered `initialize` and `session/new`; the prompt reached
+  ChatGPT and came back with the account's usage-limit error (the test
+  account's quota), so sign-in works. Tests
+  `test_codex_gets_the_proxy_provider_trust_and_gateway` (the file parses
+  as TOML, a second start adds nothing) and
+  `test_codex_api_key_binding_uses_the_placeholder_key`.
+- [x] **3.3** Size: budgets in `scripts/image-size` and the
   [image-size.md](image-size.md) table from P23 (estimate: `claude-acp`
   about 250 to 270 MB, the base plus the ~200 MB archive; `codex-acp` to be
   measured). Add both to `ci.yml`'s `image` matrix and to `release.yml`'s
   list of templates (F24). `sbx kit validate ./templates/claude-acp` and
   `./templates/codex-acp`.
-- [ ] **3.4** CLI bookkeeping (F25): `claude-acp` and `codex-acp` in
+  **Done.** Measured 225 / 225 MB (claude-acp) and 249 / 249 MB
+  (codex-acp), zstd 19; budgets 270 and 300 MB in `scripts/image-size`
+  and `docs/image-size.md`; `scripts/image-size` against the local
+  registry passes for both. Both in `ci.yml`'s `image` matrix and in
+  `release.yml` (choice input, `all`, the changed-templates loop). Both
+  kits validate.
+- [x] **3.4** CLI bookkeeping (F25): `claude-acp` and `codex-acp` in
   `stage::TEMPLATES`; rows in `agents::AGENTS` that reuse claude's and
   codex's paths (skills, subagents, rules, MCP file); `init`'s agent list;
   `shell-init` routing; `agent_of_sandbox`. Tests: `cargo test` (the
@@ -798,6 +837,19 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   `tests/sbx-tools.test.sh` (`run claude-acp --dry-run` stages claude's
   config and uses the template's image reference), `tests/sbx-launch.test.sh`
   (Anthropic access for `claude`, `CODEX_PATH` for codex).
+  **Done.** `stage::TEMPLATES` has four entries; `agents::AGENTS` rows
+  `claude-acp` and `codex-acp` (`Entry::Builtin`, claude's and codex's
+  paths: the CLI copies config in with `sbx exec` and merges MCP servers
+  on the host, as for sbx's agents) with the kit image from
+  `run::kit_ref` (`SBX_CLAUDE_ACP_KIT`, `SBX_CODEX_ACP_KIT`); `init` gives
+  them the image but no sync lifecycle; `shell-init` routes them (every
+  agent but `shell`); `mcp::agent_of_sandbox` maps them to `claude` and
+  `codex`. Tests: `cargo test` (rows vs `TEMPLATES`, the agents page,
+  `acp_template_gets_its_image_but_no_sync_lifecycle`, shell-init),
+  `test_run_claude_acp_uses_the_template_image_and_claudes_config` in
+  `tests/sbx-tools.test.sh`, and the four `sbx-launch` tests above.
+  `CODEX_PATH` is the image's `ENV`, not the launcher's, so the codex-acp
+  check above (the adapter ran the image's codex) covers it.
 - [ ] **3.5** The watcher (DL23): `.github/workflows/acp-watch.yml` with
   the logic in a script, proposed `scripts/acp-watch` (bash and `jq`),
   tested by `tests/acp-watch.test.sh` with a fake `gh` and fake downloads:
