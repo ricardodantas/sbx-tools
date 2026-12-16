@@ -1266,20 +1266,52 @@ nothing in this phase changes how an agent starts.
 Mac only, and last. On Linux, or a Mac without Rex for Mac, nothing
 changes: `mode: chat` with no open chat falls back as DL10.
 
-- [ ] **8.1** With `--rex` on the caller's registration (or a setting),
+- [x] **8.1** With `--rex` on the caller's registration (or a setting),
   `mode: chat` with no open chat opens a Rex tab in the `sbx-tools` session
   running `sbx-tools run <agent> <caller's workspace>`, waits for its
   registry entry, then delivers through the relay socket. The agent comes
   from the `AGENTS` allowlist and the workspace from the caller's
   registration; the caller supplies neither as text. On Linux, or with no
   Rex app, it falls back as DL10.
-- [ ] **8.2** Enforce the boundary in code (DL11): every `rex` call goes
+  **Done.** `sbx-tools run --rex` writes `--rex` into the sandbox's
+  registration (`delegation_reg::extra_args`, beside `--ask`). In
+  `try_chat`, `mode: "chat"` with no open chat, on macOS (`cfg!`), with
+  `--rex` and an agent whose row has `chat`, starts the ask on a
+  `ChatTarget::Opening`: its thread opens the tab (`sbx-tools run AGENT
+  <caller's primary workspace>`, label the sandbox name `sbx-tools run`
+  will use), waits up to 3 minutes for that chat's registry entry, then
+  goes on as for an open chat. The question waits for the user's first
+  Enter in the new chat, as every chat does (P6). Elsewhere `mode: "chat"`
+  is refused as before. End to end with real Rex for Mac: a
+  `--caller copilot-e2e-chat --rex` server opened a claude chat in a tab
+  of the `sbx-tools` session (registry in 10 s), the test pressed Enter in
+  it as the user (`rex send-key` from the test, not the server), and
+  claude answered 81 with `answer_delegation`.
+- [x] **8.2** Enforce the boundary in code (DL11): every `rex` call goes
   through one function that accepts only `window new -s <session> ...`,
   `new sbx-tools --window ...` and `ls --json`, with the command after `--`
   being either the log pane or `sbx-tools run`; anything else is refused
   before `rex` runs. Unit test over every argv the server can build.
   Tests with a fake `rex`.
-- [ ] **8.3** Docs in the same change: the delegation guide's chat section
+  **Done.** `rex_allowed` in `mcp.rs`: `ls --json`, `window new -s
+  sbx-tools|session:<id> --focus=false --shell=none LABEL -- CMD` and
+  `new sbx-tools --window LABEL --shell=none -- CMD`, where CMD is the log
+  pane (`REX_PANE`, a `.log` view, its `.done`, this process's pid) or
+  `<this sbx-tools> run AGENT /FOLDER` (an agent with `chat`, an absolute
+  folder without `:`); `rex()` refuses anything else before spawning.
+  `only_the_rex_commands_the_server_builds_are_allowed` builds every pane
+  and tab argv (both session forms and the first-tab form) and checks
+  `send`, `send-key`, `capture`, another script, another session, `shell`,
+  a relative or `:` folder, another binary and a missing `--focus=false`
+  are refused. `test_mode_chat_opens_a_chat_in_a_rex_tab_on_a_mac`: a fake
+  `rex` records its argv and runs the tab's command (the relay in test
+  mode); the question is answered through it; on Linux it checks the
+  refusal and that `rex` never ran. Found while running the suite: the
+  Rex pane tests failed now and then (1 in 6) because on macOS a pipe's
+  close-on-exec flag is set after the pipe is made, so a kept ACP session
+  started by another thread could hold `rex`'s stdout open and `rex()`
+  waited for it; `rex()` now writes rex's output to files (0 in 15 after).
+- [x] **8.3** Docs in the same change: the delegation guide's chat section
   (a new chat opens in a Rex tab on a Mac; what the tab runs; nothing
   changes elsewhere); `reference/cli.md` and `reference/mcp-tools.md` for
   `--rex`; the security boundary from DL11 in the guide; and the Rex
@@ -1287,6 +1319,11 @@ changes: `mode: chat` with no open chat falls back as DL10.
   only adds tabs there, and when two sessions share the name it uses the
   oldest, so users should not name their own session `sbx-tools`); SKILL.md;
   README. Bump `cli/Cargo.toml` to 1.27.0.
+  **Done.** As listed: "A new chat in Rex, on a Mac" in the chat section,
+  a Rex item first in "How it stays contained", the reserved session name
+  beside the panes, `--rex` for `run` and `mcp` in `reference/cli.md`,
+  `mode` in `reference/mcp-tools.md`, SKILL.md, README, the `run` help
+  text, `docs/plan.md` Phase 23.
 
 **Check of today's `--rex` code** (`cli/src/mcp.rs`, CLI 1.21.0): it only
 runs fixed commands. Every call goes through `rex()` (lines 1315 to 1380),

@@ -49,7 +49,7 @@ fails, then tell me what it changed."
 | `timeout_minutes` | `20` (1 to 120) | The task is long, such as a full test run or a refactor |
 | `wait_seconds` | `30` (0 to 40) | `0` to return the run's name at once, such as when starting several tasks side by side |
 | `follow_up` | None: a new task | The next turn of a finished run, in the same agent session, so the agent keeps its context. Give the run's name and the `task`; agent, sandbox and workspace come from that run. Only for a run that went over ACP; the session stays open 10 minutes, and agents that can load a session (all but kiro) continue it after that within the same server |
-| `mode` | `auto`: an open chat of that agent the caller may ask (on the same project, or allowed with `--ask`), else a `dlg-` sandbox | `chat` to ask only in an open chat (refused when none is), `headless` to never use one. An open chat works in its own folder with its own model, so `auto` skips chats when `model` is given, or a `workspace` other than `scratch` or the chat's own folder |
+| `mode` | `auto`: an open chat of that agent the caller may ask (on the same project, or allowed with `--ask`), else a `dlg-` sandbox | `chat` to ask only in an open chat (refused when none is, unless the server has `--rex` on a Mac: then it opens one for the user in a Rex tab), `headless` to never use one. An open chat works in its own folder with its own model, so `auto` skips chats when `model` is given, or a `workspace` other than `scratch` or the chat's own folder |
 
 ```json
 {

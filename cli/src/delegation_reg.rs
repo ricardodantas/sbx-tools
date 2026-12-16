@@ -30,13 +30,25 @@ pub fn name_for(sandbox: &str) -> String {
     format!("{SHARED}-{sandbox}")
 }
 
-/// The server's arguments in that registration: the caller, and each
-/// sandbox given with `sbx-tools run --ask NAME` (DL8) as an allowed one.
-pub fn args_for(sandbox: &str, asks: &[String]) -> Vec<String> {
-    let mut args: Vec<String> = vec!["mcp".into(), "--caller".into(), sandbox.into()];
+/// The server's flags after `--caller` from `sbx-tools run`: each sandbox
+/// given with `--ask NAME` (DL8) as an allowed one, and `--rex` (panes, and
+/// a chat opened for the user in a Rex tab, DL11).
+pub fn extra_args(asks: &[String], rex: bool) -> Vec<String> {
+    let mut extra = Vec::new();
     for a in asks {
-        args.extend(["--allow-sandbox".to_string(), a.clone()]);
+        extra.extend(["--allow-sandbox".to_string(), a.clone()]);
     }
+    if rex {
+        extra.push("--rex".into());
+    }
+    extra
+}
+
+/// The server's arguments in that registration: the caller, then `extra`
+/// (`extra_args`).
+pub fn args_for(sandbox: &str, extra: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = vec!["mcp".into(), "--caller".into(), sandbox.into()];
+    args.extend(extra.iter().cloned());
     args
 }
 
@@ -117,7 +129,7 @@ enum Registration {
     Foreign,
 }
 
-fn judge(found: Option<&[String]>, sandbox: &str, asks: &[String]) -> Registration {
+fn judge(found: Option<&[String]>, sandbox: &str, extra: &[String]) -> Registration {
     let Some(cmd) = found else {
         return Registration::Add;
     };
@@ -129,13 +141,13 @@ fn judge(found: Option<&[String]>, sandbox: &str, asks: &[String]) -> Registrati
         && cmd.get(2).map(String::as_str) == Some("--caller");
     match () {
         _ if !ours => Registration::Foreign,
-        _ if cmd[1..] == args_for(sandbox, asks)[..] => Registration::Keep,
+        _ if cmd[1..] == args_for(sandbox, extra)[..] => Registration::Keep,
         _ => Registration::Add,
     }
 }
 
 /// The `sbx mcp add` command for `sandbox`.
-fn add_command(sandbox: &str, asks: &[String]) -> Result<Vec<String>> {
+fn add_command(sandbox: &str, extra: &[String]) -> Result<Vec<String>> {
     let path = crate::mcp_refresh::command_path()?;
     Ok(vec![
         sbx_bin(),
@@ -145,7 +157,7 @@ fn add_command(sandbox: &str, asks: &[String]) -> Result<Vec<String>> {
         "--command".into(),
         path.to_string_lossy().into_owned(),
         "--args".into(),
-        args_for(sandbox, asks).join(","),
+        args_for(sandbox, extra).join(","),
     ])
 }
 
@@ -163,17 +175,17 @@ fn run_quiet(cmd: &[String]) -> bool {
 /// names it. Returns false when it can't be used (someone else's server
 /// has the name, or `sbx mcp add` failed): the sandbox is then made
 /// without it. A dry run prints the command instead.
-pub fn ensure_registered(sandbox: &str, asks: &[String], dry_run: bool) -> Result<bool> {
+pub fn ensure_registered(sandbox: &str, extra: &[String], dry_run: bool) -> Result<bool> {
     let name = name_for(sandbox);
     if dry_run {
-        let quoted: Vec<String> = add_command(sandbox, asks)?
+        let quoted: Vec<String> = add_command(sandbox, extra)?
             .iter()
             .map(|a| format!("'{a}'"))
             .collect();
         println!("+ {}", quoted.join(" "));
         return Ok(true);
     }
-    match judge(registered_command(&name).as_deref(), sandbox, asks) {
+    match judge(registered_command(&name).as_deref(), sandbox, extra) {
         Registration::Keep => Ok(true),
         Registration::Foreign => {
             crate::log(&format!(
@@ -183,7 +195,7 @@ pub fn ensure_registered(sandbox: &str, asks: &[String], dry_run: bool) -> Resul
             Ok(false)
         }
         Registration::Add => {
-            if run_quiet(&add_command(sandbox, asks)?) {
+            if run_quiet(&add_command(sandbox, extra)?) {
                 Ok(true)
             } else {
                 crate::log(&format!(
@@ -220,10 +232,11 @@ fn loaded_servers(sandbox: &str) -> Option<Vec<String>> {
 /// On re-attach: a sandbox made before delegation was on by default (or
 /// with it off) gets its registration and loads it, once, with one line
 /// saying so. A sandbox that already loads it, or the old shared
-/// registration, is left alone, unless `--ask` names other sandboxes than
-/// its registration has: then it is registered again and loaded again
-/// (registering again makes sbx refuse its tools until it is reloaded, F4).
-pub fn ensure_loaded(sandbox: &str, asks: &[String]) -> Result<()> {
+/// registration, is left alone, unless `--ask` or `--rex` ask for other
+/// flags than its registration has: then it is registered again and loaded
+/// again (registering again makes sbx refuse its tools until it is
+/// reloaded, F4).
+pub fn ensure_loaded(sandbox: &str, extra: &[String]) -> Result<()> {
     let name = name_for(sandbox);
     let loaded = loaded_servers(sandbox).context("sbx inspect failed")?;
     if loaded.iter().any(|s| s == SHARED) {
@@ -231,12 +244,12 @@ pub fn ensure_loaded(sandbox: &str, asks: &[String]) -> Result<()> {
     }
     let has = loaded.contains(&name);
     if has
-        && (asks.is_empty()
-            || judge(registered_command(&name).as_deref(), sandbox, asks) != Registration::Add)
+        && (extra.is_empty()
+            || judge(registered_command(&name).as_deref(), sandbox, extra) != Registration::Add)
     {
         return Ok(());
     }
-    if !ensure_registered(sandbox, asks, false)? {
+    if !ensure_registered(sandbox, extra, false)? {
         return Ok(());
     }
     if has {
@@ -250,8 +263,8 @@ pub fn ensure_loaded(sandbox: &str, asks: &[String]) -> Result<()> {
         ];
         if run_quiet(&reload) {
             crate::log(&format!(
-                "delegation: {sandbox} may now ask {} (--ask)",
-                asks.join(", ")
+                "delegation: registered {name} again with {} and loaded it into {sandbox}",
+                extra.join(" ")
             ));
         } else {
             crate::log(&format!(
@@ -338,8 +351,8 @@ mod tests {
         assert_eq!(judge(Some(&ours), "claude-web", &[]), Registration::Add);
         assert_eq!(judge(None, "claude-app", &[]), Registration::Add);
         // Other --ask names: registered again.
-        let asks = words(&["codex-web"]);
-        assert_eq!(judge(Some(&ours), "claude-app", &asks), Registration::Add);
+        let extra = extra_args(&words(&["codex-web"]), false);
+        assert_eq!(judge(Some(&ours), "claude-app", &extra), Registration::Add);
         let with = words(&[
             "/x/sbx-tools",
             "mcp",
@@ -348,7 +361,7 @@ mod tests {
             "--allow-sandbox",
             "codex-web",
         ]);
-        assert_eq!(judge(Some(&with), "claude-app", &asks), Registration::Keep);
+        assert_eq!(judge(Some(&with), "claude-app", &extra), Registration::Keep);
         let manual = words(&["sbx-tools", "mcp", "--allow-root", "/h/dev"]);
         assert_eq!(
             judge(Some(&manual), "claude-app", &[]),
@@ -369,7 +382,7 @@ mod tests {
             ["mcp", "--caller", "claude-my-app"]
         );
         assert_eq!(
-            args_for("claude-my-app", &words(&["a", "b"])),
+            args_for("claude-my-app", &extra_args(&words(&["a", "b"]), true)),
             [
                 "mcp",
                 "--caller",
@@ -377,7 +390,8 @@ mod tests {
                 "--allow-sandbox",
                 "a",
                 "--allow-sandbox",
-                "b"
+                "b",
+                "--rex"
             ]
         );
         assert_eq!(

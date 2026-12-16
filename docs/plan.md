@@ -1442,6 +1442,17 @@ P17).
   `claude-acp`; codex (both) and opencode showed the question in the chat,
   their turns stopped at the test host's missing sign-ins.
 
+### Phase 23: a chat opened for the user in Rex (CLI 1.27.0)
+
+Plan: [delegation-plan.md](delegation-plan.md), Phase 8 (DL11).
+
+- `sbx-tools run --rex` puts `--rex` in the sandbox's registration. On a
+  Mac, `mode: "chat"` with no open chat then opens one in a tab of Rex's
+  `sbx-tools` session (`sbx-tools run AGENT FOLDER`) and asks it there.
+- Every `rex` call passes `rex_allowed`: `ls --json` and new tabs running
+  the log pane or `sbx-tools run`, nothing that types into or reads a pane.
+- End to end with Rex for Mac: claude opened in a tab, asked, answered.
+
 ## Lessons carried over from `sandbox-dev`
 
 `sandbox-dev` was the first attempt: one big image (Homebrew + mise + every

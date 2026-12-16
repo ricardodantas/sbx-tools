@@ -205,7 +205,10 @@ Inside the calling sandbox, the MCP tools:
    back to you, or pass a question on a second time, is refused: answer
    the question you were asked instead. A chat opened with `--live`
    (claude, codex, opencode) gets the question through the agent's own
-   path instead of typing; nothing changes for you.
+   path instead of typing; nothing changes for you. If your sandbox was
+   started with `--rex` on a Mac, `mode: "chat"` with no chat open opens
+   one for the user in a Rex tab ("Opening a codex chat for the user ...");
+   the question waits there until the user has pressed Enter in it once.
 2. `delegation_result` {name, wait_seconds ≤ 40}: poll until the answer
    comes back. "still working" means call it again (it shows the end of
    the run's transcript). sbx's gateway drops calls that take longer than

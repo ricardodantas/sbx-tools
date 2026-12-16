@@ -92,6 +92,17 @@ test_live_is_parsed_and_explained() {
   assert_not_contains "$T/calls" "--bg"
 }
 
+# --ask and --rex go into the sandbox's own registration, not sbx create.
+test_ask_and_rex_go_into_the_registration() {
+  fake_home; fake_sbx; DELEGATE=1
+  kits run claude --ask codex-api --rex
+  assert_contains "$T/calls" "mcp add sbx-tools-claude-my-project --command $SCRIPT --args mcp,--caller,claude-my-project,--allow-sandbox,codex-api,--rex"
+  assert_not_contains "$T/calls" "create --name claude-my-project --ask"
+  ! grep -q '^create.*--rex' "$T/calls" || fail "--rex reached sbx create"
+  kits run claude --ask dlg-x 2> "$T/err" && fail "a dlg- name was accepted"
+  assert_contains "$T/err" "--ask dlg-x: names starting with dlg- are the sandboxes this server creates itself"
+}
+
 test_run_keeps_a_registration_that_already_works() {
   fake_home; fake_sbx; DELEGATE=1
   # `sbx mcp inspect` reports the same arguments: nothing to register.

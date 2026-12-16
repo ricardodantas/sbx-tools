@@ -183,6 +183,9 @@ pub struct RunArgs {
     /// `--no-chat`: start `sbx run` as before, without the terminal relay
     /// (DL6).
     pub no_chat: bool,
+    /// `--rex`: this sandbox's delegation server shows runs in Rex panes and
+    /// may open a chat for the user in a Rex tab (DL11).
+    pub rex: bool,
     /// `--live` (or `SBX_TOOLS_LIVE=1`): start the agent so a question
     /// reaches this chat through the agent's own mechanism (DL22).
     pub live: bool,
@@ -219,6 +222,7 @@ fn parse(args: &[String]) -> Result<RunArgs> {
             "--no-delegate" => r.no_delegate = true,
             "--no-chat" => r.no_chat = true,
             "--live" => r.live = true,
+            "--rex" => r.rex = true,
             "--ask" => {
                 i += 1;
                 r.ask
@@ -737,7 +741,11 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
         // The sandbox's own delegation server, after the user's own
         // static MCP set (DL1). Registered first: sbx create checks names.
         if delegation_reg::skipped(template, r).is_none()
-            && delegation_reg::ensure_registered(&name, &r.ask, r.dry_run)?
+            && delegation_reg::ensure_registered(
+                &name,
+                &delegation_reg::extra_args(&r.ask, r.rex),
+                r.dry_run,
+            )?
         {
             cmd.extend(delegation_reg::create_flags(&name));
         }
@@ -818,7 +826,8 @@ pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
     if existed
         && !r.dry_run
         && delegation_reg::skipped(template, &r).is_none()
-        && let Err(e) = delegation_reg::ensure_loaded(&name, &r.ask)
+        && let Err(e) =
+            delegation_reg::ensure_loaded(&name, &delegation_reg::extra_args(&r.ask, r.rex))
     {
         crate::log(&format!("delegation: could not check {name}: {e:#}"));
     }

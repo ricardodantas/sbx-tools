@@ -208,6 +208,18 @@ struct Run {
     hint: Option<String>,
 }
 
+/// The chat a question goes to: open already, or to open for the user in a
+/// Rex tab (DL11).
+enum ChatTarget {
+    Open(chat::Chat),
+    Opening {
+        /// The sandbox `sbx-tools run AGENT WORKSPACE` makes or attaches to.
+        name: String,
+        agent: &'static str,
+        workspace: PathBuf,
+    },
+}
+
 /// `delegate`'s `mode` (DL10).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
@@ -1377,7 +1389,28 @@ impl Server {
             &self.sandboxes,
         );
         match found {
-            Some(c) => self.start_chat_ask(c.clone(), task, minutes).map(Some),
+            Some(c) => self
+                .start_chat_ask(ChatTarget::Open(c.clone()), task, minutes)
+                .map(Some),
+            // DL11: on a Mac with Rex, open the chat for the user.
+            None if mode == Mode::Chat
+                && self.rex
+                && sandbox.is_none()
+                && cfg!(target_os = "macos")
+                && let (Some(a), Some(p)) = (agent, primary.as_deref())
+                && let Some(spec) = AGENTS.iter().find(|s| s.name == a && s.chat) =>
+            {
+                let base = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("workspace");
+                let target = ChatTarget::Opening {
+                    name: run::sanitize_name(&format!("{}-{base}", spec.name)),
+                    agent: spec.name,
+                    workspace: p.to_path_buf(),
+                };
+                self.start_chat_ask(target, task, minutes).map(Some)
+            }
             None if mode == Mode::Chat => {
                 let what = match (sandbox, agent) {
                     (Some(s), _) => format!("{s} has no open chat this agent may ask"),
@@ -1397,11 +1430,12 @@ impl Server {
         }
     }
 
-    /// Type the task into chat `c` and wait for `answer_delegation` there,
+    /// Type the task into a chat and wait for `answer_delegation` there,
     /// on a thread of its own: the run is named after the chat's sandbox.
+    /// A chat still `Opening` is opened in a Rex tab first (DL11).
     fn start_chat_ask(
         self: &Arc<Self>,
-        c: chat::Chat,
+        target: ChatTarget,
         task: &str,
         minutes: u64,
     ) -> Result<Started> {
@@ -1415,8 +1449,11 @@ impl Server {
             );
         }
         let dir = asks::dir(&state_dir()?)?;
-        let name = c.sandbox.clone();
-        let agent = agent_spec(&c.agent).map(|a| a.name).ok();
+        let (name, agent) = match &target {
+            ChatTarget::Open(c) => (c.sandbox.clone(), agent_spec(&c.agent).map(|a| a.name).ok()),
+            ChatTarget::Opening { name, agent, .. } => (name.clone(), Some(*agent)),
+        };
+        let opening = matches!(target, ChatTarget::Opening { .. });
         {
             let _host = HostLock::take(&self.state_file)?;
             let at = asks::now();
@@ -1452,7 +1489,13 @@ impl Server {
         self.follows.lock().unwrap().remove(&name);
         let (server, run, ask_id) = (self.clone(), name.clone(), id.clone());
         let spawned = std::thread::Builder::new().spawn(move || {
-            let result = server.run_chat_ask(&c, &ask_id, &message, minutes);
+            let result = match server.chat_for(target, minutes) {
+                Ok(c) => server.run_chat_ask(&c, &ask_id, &message, minutes),
+                Err(e) => {
+                    server.close_ask(&ask_id);
+                    text(format!("{e:#}"), true)
+                }
+            };
             if let Some(r) = server.runs.lock().unwrap().get_mut(&run) {
                 r.result = Some(result);
             }
@@ -1464,16 +1507,75 @@ impl Server {
             bail!("cannot start the task: {e}");
         }
         let agent = agent.unwrap_or("its agent");
+        let message = if opening {
+            format!(
+                "Opening a {agent} chat for the user in a Rex tab ({name}, in the sbx-tools session); the question is \
+                 typed there once the chat is ready and the user has pressed Enter in it once. Call delegation_result \
+                 with name \"{name}\" to get the answer."
+            )
+        } else {
+            format!(
+                "Sent the question to the open {agent} chat in {name}, where the user sees it; {agent} answers \
+                 there. Call delegation_result with name \"{name}\" to get the answer."
+            )
+        };
         Ok(Started {
-            message: text(
-                format!(
-                    "Sent the question to the open {agent} chat in {name}, where the user sees it; {agent} answers \
-                     there. Call delegation_result with name \"{name}\" to get the answer."
-                ),
-                false,
-            ),
+            message: text(message, false),
             name,
         })
+    }
+
+    /// The open chat of `target`: as it is, or opened now in a Rex tab and
+    /// waited for until its relay is up (at most 3 minutes: a new sandbox
+    /// takes a while), within the task's time limit.
+    fn chat_for(&self, target: ChatTarget, minutes: u64) -> Result<chat::Chat> {
+        let (name, agent, workspace) = match target {
+            ChatTarget::Open(c) => return Ok(c),
+            ChatTarget::Opening {
+                name,
+                agent,
+                workspace,
+            } => (name, agent, workspace),
+        };
+        let pane = RexPane {
+            name: name.clone(),
+            what: TabCommand::Chat {
+                exe: crate::mcp_refresh::command_path()?,
+                agent,
+                workspace,
+            },
+        };
+        pane.open().map_err(|f| {
+            anyhow!(
+                "Rex could not open a {agent} chat for the user: {}",
+                f.note()
+            )
+        })?;
+        let deadline = Instant::now() + time_limit(minutes).min(Duration::from_secs(180));
+        let primary = self
+            .caller_roots()
+            .ok()
+            .flatten()
+            .and_then(|c| c.primary.clone());
+        loop {
+            if let Some(c) = chat::chats().into_iter().find(|c| {
+                c.sandbox == name
+                    && may_ask(
+                        c,
+                        self.caller.as_deref(),
+                        primary.as_deref(),
+                        &self.sandboxes,
+                    )
+            }) {
+                return Ok(c);
+            }
+            if Instant::now() >= deadline {
+                bail!(
+                    "the {agent} chat opened in Rex ({name}) wasn't ready in time; once it is, ask again"
+                );
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
     }
 
     /// Mark ask `id` closed (timed out, or its chat ended), unless it was
@@ -2420,8 +2522,10 @@ impl Server {
         let _ = std::fs::remove_file(&done);
         let pane = RexPane {
             name: name.to_string(),
-            view: view.to_path_buf(),
-            done,
+            what: TabCommand::Log {
+                view: view.to_path_buf(),
+                done,
+            },
         };
         let sink = sink.clone();
         let (finished, rx) = std::sync::mpsc::channel::<()>();
@@ -2616,12 +2720,25 @@ const REX_WAIT: Duration = Duration::from_secs(15);
 /// together in one server make it once.
 static REX_SESSION_LOCK: Mutex<()> = Mutex::new(());
 
-/// A run's Rex pane: a tab named for the sandbox in the `sbx-tools`
-/// session, opened without taking focus, that runs `REX_PANE`.
+/// What a Rex tab runs: a run's log pane, or a chat opened for the user
+/// (DL11). Nothing else: `rex_allowed` refuses any other command.
+enum TabCommand {
+    /// `REX_PANE`, following the log view `view` until `done` exists.
+    Log { view: PathBuf, done: PathBuf },
+    /// `sbx-tools run AGENT WORKSPACE`: the agent from `AGENTS`, the
+    /// workspace from the caller's own registration.
+    Chat {
+        exe: PathBuf,
+        agent: &'static str,
+        workspace: PathBuf,
+    },
+}
+
+/// A Rex tab named `name` in the `sbx-tools` session, opened without
+/// taking focus.
 struct RexPane {
     name: String,
-    view: PathBuf,
-    done: PathBuf,
+    what: TabCommand,
 }
 
 impl RexPane {
@@ -2671,14 +2788,91 @@ impl RexPane {
     }
 
     fn command(&self) -> Vec<OsString> {
-        let mut args: Vec<OsString> = ["--", "/bin/sh", "-c", REX_PANE, "sh"]
-            .into_iter()
-            .map(OsString::from)
-            .collect();
-        args.push(self.view.clone().into());
-        args.push(self.done.clone().into());
-        args.push(std::process::id().to_string().into());
-        args
+        match &self.what {
+            TabCommand::Log { view, done } => {
+                let mut args: Vec<OsString> = ["--", "/bin/sh", "-c", REX_PANE, "sh"]
+                    .into_iter()
+                    .map(OsString::from)
+                    .collect();
+                args.push(view.clone().into());
+                args.push(done.clone().into());
+                args.push(std::process::id().to_string().into());
+                args
+            }
+            TabCommand::Chat {
+                exe,
+                agent,
+                workspace,
+            } => vec![
+                "--".into(),
+                exe.clone().into(),
+                "run".into(),
+                (*agent).into(),
+                workspace.clone().into(),
+            ],
+        }
+    }
+}
+
+/// The only `rex` commands this server runs (DL11): `ls --json`, and a new
+/// tab (`window new -s SESSION ...`, or `new sbx-tools --window ...` for the
+/// session's first) running the log pane or `sbx-tools run AGENT WORKSPACE`.
+/// Never `send`, `send-key`, `capture` or anything that reads or types into
+/// a pane.
+fn rex_allowed(args: &[OsString]) -> bool {
+    let Some(w) = args
+        .iter()
+        .map(|a| a.to_str())
+        .collect::<Option<Vec<&str>>>()
+    else {
+        return false;
+    };
+    let label_ok = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && l.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && l.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    };
+    let session_ok = |s: &str| {
+        s == REX_SESSION
+            || s.strip_prefix("session:").is_some_and(|id| {
+                !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+            })
+    };
+    let command_ok = |cmd: &[&str]| match cmd {
+        ["/bin/sh", "-c", script, "sh", view, done, pid] => {
+            *script == REX_PANE
+                && view.starts_with('/')
+                && view.ends_with(".log")
+                && Path::new(done) == Path::new(view).with_extension("done")
+                && *pid == std::process::id().to_string()
+        }
+        [exe, "run", agent, ws] => {
+            crate::mcp_refresh::command_path().is_ok_and(|p| p == Path::new(exe))
+                && AGENTS.iter().any(|a| a.name == *agent && a.chat)
+                && ws.starts_with('/')
+                && !ws.contains(':')
+        }
+        _ => false,
+    };
+    match w.as_slice() {
+        ["ls", "--json"] => true,
+        [
+            "window",
+            "new",
+            "-s",
+            s,
+            "--focus=false",
+            "--shell=none",
+            label,
+            "--",
+            cmd @ ..,
+        ] => session_ok(s) && label_ok(label) && command_ok(cmd),
+        ["new", s, "--window", label, "--shell=none", "--", cmd @ ..] => {
+            *s == REX_SESSION && label_ok(label) && command_ok(cmd)
+        }
+        _ => false,
     }
 }
 
@@ -2715,43 +2909,77 @@ impl RexFailure {
 /// Longest `rex:` note in a run's log, in characters.
 const NOTE_CHARS: usize = 300;
 
-/// Run `rex ARGS` and return its stdout, waiting at most `REX_WAIT`.
+/// Run `rex ARGS`, when `rex_allowed` lets it, and return its stdout,
+/// waiting at most `REX_WAIT`.
 fn rex(args: &[OsString]) -> Result<String, RexFailure> {
-    let mut child = Command::new("rex")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| RexFailure {
+    if !rex_allowed(args) {
+        return Err(RexFailure {
             code: None,
-            message: if e.kind() == std::io::ErrorKind::NotFound {
-                "not found on PATH".to_string()
-            } else {
-                format!("cannot run: {e}")
-            },
-        })?;
-    let read = |src: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut src) = src {
-                let _ = src.read_to_end(&mut buf);
-            }
-            String::from_utf8_lossy(&buf).into_owned()
-        })
+            message: "refused: not a rex command this server runs".to_string(),
+        });
+    }
+    // Its output goes to files, not pipes: on macOS a pipe's close-on-exec
+    // flag is set after it is made, so a process another thread starts in
+    // that moment (a kept ACP session) can hold the write end, and reading
+    // the pipe to its end would wait for that process.
+    let capture = || -> std::io::Result<(PathBuf, std::fs::File)> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "sbx-tools-rex-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        Ok((path, file))
     };
-    let stdout = read(
-        child
-            .stdout
-            .take()
-            .map(|s| Box::new(s) as Box<dyn Read + Send>),
-    );
-    let stderr = read(
-        child
-            .stderr
-            .take()
-            .map(|s| Box::new(s) as Box<dyn Read + Send>),
-    );
+    let cannot = |e: std::io::Error| RexFailure {
+        code: None,
+        message: format!("cannot run: {e}"),
+    };
+    let (out_path, mut out) = capture().map_err(cannot)?;
+    let (err_path, mut err) = match capture() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_file(&out_path);
+            return Err(cannot(e));
+        }
+    };
+    let read_back = |f: &mut std::fs::File, path: &Path| {
+        let mut buf = Vec::new();
+        let _ = f
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| f.read_to_end(&mut buf));
+        let _ = std::fs::remove_file(path);
+        String::from_utf8_lossy(&buf).into_owned()
+    };
+    let spawned = match (out.try_clone(), err.try_clone()) {
+        (Ok(o), Ok(e)) => Command::new("rex")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(o)
+            .stderr(e)
+            .spawn(),
+        (Err(e), _) | (_, Err(e)) => Err(e),
+    };
+    let mut child = match spawned {
+        Ok(c) => c,
+        Err(e) => {
+            read_back(&mut out, &out_path);
+            read_back(&mut err, &err_path);
+            return Err(RexFailure {
+                code: None,
+                message: if e.kind() == std::io::ErrorKind::NotFound {
+                    "not found on PATH".to_string()
+                } else {
+                    format!("cannot run: {e}")
+                },
+            });
+        }
+    };
     let deadline = Instant::now() + REX_WAIT;
     let status = loop {
         match child.try_wait() {
@@ -2767,8 +2995,8 @@ fn rex(args: &[OsString]) -> Result<String, RexFailure> {
         }
     };
     let (stdout, stderr) = (
-        stdout.join().unwrap_or_default(),
-        stderr.join().unwrap_or_default(),
+        read_back(&mut out, &out_path),
+        read_back(&mut err, &err_path),
     );
     match status {
         Some(s) if s.success() => Ok(stdout),
@@ -3314,12 +3542,183 @@ mod tests {
         assert_eq!(oldest_session("Error: nope", "sbx-tools"), None);
     }
 
+    /// Every argv the server builds for `rex` passes the allowlist, and
+    /// nothing else does (DL11).
+    #[test]
+    fn only_the_rex_commands_the_server_builds_are_allowed() {
+        let exe = crate::mcp_refresh::command_path().unwrap();
+        let panes = [
+            RexPane {
+                name: "dlg-omp-proj".into(),
+                what: TabCommand::Log {
+                    view: "/c/delegations/dlg-omp-proj.rex.log".into(),
+                    done: "/c/delegations/dlg-omp-proj.rex.done".into(),
+                },
+            },
+            RexPane {
+                name: "codex-proj".into(),
+                what: TabCommand::Chat {
+                    exe: exe.clone(),
+                    agent: "codex",
+                    workspace: "/srv/dev/proj".into(),
+                },
+            },
+        ];
+        for p in &panes {
+            for args in [
+                p.window_in(REX_SESSION),
+                p.window_in("session:01a2-0001"),
+                p.new_session(),
+            ] {
+                assert!(rex_allowed(&args), "{args:?}");
+            }
+        }
+        assert!(rex_allowed(&["ls".into(), "--json".into()]));
+        let os = |w: &[&str]| -> Vec<OsString> { w.iter().map(OsString::from).collect() };
+        let e = exe.to_str().unwrap();
+        for bad in [
+            os(&["send", "-b", "x", "rm -rf ~"]),
+            os(&["send-key", "-b", "x", "enter"]),
+            os(&["capture", "-b", "x"]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "sbx-tools",
+                "--focus=false",
+                "--shell=none",
+                "t",
+                "--",
+                "/bin/sh",
+                "-c",
+                "id",
+            ]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "work",
+                "--focus=false",
+                "--shell=none",
+                "t",
+                "--",
+                e,
+                "run",
+                "codex",
+                "/w",
+            ]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "sbx-tools",
+                "--focus=false",
+                "--shell=none",
+                "t",
+                "--",
+                e,
+                "run",
+                "shell",
+                "/w",
+            ]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "sbx-tools",
+                "--focus=false",
+                "--shell=none",
+                "t",
+                "--",
+                e,
+                "run",
+                "codex",
+                "w",
+            ]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "sbx-tools",
+                "--focus=false",
+                "--shell=none",
+                "t",
+                "--",
+                e,
+                "run",
+                "codex",
+                "/w:/x",
+            ]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "sbx-tools",
+                "--focus=false",
+                "--shell=none",
+                "t",
+                "--",
+                "/usr/bin/env",
+                "run",
+                "codex",
+                "/w",
+            ]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "sbx-tools",
+                "--focus=false",
+                "--shell=none",
+                "--bad",
+                "--",
+                e,
+                "run",
+                "codex",
+                "/w",
+            ]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "sbx-tools",
+                "--shell=none",
+                "t",
+                "--",
+                e,
+                "run",
+                "codex",
+                "/w",
+            ]),
+            os(&[
+                "new",
+                "other",
+                "--window",
+                "t",
+                "--shell=none",
+                "--",
+                e,
+                "run",
+                "codex",
+                "/w",
+            ]),
+        ] {
+            assert!(!rex_allowed(&bad), "{bad:?}");
+        }
+        // rex() refuses before running anything.
+        let refused = rex(&os(&["capture", "-b", "x"])).unwrap_err();
+        assert_eq!(refused.code, None);
+        assert!(refused.message.starts_with("refused"));
+    }
+
     #[test]
     fn rex_pane_args_open_a_named_tab_without_focus() {
         let pane = RexPane {
             name: "dlg-omp-proj".into(),
-            view: "/v.rex.log".into(),
-            done: "/v.rex.done".into(),
+            what: TabCommand::Log {
+                view: "/v.rex.log".into(),
+                done: "/v.rex.done".into(),
+            },
         };
         let args = pane.window_in("sbx-tools");
         let words: Vec<&str> = args.iter().map(|a| a.to_str().unwrap()).collect();

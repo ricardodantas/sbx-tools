@@ -51,7 +51,8 @@ enum Cmd {
     /// other agent's question is typed into this chat; also
     /// SBX_TOOLS_CHAT=0), --ask NAME (this agent may also ask sandbox NAME's
     /// chat), --live (claude, codex, opencode: questions reach the chat
-    /// through the agent's own path; also SBX_TOOLS_LIVE=1), --name NAME,
+    /// through the agent's own path; also SBX_TOOLS_LIVE=1), --rex (runs in
+    /// Rex panes; on a Mac, a missing chat opens in a Rex tab), --name NAME,
     /// --dry-run. Every other flag goes
     /// to `sbx create`; plain
     /// arguments are workspace paths (PATH[:TARGET][:ro]); arguments after

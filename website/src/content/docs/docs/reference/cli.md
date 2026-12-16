@@ -54,7 +54,7 @@ $ SBX_OMP_KIT=ghcr.io/ricardodantas/sbx-tools/omp:1.2.0 sbx-tools run omp --name
 ## sbx-tools run
 
 ```console
-$ sbx-tools run AGENT [--name NAME] [--with-credentials] [--sync LIST] [--no-sync] [--no-mise] [--no-delegate] [--no-chat] [--ask NAME]... [--live] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
+$ sbx-tools run AGENT [--name NAME] [--with-credentials] [--sync LIST] [--no-sync] [--no-mise] [--no-delegate] [--no-chat] [--ask NAME]... [--live] [--rex] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
 ```
 
 Use it to work in a project with an agent in a sandbox that has your host
@@ -104,6 +104,7 @@ skipped.
 | `--no-chat` | Off: for omp, agy, claude, codex and copilot in a terminal, `sbx run` runs on a pseudo-terminal sbx-tools owns, so other agents' questions can be typed into this chat ([how](/docs/guides/delegation/#follow-it-in-a-chat)) | You want `sbx run` started exactly as before, or nothing typed into this chat. `SBX_TOOLS_CHAT=0` does the same for every run |
 | `--ask NAME` | Off: this sandbox's agent may ask open chats on the same project only | This agent should also ask sandbox `NAME`, a chat on another project (repeat the flag for more). It becomes `--allow-sandbox NAME` in this sandbox's delegation server, so with no chat of `NAME` open, a task runs in that sandbox headless. On an existing sandbox it registers the server again and reloads it |
 | `--live` | Off: other agents' questions are typed into this chat | For claude (and claude-acp), codex (and codex-acp) and opencode: a question reaches this chat through the agent's own way in instead of being typed ([what it changes](/docs/guides/delegation/#live-paths-with---live)). Other agents print one line and keep the typing. `SBX_TOOLS_LIVE=1` does the same for every run |
+| `--rex` | Off | You want this sandbox's delegated runs in Rex panes, and, on a Mac with Rex for Mac, a `delegate` with `mode` `chat` to open a missing chat for you in a Rex tab ([how](/docs/guides/delegation/#follow-it-in-a-chat)). It becomes `--rex` in the sandbox's delegation server; on an existing sandbox it registers the server again and reloads it |
 | `--dry-run` | Off | You want to see the `sbx` commands (name, kits, mounts) before anything is created. It still copies your config, and says how much (files, folders and MiB, against the 20,000 and 256 MiB a stage may copy), but runs no host program (`omp auth export`) |
 
 `--no-op-token` is still accepted so old scripts keep working, and
@@ -370,7 +371,7 @@ $ sbx mcp load sbx-tools --sandbox omp-my-project
 | `--caller SANDBOX` | None | Set by [`run`](#sbx-tools-run) in each sandbox's own registration, `sbx-tools-<SANDBOX>`; you rarely give it yourself. The server reads `SANDBOX`'s workspaces with `sbx inspect`: a task without `workspace` works in its primary one, and may use its writable ones |
 | `--allow-root DIR` | None: every delegation gets an empty scratch folder (without `--caller`) | Delegated agents should work on your projects. They may use any folder inside `DIR`. Repeatable |
 | `--allow-sandbox NAME` | None: `delegate` refuses a `sandbox` argument | Tasks may run in `NAME`, a sandbox you made, when the caller names it, with that sandbox's agent, config, sign-ins and MCP servers. Names starting with `dlg-` are refused. Repeatable |
-| `--rex` | Off | You want to watch each delegated run in a Rex pane: a tab named for the sandbox in the Rex session `sbx-tools`, made on first use, opened without taking focus. Shows in Rex for Mac; on Linux, where Rex is only a server, only in a Rex app connected to that server. Needs `rex` on `PATH`; if no pane opens, the run's log has a `rex:` line saying why and runs still work |
+| `--rex` | Off | You want to watch each delegated run in a Rex pane: a tab named for the sandbox in the Rex session `sbx-tools` (reserved for sbx-tools), made on first use, opened without taking focus. Shows in Rex for Mac; on Linux, where Rex is only a server, only in a Rex app connected to that server. Needs `rex` on `PATH`; if no pane opens, the run's log has a `rex:` line saying why and runs still work. With `--caller`, on a Mac, `mode: "chat"` with no open chat also opens one for the user in a Rex tab |
 
 `--args` takes the server's arguments as one comma-separated list:
 

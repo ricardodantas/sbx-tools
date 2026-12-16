@@ -435,8 +435,11 @@ quiet, only printable text, one question at a time; `--no-chat` (or
 `SBX_TOOLS_CHAT=0`) turns it off, and `--ask NAME` lets an agent ask a chat
 on another project. `--live` (claude, codex, opencode) hands the question
 to the agent's own way in (`claude --resume`, `codex queue`,
-`opencode run --session`) instead of typing it. With no chat open, the
-task runs in a sandbox of its own, as below.
+`opencode run --session`) instead of typing it. On a Mac with Rex,
+`sbx run claude --rex` lets claude open a missing chat for you in a Rex
+tab (`mode: "chat"`); the server only ever opens tabs there, never types
+into or reads one. With no chat open, the task runs in a sandbox of its
+own, as below.
 
 omp, agy, claude, codex and copilot run over
 [ACP](https://agentclientprotocol.com) (claude and codex in this project's
