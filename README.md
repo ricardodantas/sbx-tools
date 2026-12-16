@@ -329,6 +329,24 @@ bindings:
 
 Or sign in inside omp with `/login anthropic`.
 
+### Run omp or agy with `sbx exec`
+
+Open another session in a running sandbox, or run one task headless. The
+name is `<agent>-<folder>` (`sbx ls` lists them):
+
+```console
+$ sbx exec -it omp-myproject omp                         # another session (-it for the TUI)
+$ sbx exec omp-myproject omp -p "fix the failing test"   # one task
+$ sbx exec omp-myproject env SBX_LAUNCH_SYNC=always omp  # copy your config in again first
+```
+
+`omp` and `agy` get the same config, MCP servers and sign-ins as with
+`sbx run`; the config is copied in once per sandbox start. This needs a
+sandbox made from the omp or agy image 1.7.0 or later. In an older one,
+run `sbx exec -it NAME sbx-launch omp`, or `sbx rm` it and
+`sbx run omp --pull always`. More in
+[Running agents](https://sbxtools.dev/docs/guides/running-agents/#run-omp-or-agy-with-sbx-exec).
+
 ### Project environments (`sbxenv.yaml`)
 
 `sbx-tools init` writes an
