@@ -42,6 +42,7 @@ reasons below applies.
 | `SBX_TOOLS_SYNC` | `skills,agents,mcp` | You want another default for `run --sync`, for example `skills,agents,mcp,rules`. `--sync` and `--no-sync` win over it |
 | `SBX_TOOLS_DELEGATE` | Unset: every new sandbox can [delegate](/docs/guides/delegation/) | `0` turns delegation off for every `run`, like `--no-delegate` |
 | `SBX_TOOLS_CHAT` | Unset: a chat of omp, agy, claude, codex or copilot can take questions from other agents ([how](/docs/guides/delegation/#follow-it-in-a-chat)) | `0` starts `sbx run` as before for every `run`, like `--no-chat` |
+| `SBX_TOOLS_LIVE` | Unset | `1` does what `--live` does, for every `run` |
 | `XDG_CACHE_HOME` | `$HOME/.cache` | You keep caches elsewhere. Staged config goes to `$XDG_CACHE_HOME/sbx-tools/<sandbox>/`, delegation state to `$XDG_CACHE_HOME/sbx-tools/delegations/` |
 
 A new image only reaches a new sandbox, so give a pinned run its own name:
@@ -53,7 +54,7 @@ $ SBX_OMP_KIT=ghcr.io/ricardodantas/sbx-tools/omp:1.2.0 sbx-tools run omp --name
 ## sbx-tools run
 
 ```console
-$ sbx-tools run AGENT [--name NAME] [--with-credentials] [--sync LIST] [--no-sync] [--no-mise] [--no-delegate] [--no-chat] [--ask NAME]... [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
+$ sbx-tools run AGENT [--name NAME] [--with-credentials] [--sync LIST] [--no-sync] [--no-mise] [--no-delegate] [--no-chat] [--ask NAME]... [--live] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
 ```
 
 Use it to work in a project with an agent in a sandbox that has your host
@@ -102,6 +103,7 @@ skipped.
 | `--no-delegate` | Off: the sandbox gets its own delegation server, `sbx-tools-<sandbox>`, registered with sbx and loaded with `--static-mcp` ([how](/docs/guides/delegation/#how-its-set-up)) | The agent shouldn't hand tasks to other agents, or you load MCP servers in sbx's dynamic mode. Applies only when the sandbox is created; `SBX_TOOLS_DELEGATE=0` does the same for every run |
 | `--no-chat` | Off: for omp, agy, claude, codex and copilot in a terminal, `sbx run` runs on a pseudo-terminal sbx-tools owns, so other agents' questions can be typed into this chat ([how](/docs/guides/delegation/#follow-it-in-a-chat)) | You want `sbx run` started exactly as before, or nothing typed into this chat. `SBX_TOOLS_CHAT=0` does the same for every run |
 | `--ask NAME` | Off: this sandbox's agent may ask open chats on the same project only | This agent should also ask sandbox `NAME`, a chat on another project (repeat the flag for more). It becomes `--allow-sandbox NAME` in this sandbox's delegation server, so with no chat of `NAME` open, a task runs in that sandbox headless. On an existing sandbox it registers the server again and reloads it |
+| `--live` | Off: other agents' questions are typed into this chat | For claude (and claude-acp), codex (and codex-acp) and opencode: a question reaches this chat through the agent's own way in instead of being typed ([what it changes](/docs/guides/delegation/#live-paths-with---live)). Other agents print one line and keep the typing. `SBX_TOOLS_LIVE=1` does the same for every run |
 | `--dry-run` | Off | You want to see the `sbx` commands (name, kits, mounts) before anything is created. It still copies your config, and says how much (files, folders and MiB, against the 20,000 and 256 MiB a stage may copy), but runs no host program (`omp auth export`) |
 
 `--no-op-token` is still accepted so old scripts keep working, and

@@ -9,6 +9,7 @@ mod chat;
 mod delegation_reg;
 mod host_mcp;
 mod init;
+mod live;
 mod mcp;
 mod mcp_common;
 mod mcp_refresh;
@@ -46,7 +47,12 @@ enum Cmd {
     /// rules, or none; default skills,agents,mcp or SBX_TOOLS_SYNC),
     /// --no-sync (same as --sync none), --no-mise (leave the mise kit out),
     /// --no-delegate (no delegation server of its own; also
-    /// SBX_TOOLS_DELEGATE=0), --name NAME, --dry-run. Every other flag goes
+    /// SBX_TOOLS_DELEGATE=0), --no-chat (start sbx run as before, so no
+    /// other agent's question is typed into this chat; also
+    /// SBX_TOOLS_CHAT=0), --ask NAME (this agent may also ask sandbox NAME's
+    /// chat), --live (claude, codex, opencode: questions reach the chat
+    /// through the agent's own path; also SBX_TOOLS_LIVE=1), --name NAME,
+    /// --dry-run. Every other flag goes
     /// to `sbx create`; plain
     /// arguments are workspace paths (PATH[:TARGET][:ro]); arguments after
     /// `--` go to the agent.

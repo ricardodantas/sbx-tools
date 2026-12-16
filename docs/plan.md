@@ -1428,6 +1428,20 @@ DL15).
 - End to end with real claude and copilot chats: questions both ways, a
   cycle refused, a question held while the user typed.
 
+### Phase 22: live paths with `--live` (CLI 1.26.0)
+
+Plan: [delegation-plan.md](delegation-plan.md), Phase 7 (DL22, P15 to
+P17).
+
+- `cli/src/live.rs`: with `sbx-tools run --live` (or `SBX_TOOLS_LIVE=1`) a
+  question reaches the open chat through the agent's own path: `claude
+  --resume` into a background session the chat attaches to, `codex queue`
+  on the open thread, `opencode run --session` on the newest session; the
+  relay types it when that fails. Without `--live` nothing changes.
+- End to end: claude answered over its path in sbx's image and in
+  `claude-acp`; codex (both) and opencode showed the question in the chat,
+  their turns stopped at the test host's missing sign-ins.
+
 ## Lessons carried over from `sandbox-dev`
 
 `sandbox-dev` was the first attempt: one big image (Homebrew + mise + every

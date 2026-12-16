@@ -448,8 +448,9 @@ When you have the answer, call the answer_delegation tool with id "7f3a…" and 
 codex works on it there, where you can watch, scroll or step in, then
 calls `answer_delegation`, and claude carries on with the answer in
 terminal 2. This works for omp, agy, claude, codex and copilot, in any
-terminal on macOS and Linux; the other agents always run in a sandbox of
-their own.
+terminal on macOS and Linux, and for opencode opened with
+[`--live`](#live-paths-with---live); with the other agents a question
+always runs in a sandbox of their own.
 
 - **How it gets in.** `sbx-tools run` starts `sbx run` on a
   pseudo-terminal it owns and passes your keys and the screen through
@@ -481,6 +482,24 @@ their own.
 
 With no chat open, the task runs in a sandbox of its own, as described
 next, and the answer ends with how to open one for the next question.
+
+### Live paths with `--live`
+
+Three agents can take a message into an open chat their own way, without
+the relay typing it. `sbx run AGENT --live` (or `SBX_TOOLS_LIVE=1`) uses
+that way, and falls back to typing when it fails. It is optional: without
+it these agents start exactly as before and get questions typed in.
+
+| Agent | What `--live` changes | How a question arrives |
+| --- | --- | --- |
+| claude (and claude-acp) | The chat starts a background session (`claude --bg`, with a first prompt that asks it to reply "ready") and attaches to it, so `/exit` leaves that session running in the sandbox | `claude --resume <session> "<question>"` joins it; it waits while claude is waiting on you |
+| codex (and codex-acp) | Nothing: codex's TUI already runs on its app-server | `codex queue --thread <open thread> --message "<question>" --resume` |
+| opencode | Nothing: the TUI already shares opencode's background service | `opencode run --session <newest session> "<question>"` |
+
+The question is the same text, sanitised the same way, passed as one
+argument; the agent still answers with `answer_delegation`. A failed
+delivery (no open thread yet, a session that ended) types the question
+in instead, and the run's log says why.
 
 ## How a delegated agent runs
 

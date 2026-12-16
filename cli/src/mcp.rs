@@ -1527,28 +1527,57 @@ impl Server {
                 false,
             )
         };
-        let mut delivery = match chat::send(c, id, message) {
-            Ok(d) => d,
-            Err(e) => {
-                self.close_ask(id);
-                note(&format!("failed: {e:#}"));
-                return text(
-                    format!(
-                        "{e:#}; the chat may have just ended. Ask again, or pass mode \"headless\""
-                    ),
-                    true,
-                );
+        let deadline = Instant::now() + time_limit(minutes);
+        // --live (DL22): the agent's own path first, the relay if it fails.
+        let mut live_child = None;
+        let mut live = false;
+        if c.path != "relay" {
+            match crate::live::deliver(c, message, deadline) {
+                Ok(child) => {
+                    note(&format!("delivered through {}'s own path (--live)", c.path));
+                    live_child = child;
+                    live = true;
+                }
+                Err(e) => note(&format!(
+                    "{} path failed ({e:#}); typing it into the chat instead",
+                    c.path
+                )),
+            }
+        }
+        // Ends a live delivery's own process (opencode's turn) once done.
+        let end_live = |child: &mut Option<Child>| {
+            if let Some(mut ch) = child.take() {
+                let _ = ch.kill();
+                let _ = ch.wait();
             }
         };
-        let deadline = Instant::now() + time_limit(minutes);
+        let mut delivery = if live {
+            None
+        } else {
+            match chat::send(c, id, message) {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    self.close_ask(id);
+                    note(&format!("failed: {e:#}"));
+                    return text(
+                        format!(
+                            "{e:#}; the chat may have just ended. Ask again, or pass mode \"headless\""
+                        ),
+                        true,
+                    );
+                }
+            }
+        };
         let mut typed = false;
         loop {
             if let Some(a) = answered() {
                 note(&format!("answer:\n{a}"));
+                end_live(&mut live_child);
                 return reply(a);
             }
             if Instant::now() >= deadline {
                 self.close_ask(id);
+                end_live(&mut live_child);
                 note("no answer before the time limit");
                 let typed_note = if typed {
                     " It was typed but not sent: the user needs to press Enter in that chat."
@@ -1560,6 +1589,10 @@ impl Server {
                     true,
                 );
             }
+            let Some(delivery) = delivery.as_mut() else {
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            };
             match delivery.next(Duration::from_secs(1)) {
                 None => {}
                 Some(chat::Status::Queued) => note("queued: waiting for the chat to be quiet"),
@@ -2966,6 +2999,7 @@ mod tests {
             agent: agent.into(),
             workspace: Some(ws.into()),
             path: "relay".into(),
+            session: None,
             answers,
             pid: 1,
             socket: PathBuf::from("/x"),

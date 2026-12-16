@@ -124,21 +124,23 @@ v0.56.0):
 How each agent runs a delegated task (sbx-tools 1.24,
 [how it works](/docs/guides/delegation/#how-a-delegated-agent-runs)), and
 whether its chat takes questions from other agents (1.25,
-[Follow it in a chat](/docs/guides/delegation/#follow-it-in-a-chat)):
+[Follow it in a chat](/docs/guides/delegation/#follow-it-in-a-chat)), and
+its live path with `--live` (1.26,
+[Live paths](/docs/guides/delegation/#live-paths-with---live)):
 
-| `agent` | ACP command | Runs over | Checked end to end | Chat |
-| --- | --- | --- | --- | --- |
-| `omp` | `sbx-launch omp acp` | ACP | Answered, and answered a follow-up in the same session | Yes: a typed question arrives as one message, and omp answered with `answer_delegation` 5 times out of 5 |
-| `agy` | `sbx-launch agy acp` | ACP | Answered, and answered a follow-up | Yes, as omp; agy asks before it calls an MCP tool even in auto mode, so pick "always allow" for `answer_delegation` |
-| `claude` | `claude-agent-acp`, in a `claude-acp` sandbox | ACP | Answered, and answered a follow-up | Yes: asked copilot's chat and got its answer; answered copilot's question in its own chat |
-| `codex` | `codex-acp`, in a `codex-acp` sandbox | ACP | Session opened and the prompt reached ChatGPT; the test account's usage limit answered | Yes: a typed question arrives as one message; answering not checked (usage limit) |
-| `copilot` | `copilot --acp --stdio` | ACP | Answered, and answered a follow-up | Yes: answered claude's questions in its chat and asked claude's chat; a question waited while the user typed, and arrived after they cleared the prompt |
-| `cursor` | `cursor-agent acp` | headless | ACP answers `initialize`; not signed in | No: starts as before |
-| `devin` | `devin acp` | headless | Not signed in: prints a sign-in prompt instead of ACP | No: starts as before |
-| `docker-agent` | `docker-agent serve acp` | headless | ACP session opens; no model provider key | No: starts as before |
-| `droid` | `droid exec --output-format acp` | headless | ACP answers `initialize`; not signed in | No: starts as before |
-| `kiro` | `kiro-cli acp --trust-all-tools` | headless | ACP answers `initialize`; not signed in | No: starts as before |
-| `opencode` | `opencode acp` | headless | ACP session opens; no model provider key | No: starts as before |
+| `agent` | ACP command | Runs over | Checked end to end | Chat | Live path (`--live`) |
+| --- | --- | --- | --- | --- | --- |
+| `omp` | `sbx-launch omp acp` | ACP | Answered, and answered a follow-up in the same session | Yes: a typed question arrives as one message, and omp answered with `answer_delegation` 5 times out of 5 | None: typed |
+| `agy` | `sbx-launch agy acp` | ACP | Answered, and answered a follow-up | Yes, as omp; agy asks before it calls an MCP tool even in auto mode, so pick "always allow" for `answer_delegation` | None: typed |
+| `claude` | `claude-agent-acp`, in a `claude-acp` sandbox | ACP | Answered, and answered a follow-up | Yes: asked copilot's chat and got its answer; answered copilot's question in its own chat | `claude --resume` into the background session the chat attaches to: answered, in sbx's image and in `claude-acp` |
+| `codex` | `codex-acp`, in a `codex-acp` sandbox | ACP | Session opened and the prompt reached ChatGPT; the test account's usage limit answered | Yes: a typed question arrives as one message; answering not checked (usage limit) | `codex queue` on the open thread: the question showed in the chat, in sbx's image and in `codex-acp`; answering not checked (usage limit) |
+| `copilot` | `copilot --acp --stdio` | ACP | Answered, and answered a follow-up | Yes: answered claude's questions in its chat and asked claude's chat; a question waited while the user typed, and arrived after they cleared the prompt | None: typed |
+| `cursor` | `cursor-agent acp` | headless | ACP answers `initialize`; not signed in | No: starts as before | None |
+| `devin` | `devin acp` | headless | Not signed in: prints a sign-in prompt instead of ACP | No: starts as before | None |
+| `docker-agent` | `docker-agent serve acp` | headless | ACP session opens; no model provider key | No: starts as before | None |
+| `droid` | `droid exec --output-format acp` | headless | ACP answers `initialize`; not signed in | No: starts as before | None |
+| `kiro` | `kiro-cli acp --trust-all-tools` | headless | ACP answers `initialize`; not signed in | No: starts as before | None |
+| `opencode` | `opencode acp` | headless | ACP session opens; no model provider key | Only with `--live` | `opencode run --session` on the newest session: the question showed in the chat; no model provider key to answer |
 
 ## A sandbox made without sbx-tools
 

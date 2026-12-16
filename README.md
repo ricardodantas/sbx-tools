@@ -433,8 +433,10 @@ owns, so this works in any terminal on macOS and Linux, for omp, agy,
 claude, codex and copilot. It types only while you and the agent are
 quiet, only printable text, one question at a time; `--no-chat` (or
 `SBX_TOOLS_CHAT=0`) turns it off, and `--ask NAME` lets an agent ask a chat
-on another project. With no chat open, the task runs in a sandbox of its
-own, as below.
+on another project. `--live` (claude, codex, opencode) hands the question
+to the agent's own way in (`claude --resume`, `codex queue`,
+`opencode run --session`) instead of typing it. With no chat open, the
+task runs in a sandbox of its own, as below.
 
 omp, agy, claude, codex and copilot run over
 [ACP](https://agentclientprotocol.com) (claude and codex in this project's

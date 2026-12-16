@@ -203,7 +203,9 @@ Inside the calling sandbox, the MCP tools:
    on other projects need `sbx run <agent> --ask NAME` on your sandbox;
    `list_delegations` shows the chats you may ask. An ask that would loop
    back to you, or pass a question on a second time, is refused: answer
-   the question you were asked instead.
+   the question you were asked instead. A chat opened with `--live`
+   (claude, codex, opencode) gets the question through the agent's own
+   path instead of typing; nothing changes for you.
 2. `delegation_result` {name, wait_seconds ≤ 40}: poll until the answer
    comes back. "still working" means call it again (it shows the end of
    the run's transcript). sbx's gateway drops calls that take longer than

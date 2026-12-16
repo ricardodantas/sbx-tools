@@ -1187,23 +1187,60 @@ headless command (`acp_checked: false`), or has no live path, or no chat
 One task per agent, each only after its probe passed. Without `--live`
 nothing in this phase changes how an agent starts.
 
-- [ ] **7.0** `sbx-tools run --live` and `SBX_TOOLS_LIVE=1`, parsed in
+- [x] **7.0** `sbx-tools run --live` and `SBX_TOOLS_LIVE=1`, parsed in
   `run.rs` beside `--no-chat`; the registry entry (DL15) records which path
   the chat uses. For an agent without a live path, one line and the relay.
   Tests: `tests/sbx-tools.test.sh` (flag parsed, not passed to `sbx
   create`, the line for an agent without one).
-- [ ] **7.1** opencode (P15): with `--live`, `sbx-tools run opencode` keeps
+  **Done.** `RunArgs::live`; `live::path_for` maps claude/claude-acp,
+  codex/codex-acp and opencode to a path; the registry's `path` and
+  `session`. Another agent gets "--live: AGENT has no live path; questions
+  from other agents are typed into its chat"; with no terminal (no chat)
+  "--live needs the chat ...; starting as usual". opencode, whose chat is
+  off (`chat: false`), gets the relay with `--live` only.
+  `test_live_is_parsed_and_explained` (omp's line, `SBX_TOOLS_LIVE=1`,
+  `--live` never in `sbx create`, the usual `sbx run`).
+- [x] **7.1** opencode (P15): with `--live`, `sbx-tools run opencode` keeps
   opencode's shared server; the registry records the session id; delivery
   runs `sbx exec NAME opencode run --session <id> <message>` instead of the
   relay.
-- [ ] **7.2** codex (P16): with `--live`, `sbx-tools run codex` (and
+  **Done**, changed by P15: the session is read at delivery
+  (`opencode session list --format json`, newest first), since the user
+  makes it after the chat starts; nothing changes at start. The `sbx exec`
+  runs on while the turn does and is ended once answered. End to end
+  (sbx's opencode image, no provider key): the question showed in the
+  chat and its turn ended with opencode's "Missing Authentication header".
+  Found there: a turn's own error makes `opencode run` exit at once, so
+  only an error about the session counts as a failed delivery
+  (`live::opencode_refused`); the first try typed the question a second
+  time.
+- [x] **7.2** codex (P16): with `--live`, `sbx-tools run codex` (and
   `codex-acp`) starts the app-server daemon in the sandbox and the TUI with
   `--remote` to it; delivery runs `codex queue --thread <id> --resume`.
-- [ ] **7.3** claude (P17): with `--live`, `sbx-tools run claude` (and
+  **Done**, changed by P16: no change at start (the TUI already runs on
+  the daemon); delivery reads the open thread from the newest
+  `~/.codex/sessions/*/*/*/rollout-*.jsonl` (`live::codex_thread`) and runs
+  `codex queue --thread ID --message MESSAGE --resume`. End to end in sbx's
+  image and in `codex-acp` (local kit): the question showed in the open
+  TUI and its turn hit the account's usage limit; the ask timed out after
+  its 1 minute.
+- [x] **7.3** claude (P17): with `--live`, `sbx-tools run claude` (and
   `claude-acp`) starts a background session and attaches; delivery runs
   `sbx exec -t NAME claude --resume <id> <message>`, and waits while
   `claude agents --json` reports it is waiting on a question.
-- [ ] **7.4** Tests: the fake `sbx` records each delivery argv; the message
+  **Done.** `live::claude_start`: `claude --bg` with a first prompt (P17:
+  a session starts with one), its short id from the output, the session
+  id from `claude agents --json --all` (shape probed:
+  `{id, sessionId, status, state, kind, ...}`); the chat runs
+  `sbx run --name NAME -- attach <id>`. Delivery waits while the status or
+  state names waiting, input, a permission or a question, then runs
+  `claude --resume` on a host pseudo-terminal and closes it once its
+  output is quiet for 3 s. End to end, from a `--caller copilot-e2e-chat`
+  server with `mode: "chat"`: "7 x 8" showed in the attached TUI and claude
+  answered 56 with `answer_delegation`, in sbx's image (9 s) and in
+  `claude-acp` (local kit). A detached chat leaves the background session
+  in the sandbox (`claude agents` lists it).
+- [x] **7.4** Tests: the fake `sbx` records each delivery argv; the message
   is one argument, framed and sanitised as DL14; a failed delivery falls
   back to the relay; without `--live` the start command is unchanged. Each
   runs against sbx's image and the template for claude and codex. Docs:
@@ -1211,6 +1248,18 @@ nothing in this phase changes how an agent starts.
   guide (what `--live` changes per agent, and that it is optional),
   `reference/agents.md` live-path column, SKILL.md, README. Bump
   `cli/Cargo.toml` to 1.26.0.
+  **Done.** `test_live_codex_queues_the_question_on_its_thread` (the
+  thread from a rollout file, `[codex][queue][--thread][ID][--message]`
+  with the framed message as one argument, ESC and BEL gone, nothing
+  typed), `test_a_failed_live_delivery_falls_back_to_the_relay` (`codex
+  queue` fails: the relay types it, the log says why),
+  `test_live_claude_attaches_to_a_background_session` (`claude --bg`, the
+  registry's session, `sbx run ... -- attach ID`,
+  `[exec][-t][-w]...[claude][--resume][SESSION][MESSAGE]`), unit tests for
+  the id parsers and `opencode_refused`, and
+  `test_live_is_parsed_and_explained` for the unchanged start. The end to
+  end runs are under 7.1 to 7.3. Docs as listed, plus the `run` help
+  text; `docs/plan.md` Phase 22.
 
 ### Phase 8: open a chat for the user on a Mac (DL11)
 

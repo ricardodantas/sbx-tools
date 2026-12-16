@@ -403,8 +403,12 @@ pub struct Chat {
     pub agent: String,
     /// The sandbox's primary workspace on the host.
     pub workspace: Option<String>,
-    /// How messages reach it: `relay`.
+    /// How messages reach it: `relay`, or a live path (`claude`, `codex`,
+    /// `opencode`: `sbx-tools run --live`, DL22) with the relay behind it.
     pub path: String,
+    /// The agent session a live path delivers to, when it needs one known
+    /// at start (claude's background session).
+    pub session: Option<String>,
     /// Its agent has its own delegation server, so it can call
     /// `answer_delegation` (no `--no-delegate`).
     pub answers: bool,
@@ -427,6 +431,7 @@ fn read_chat(path: &Path) -> Option<Chat> {
         agent: v["agent"].as_str()?.to_string(),
         workspace: v["workspace"].as_str().map(str::to_string),
         path: v["path"].as_str().unwrap_or("relay").to_string(),
+        session: v["session"].as_str().map(str::to_string),
         answers: v["answers"].as_bool().unwrap_or(false),
         pid: u32::try_from(v["pid"].as_u64()?).ok()?,
         socket: PathBuf::from(v["socket"].as_str()?),
@@ -552,13 +557,17 @@ enum NoClaim {
     Other(String),
 }
 
-fn claim(
-    sandbox: &str,
-    agent: &str,
-    workspace: Option<&str>,
-    answers: bool,
-    tx: mpsc::Sender<Incoming>,
-) -> Result<Claim, NoClaim> {
+/// What the registry says about a chat besides its sandbox.
+pub struct Info<'a> {
+    pub agent: &'a str,
+    pub workspace: Option<&'a str>,
+    pub answers: bool,
+    /// `relay`, or a live path.
+    pub path: &'a str,
+    pub session: Option<&'a str>,
+}
+
+fn claim(sandbox: &str, info: &Info, tx: mpsc::Sender<Incoming>) -> Result<Claim, NoClaim> {
     let other = |e: anyhow::Error| NoClaim::Other(format!("{e:#}"));
     let dir = chats_dir().map_err(other)?;
     let lock = std::fs::OpenOptions::new()
@@ -583,10 +592,11 @@ fn claim(
         .unwrap_or_default();
     let body = json!({
         "sandbox": sandbox,
-        "agent": agent,
-        "workspace": workspace,
-        "path": "relay",
-        "answers": answers,
+        "agent": info.agent,
+        "workspace": info.workspace,
+        "path": info.path,
+        "session": info.session,
+        "answers": info.answers,
         "pid": std::process::id(),
         "started": started,
         "socket": socket,
@@ -733,13 +743,7 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 
 /// Run `cmd` (`sbx run --name SANDBOX ...`) under the relay; returns its
 /// exit code. Every path out restores the terminal.
-pub fn run(
-    sandbox: &str,
-    agent: &str,
-    workspace: Option<&str>,
-    answers: bool,
-    cmd: &[String],
-) -> Result<i32> {
+pub fn run(sandbox: &str, info: &Info, cmd: &[String]) -> Result<i32> {
     let test = std::env::var(TEST_ENV).is_ok_and(|v| v == "1");
     let mut ws = window_size(0).unwrap_or(libc::winsize {
         ws_row: 24,
@@ -767,7 +771,7 @@ pub fn run(
     let slave = unsafe { OwnedFd::from_raw_fd(slave) };
 
     let (tx, rx) = mpsc::channel();
-    let claim = match claim(sandbox, agent, workspace, answers, tx) {
+    let claim = match claim(sandbox, info, tx) {
         Ok(c) => Some(c),
         Err(NoClaim::Taken) => {
             crate::log(&format!(

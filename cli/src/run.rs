@@ -183,6 +183,9 @@ pub struct RunArgs {
     /// `--no-chat`: start `sbx run` as before, without the terminal relay
     /// (DL6).
     pub no_chat: bool,
+    /// `--live` (or `SBX_TOOLS_LIVE=1`): start the agent so a question
+    /// reaches this chat through the agent's own mechanism (DL22).
+    pub live: bool,
     /// `--ask NAME`: another sandbox's open chat (or the sandbox itself)
     /// this sandbox's agent may ask, besides those on its own project (DL8).
     pub ask: Vec<String>,
@@ -215,6 +218,7 @@ fn parse(args: &[String]) -> Result<RunArgs> {
             "--no-mise" => r.no_mise = true,
             "--no-delegate" => r.no_delegate = true,
             "--no-chat" => r.no_chat = true,
+            "--live" => r.live = true,
             "--ask" => {
                 i += 1;
                 r.ask
@@ -251,6 +255,9 @@ fn parse(args: &[String]) -> Result<RunArgs> {
     }
     if r.paths.is_empty() {
         r.paths.push(".".into());
+    }
+    if std::env::var("SBX_TOOLS_LIVE").is_ok_and(|v| v.trim() == "1") {
+        r.live = true;
     }
     r.ask = crate::mcp::allowed_sandbox_names(&r.ask)
         .map_err(|e| anyhow::anyhow!("{}", format!("{e:#}").replace("--allow-sandbox", "--ask")))?;
@@ -821,8 +828,59 @@ pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
     let answers = delegation_reg::skipped(template, &r).is_none();
     let sbx = sbx_bin();
 
-    let mut cmd = vec![sbx.clone(), "run".into(), "--name".into(), name];
-    if let Some(agent_args) = r.agent_args.filter(|a| !a.is_empty()) {
+    let live = match (r.live, crate::live::path_for(template)) {
+        (false, _) => None,
+        (true, None) => {
+            crate::log(&format!(
+                "--live: {template} has no live path; questions from other agents are typed into its chat"
+            ));
+            None
+        }
+        (true, Some(_)) if r.no_chat || !crate::chat::wanted(false) => {
+            crate::log("--live needs the chat (a terminal, without --no-chat); starting as usual");
+            None
+        }
+        (true, Some(p)) => Some(p),
+    };
+    let mut cmd = vec![sbx.clone(), "run".into(), "--name".into(), name.clone()];
+    let agent_args = r.agent_args.clone().filter(|a| !a.is_empty());
+    let mut session = None;
+    let chat_agent = crate::mcp::chat_agent(template).or(live.map(|(a, _)| a));
+    let relay = !r.dry_run && chat_agent.is_some() && crate::chat::wanted(r.no_chat);
+    let workspace = if relay {
+        crate::mcp::primary_workspace(&name)
+    } else {
+        None
+    };
+    if let Some((_, "claude")) = live
+        && !r.dry_run
+    {
+        // The chat attaches to a background session, so a message can join
+        // it with `claude --resume` (P17).
+        match workspace
+            .as_deref()
+            .context("sbx doesn't say which workspace the sandbox has")
+            .and_then(|ws| crate::live::claude_start(&name, ws))
+        {
+            Ok((short, id)) => {
+                if agent_args.is_some() {
+                    crate::log(
+                        "--live: claude attaches to its background session, so the arguments after -- are left out",
+                    );
+                }
+                cmd.extend(["--".into(), "attach".into(), short]);
+                session = Some(id);
+            }
+            Err(e) => {
+                crate::log(&format!(
+                    "--live: could not start claude's background session ({e:#}); questions are typed into the chat instead"
+                ));
+            }
+        }
+    }
+    if session.is_none()
+        && let Some(agent_args) = agent_args
+    {
         cmd.push("--".into());
         cmd.extend(agent_args);
     }
@@ -831,12 +889,21 @@ pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
         return Ok(());
     }
     // The terminal relay (DL6): the chat can take questions from other
-    // agents. `cmd[3]` is the sandbox name.
-    if let Some(agent) = crate::mcp::chat_agent(template)
-        && crate::chat::wanted(r.no_chat)
-    {
-        let workspace = crate::mcp::primary_workspace(&cmd[3]);
-        let code = crate::chat::run(&cmd[3], agent, workspace.as_deref(), answers, &cmd)?;
+    // agents; with --live, through the agent's own path first.
+    let path = match live {
+        Some((_, "claude")) if session.is_none() => "relay",
+        Some((_, p)) => p,
+        None => "relay",
+    };
+    if relay && let Some(agent) = chat_agent {
+        let info = crate::chat::Info {
+            agent,
+            workspace: workspace.as_deref(),
+            answers,
+            path,
+            session: session.as_deref(),
+        };
+        let code = crate::chat::run(&name, &info, &cmd)?;
         std::process::exit(code);
     }
     let err = Command::new(&cmd[0]).args(&cmd[1..]).exec();

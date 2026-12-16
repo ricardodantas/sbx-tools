@@ -221,27 +221,111 @@ two_sandboxes() {
                         {name:"codex-proj",agent:"codex-acp",status:"running",workspaces:[$w]}]' > "$T/ls.json"
 }
 
-# open_chat: `sbx-tools run codex` in the project, its relay in test mode,
-# armed (the user pressed Enter once); its stdin is fd 4.
+# open_chat [AGENT [FLAGS...]]: `sbx-tools run AGENT` (default codex) in the
+# project, its relay in test mode, armed (the user pressed Enter once); its
+# stdin is fd 4, its registry $CHAT.
 open_chat() {
+  local agent="${1:-codex}"
+  [ $# -gt 0 ] && shift
+  CHAT="$T/cache/sbx-tools/chats/$agent-proj.json"
   mkfifo "$T/chat-in"
   (cd "$T/roots/allowed/proj" && env SBX_TOOLS_CHAT_TEST=1 SBX_TOOLS_DELEGATE=1 HOME="$T/home" \
      XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" SBX_CODEX_ACP_KIT=codex-acp-kit SBX_MISE_KIT=mise-kit \
-     "$SCRIPT" run codex < "$T/chat-in" > "$T/chat-out" 2> "$T/chat-err" || true; : > "$T/chat-done") &
+     "$SCRIPT" run "$agent" "$@" < "$T/chat-in" > "$T/chat-out" 2> "$T/chat-err" || true; : > "$T/chat-done") &
   exec 4> "$T/chat-in"
   # A failed assert ends the test early: stop the relay and close the
   # asking server's input, so neither outlives it.
   trap stop_chat EXIT
   local i
-  for ((i = 0; i < 100; i++)); do [ -f "$T/cache/sbx-tools/chats/codex-proj.json" ] && break; sleep 0.1; done
-  [ -f "$T/cache/sbx-tools/chats/codex-proj.json" ] || fail "no chat registry: $(cat "$T/chat-err")"
+  for ((i = 0; i < 100; i++)); do [ -f "$CHAT" ] && break; sleep 0.1; done
+  [ -f "$CHAT" ] || fail "no chat registry: $(cat "$T/chat-err")"
   printf '\r' >&4
 }
 stop_chat() {
   local p
   exec 4>&- 5>&-
-  p="$(jq -r .pid "$T/cache/sbx-tools/chats/codex-proj.json" 2>/dev/null || true)"
+  p="$(jq -r .pid "$CHAT" 2>/dev/null || true)"
   [ -z "$p" ] || kill "$p" 2>/dev/null || true
+}
+
+# answer_when_asked CHAT-SANDBOX ANSWER [FILE...]: in the background, wait
+# for an ask id in FILEs under $T (default: what the fake sbx ran, argv, and
+# what the chat read, run-stdin), then answer it as that sandbox's own
+# server.
+answer_when_asked() {
+  local who="$1" what="$2"; shift 2
+  local files=("${@:-argv run-stdin}")
+  read -r -a files <<< "${files[*]}"
+  (local i id=
+   for ((i = 0; i < 150; i++)); do
+     id="$(cd "$T" && cat "${files[@]}" 2>/dev/null | sed -n 's/.*asks (id \([0-9a-f]*\)):.*/\1/p' | head -n 1)"
+     [ -n "$id" ] && break; sleep 0.1
+   done
+   as "$who" "$init" "$(call 2 answer_delegation "$(jq -cn --arg i "$id" --arg a "$what" '{id:$i,answer:$a}')")" > "$T/b-out") &
+  ANSWERER=$!
+}
+
+# --live (plan Phase 7): codex gets the question with `codex queue` on its
+# open thread, the message one argument, sanitised; the relay types nothing.
+test_live_codex_queues_the_question_on_its_thread() {
+  setup; two_sandboxes
+  t=019b2c3d-4e5f-7a8b-9c0d-1e2f3a4b5c6d
+  mkdir -p "$T/sb/codex-proj/.codex/sessions/2026/12/16"
+  : > "$T/sb/codex-proj/.codex/sessions/2026/12/16/rollout-2026-12-16T21-00-00-$t.jsonl"
+  open_chat codex --live
+  assert_eq "$(jq -r .path "$CHAT")" codex
+  answer_when_asked codex-proj 4
+  as claude-proj "$init" "$(call 2 delegate '{"agent":"codex","task":"what is\u001b[31m 2+2\u0007","wait_seconds":0}')" \
+    "$(result 3 codex-proj)" > "$T/out"
+  wait "$ANSWERER"
+  assert_eq "$(jq -s -r 'map(select(.id==3))[0].result.content[0].text' "$T/out")" "codex answered in its chat in codex-proj:
+4"
+  assert_contains "$T/argv" "[exec][-w][$ws][codex-proj][codex][queue][--thread][$t][--message][[sbx-tools] claude-proj asks (id "
+  assert_contains "$T/argv" "what is[31m 2+2"
+  ! grep -q $'\x1b' "$T/argv" || fail "ESC reached codex queue"
+  ! grep -q $'\x07' "$T/argv" || fail "BEL reached codex queue"
+  assert_contains "$T/argv" "[--resume]"
+  assert_contains "$T/cache/sbx-tools/delegations/codex-proj.log" "delivered through codex's own path (--live)"
+  [ "$(cat "$T/run-stdin" 2>/dev/null)" = "" ] || fail "the relay typed it too: $(cat "$T/run-stdin")"
+  close_chat
+}
+
+test_a_failed_live_delivery_falls_back_to_the_relay() {
+  setup; two_sandboxes
+  mkdir -p "$T/sb/codex-proj/.codex/sessions/2026/12/16"
+  : > "$T/sb/codex-proj/.codex/sessions/2026/12/16/rollout-2026-12-16T21-00-00-019b2c3d-4e5f-7a8b-9c0d-1e2f3a4b5c6d.jsonl"
+  exec_hook 'case "$*" in *"codex queue"*) echo "thread not loaded" >&2; exit 1 ;; *) echo "ANSWER: $*" ;; esac'
+  open_chat codex --live
+  answer_when_asked codex-proj 4 run-stdin
+  as claude-proj "$init" "$(call 2 delegate '{"agent":"codex","task":"t","wait_seconds":0}')" \
+    "$(result 3 codex-proj)" > "$T/out"
+  wait "$ANSWERER"
+  assert_contains "$T/out" "codex answered in its chat in codex-proj"
+  assert_contains "$T/run-stdin" "claude-proj asks (id "
+  assert_contains "$T/cache/sbx-tools/delegations/codex-proj.log" "codex path failed (codex queue failed: thread not loaded); typing it into the chat instead"
+  close_chat
+}
+
+# claude --live: the chat attaches to a background session; a question
+# joins it with `claude --resume SESSION MESSAGE` on a pseudo-terminal.
+test_live_claude_attaches_to_a_background_session() {
+  setup; two_sandboxes
+  exec_hook 'case "$*" in
+  *"claude --bg"*) echo "backgrounded · 3d7019fa" ;;
+  *"claude agents --json --all"*) echo "[{\"id\":\"3d7019fa\",\"sessionId\":\"3d7019fa-a2cd-4937-8409-c343928b30d1\",\"status\":\"idle\",\"state\":\"done\"}]" ;;
+  *) echo "ANSWER: $*" ;;
+esac'
+  open_chat claude --live
+  assert_eq "$(jq -r '.path + " " + .session' "$CHAT")" "claude 3d7019fa-a2cd-4937-8409-c343928b30d1"
+  assert_contains "$T/calls" "run --name claude-proj -- attach 3d7019fa"
+  assert_contains "$T/argv" "[exec][-w][$ws][claude-proj][claude][--bg]"
+  answer_when_asked claude-proj 42
+  as codex-proj "$init" "$(call 2 delegate '{"agent":"claude","task":"6 x 7?","wait_seconds":0}')" \
+    "$(result 3 claude-proj)" > "$T/out"
+  wait "$ANSWERER"
+  assert_contains "$T/out" "claude answered in its chat in claude-proj:"
+  assert_contains "$T/argv" "[exec][-t][-w][$ws][claude-proj][claude][--resume][3d7019fa-a2cd-4937-8409-c343928b30d1][[sbx-tools] codex-proj asks (id "
+  close_chat
 }
 close_chat() {
   printf 'quit\r' >&4

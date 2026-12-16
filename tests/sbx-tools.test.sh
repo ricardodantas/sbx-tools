@@ -75,6 +75,23 @@ test_run_registers_the_sandboxs_own_delegation_server() {
   [ "$(grep -n 'mcp add' "$c" | cut -d: -f1)" -lt "$(grep -n '^create' "$c" | cut -d: -f1)" ] || fail "mcp add after create"
 }
 
+# --live (plan Phase 7.0) is sbx-tools' own flag: never passed to sbx
+# create; an agent without a live path says so, and without a terminal (no
+# chat) the agent starts as usual.
+test_live_is_parsed_and_explained() {
+  fake_home; fake_sbx
+  kits run omp --live 2> "$T/err"
+  assert_not_contains "$T/calls" "--live"
+  assert_contains "$T/err" "--live: omp has no live path; questions from other agents are typed into its chat"
+  : > "$T/calls"
+  SBX_TOOLS_LIVE=1 kits run codex 2> "$T/err"
+  assert_not_contains "$T/calls" "--live"
+  assert_contains "$T/err" "--live needs the chat (a terminal, without --no-chat); starting as usual"
+  # The start command is the usual one.
+  assert_contains "$T/calls" "run --name codex-my-project"
+  assert_not_contains "$T/calls" "--bg"
+}
+
 test_run_keeps_a_registration_that_already_works() {
   fake_home; fake_sbx; DELEGATE=1
   # `sbx mcp inspect` reports the same arguments: nothing to register.
