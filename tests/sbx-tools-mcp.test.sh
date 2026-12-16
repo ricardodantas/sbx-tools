@@ -106,13 +106,32 @@ test_lists_four_tools() {
 test_delegate_runs_agent_in_its_own_sandbox() {
   setup
   ws="$(cd "$T/roots/allowed/proj" && pwd -P)"
-  mcp "$init" "$(call 2 delegate "$(with_ws omp 'say hi' "$ws")")" "$(result 3 dlg-omp-proj)" > "$T/out"
-  assert_eq "$(jq -s -r '.[1].result.content[0].text' "$T/out")" 'Started dlg-omp-proj. Call delegation_result with name "dlg-omp-proj" to get the answer; creating the sandbox the first time takes about a minute.'
-  assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
+  exec_hook 'sleep 1; echo "ANSWER: $*"'
+  mcp "$init" "$(call 2 delegate "$(with_ws omp 'say hi' "$ws" | jq -c '. + {wait_seconds: 0}')")" "$(result 3 dlg-omp-proj)" > "$T/out"
+  assert_eq "$(jq -s -r 'map(select(.id==2))[0].result.content[0].text' "$T/out")" 'Started dlg-omp-proj. Call delegation_result with name "dlg-omp-proj" to get the answer; creating the sandbox the first time takes about a minute.'
+  assert_eq "$(jq -s -r 'map(select(.id==3))[0].result.isError' "$T/out")" false
   assert_contains "$T/out" "ANSWER: exec -w $ws dlg-omp-proj sbx-launch omp -p say hi"
   assert_contains "$T/calls" "create --name dlg-omp-proj --static-mcp none --kit mise-kit omp-kit $ws "
   assert_file "$T/cache/sbx-tools/dlg-omp-proj/config/.omp/agent/config.yml"
   assert_eq "$(ls -A "$T/cache/sbx-tools/dlg-omp-proj/auth" | wc -l | tr -d ' ')" 0
+}
+
+# DL5: delegate waits (30 seconds by default) and answers a short task in
+# one call; a longer one still returns the run's name.
+test_delegate_answers_a_fast_task_in_one_call() {
+  setup
+  ws="$(cd "$T/roots/allowed/proj" && pwd -P)"
+  mcp "$init" "$(call 2 delegate "$(with_ws omp 'say hi' "$ws")")" > "$T/out"
+  assert_eq "$(jq -s -r '.[1].result.content[0].text' "$T/out")" "ANSWER: exec -w $ws dlg-omp-proj sbx-launch omp -p say hi"
+}
+
+test_delegate_returns_the_name_when_the_task_takes_longer() {
+  setup
+  exec_hook 'sleep 4; echo late'
+  ws="$(cd "$T/roots/allowed/proj" && pwd -P)"
+  mcp "$init" "$(call 2 delegate "$(with_ws omp t "$ws" | jq -c '. + {wait_seconds: 1}')")" "$(result 3 dlg-omp-proj)" > "$T/out"
+  assert_contains "$T/out" 'Started dlg-omp-proj. Call delegation_result'
+  assert_eq "$(jq -s -r 'map(select(.id==3))[0].result.content[0].text' "$T/out")" late
 }
 
 test_schema_offers_every_agent() {
@@ -285,7 +304,33 @@ test_running_tasks_are_capped() {
   done
   mcp "${reqs[@]}" > "$T/out"
   assert_eq "$(jq -s -r 'map(select(.id==6))[0].result.content[0].text' "$T/out")" \
-    "4 delegated tasks are already running; wait for one with delegation_result"
+    "4 delegated tasks are already running on this host; wait for one with delegation_result"
+  assert_not_contains "$T/calls" "create --name dlg-codex-p5"
+}
+
+# The limits hold across server processes (each sandbox has its own server
+# now, plan DL4): two servers together can't run a fifth task.
+test_running_tasks_are_capped_across_servers() {
+  setup
+  exec_hook 'sleep 6; echo done'
+  for i in 1 2 3 4 5; do mkdir -p "$T/roots/allowed/p$i"; done
+  # serve SECONDS REQUESTS...: a server whose stdin stays open that long.
+  serve() {
+    local hold="$1"; shift
+    { printf '%s\n' "$@"; sleep "$hold"; } | env HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" \
+      SBX_OMP_KIT=omp-kit SBX_MISE_KIT=mise-kit \
+      "$SCRIPT" mcp --allow-root "$T/roots/allowed" 2>>"$T/mcp-err"
+  }
+  serve 8 "$init" "$(call 2 delegate "$(with_ws codex t "$T/roots/allowed/p1")")" \
+    "$(call 3 delegate "$(with_ws codex t "$T/roots/allowed/p2")")" \
+    "$(call 4 delegate "$(with_ws codex t "$T/roots/allowed/p3")")" > "$T/out-a" &
+  sleep 2
+  serve 4 "$init" "$(call 2 delegate "$(with_ws codex t "$T/roots/allowed/p4")")" \
+    "$(call 3 delegate "$(with_ws codex t "$T/roots/allowed/p5")")" > "$T/out-b"
+  wait
+  assert_eq "$(jq -s -r 'map(select(.id==2))[0].result.isError' "$T/out-b")" false
+  assert_eq "$(jq -s -r 'map(select(.id==3))[0].result.content[0].text' "$T/out-b")" \
+    "4 delegated tasks are already running on this host; wait for one with delegation_result"
   assert_not_contains "$T/calls" "create --name dlg-codex-p5"
 }
 
@@ -296,7 +341,7 @@ test_sandboxes_are_capped() {
   jq -n --arg w "$ws" '[range(12)] | map({key: "dlg-omp-p\(.)", value: {agent: "omp", workspace: "\($w)/p\(.)"}}) | from_entries' \
     > "$T/cache/sbx-tools/delegations/delegations.json"
   mcp "$init" "$(call 2 delegate "$(with_ws omp t "$T/roots/allowed/proj")")" > "$T/out"
-  assert_contains "$T/out" "this server already has 12 delegated sandboxes; remove one with remove_delegation first"
+  assert_contains "$T/out" "there are already 12 delegated sandboxes on this host; remove one with remove_delegation first"
   [ ! -f "$T/calls" ] || assert_not_contains "$T/calls" create
 }
 
@@ -461,9 +506,9 @@ test_rex_concurrent_runs_make_one_session() {
   exec_hook 'sleep 2; echo done'
   mkdir -p "$T/roots/allowed/p1" "$T/roots/allowed/p2" "$T/roots/allowed/p3"
   mcp_rex "$init" \
-    "$(call 2 delegate "$(with_ws codex t "$T/roots/allowed/p1")")" \
-    "$(call 3 delegate "$(with_ws codex t "$T/roots/allowed/p2")")" \
-    "$(call 4 delegate "$(with_ws codex t "$T/roots/allowed/p3")")" \
+    "$(call 2 delegate "$(with_ws codex t "$T/roots/allowed/p1" | jq -c '. + {wait_seconds: 0}')")" \
+    "$(call 3 delegate "$(with_ws codex t "$T/roots/allowed/p2" | jq -c '. + {wait_seconds: 0}')")" \
+    "$(call 4 delegate "$(with_ws codex t "$T/roots/allowed/p3" | jq -c '. + {wait_seconds: 0}')")" \
     "$(result 5 dlg-codex-p1)" "$(result 6 dlg-codex-p2)" "$(result 7 dlg-codex-p3)" > "$T/out"
   assert_eq "$(jq -s '[.[] | select(.result.content[0].text? == "done")] | length' "$T/out")" 3
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(grep -c '^window' "$T/rex-calls")" -ge 3 ] && break; sleep 0.5; done
@@ -526,7 +571,7 @@ test_bad_lines_get_errors_and_the_server_goes_on() {
 test_too_many_waiting_calls_get_a_busy_error() {
   setup
   exec_hook 'sleep 3; echo done'
-  reqs=("$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')")
+  reqs=("$init" "$(call 2 delegate '{"agent":"codex","task":"t","wait_seconds":0}')")
   for i in $(seq 3 19); do reqs+=("$(result "$i" dlg-codex-codex)"); done
   reqs+=('{"jsonrpc":"2.0","id":99,"method":"ping"}')
   mcp "${reqs[@]}" > "$T/out"
@@ -585,6 +630,49 @@ test_delegate_without_workspace_uses_scratch() {
   assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
   assert_contains "$T/calls" "--dangerously-skip-permissions"
   assert_contains "$T/calls" "dlg-agy-agy"
+}
+
+# --caller (plan Phase 1, DL2): the caller's read-write workspaces are the
+# roots and its primary workspace the default; "scratch" asks for the
+# scratch folder.
+test_caller_defaults_to_its_own_workspace() {
+  setup
+  mkdir -p "$T/proj/sub" "$T/ref"
+  ws="$(cd "$T/proj" && pwd -P)"
+  user_sandbox claude-proj claude running "$T/proj" "$T/ref:ro" "$T/cache/x/config:/run/host-config:ro"
+  MCP_FLAGS=(--caller claude-proj)
+  mcp "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-proj)" > "$T/out"
+  assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
+  assert_eq "$(exec_argv)" "[exec][-w][$ws][dlg-codex-proj][codex][exec][--dangerously-bypass-approvals-and-sandbox][--skip-git-repo-check][--][t]"
+  # A folder inside it is allowed; the read-only mount is not a root.
+  mcp "$init" "$(call 2 delegate "$(with_ws omp t "$T/proj/sub")")" "$(result 3 dlg-omp-sub)" \
+      "$(call 4 delegate "$(with_ws omp t "$T/ref")")" > "$T/out"
+  assert_eq "$(jq -s -r 'map(select(.id==3))[0].result.isError' "$T/out")" false
+  assert_contains "$T/out" "$T/ref is not a folder inside the allowed folders"
+}
+
+test_caller_scratch_keyword_picks_the_scratch_folder() {
+  setup
+  mkdir -p "$T/proj"
+  user_sandbox claude-proj claude running "$T/proj"
+  MCP_FLAGS=(--caller claude-proj)
+  mcp "$init" "$(call 2 delegate '{"agent":"agy","task":"t","workspace":"scratch"}')" "$(result 3 dlg-agy-agy)" > "$T/out"
+  assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
+  assert_eq "$(exec_argv | cut -d']' -f1-4)" "[exec][-w][$(scratch agy)][dlg-agy-agy"
+}
+
+test_without_caller_scratch_is_still_the_default() {
+  setup
+  user_sandbox claude-proj claude running "$T/roots/allowed/proj"
+  mcp "$init" "$(call 2 delegate '{"agent":"agy","task":"t"}')" "$(result 3 dlg-agy-agy)" > "$T/out"
+  assert_eq "$(exec_argv | cut -d']' -f1-4)" "[exec][-w][$(scratch agy)][dlg-agy-agy"
+}
+
+test_caller_must_be_a_sandbox_name() {
+  setup
+  MCP_FLAGS=(--caller --allow-root)
+  rc=0; mcp "$init" > "$T/out" || rc=$?
+  [ "$rc" != 0 ] || fail "server started with a bad --caller"
 }
 
 test_delegate_refuses_workspace_outside_roots() {
@@ -678,7 +766,7 @@ test_agent_and_workspace_come_from_the_sandbox() {
   while IFS='|' read -r column st want; do
     rm -f "$T/argv" "$T/calls"
     user_sandbox my-box "$column" "$st" "$T/elsewhere/proj" "$T/cache:/run/host-config:ro"
-    mcp "$init" "$(call 2 delegate "$(in_box my-box "$(jq -cn --arg t "$TASK" '{task:$t}')")")" \
+    mcp "$init" "$(call 2 delegate "$(in_box my-box "$(jq -cn --arg t "$TASK" '{task:$t, wait_seconds:0}')")")" \
         "$(result 3 my-box)" > "$T/out"
     assert_eq "$(jq -s -r '.[1].result.isError' "$T/out")" false "$column isError"
     assert_contains "$T/out" "the user's own sandbox; it runs with that sandbox's config, sign-ins and MCP servers"

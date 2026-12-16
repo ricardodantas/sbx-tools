@@ -3,6 +3,7 @@
 //! and agy), and write `sbxenv.yaml` files. See the repo README.
 
 mod agents;
+mod delegation_reg;
 mod host_mcp;
 mod init;
 mod mcp;
@@ -165,6 +166,10 @@ struct McpServeArgs {
     /// sbx-tools (Rex for Mac, or a Rex app connected to this host)
     #[arg(long)]
     rex: bool,
+    /// The sandbox this server serves: set by `sbx-tools run` in each
+    /// sandbox's own registration (sbx-tools-SANDBOX), never by hand.
+    #[arg(long, hide = true, value_name = "SANDBOX")]
+    caller: Option<String>,
 }
 
 pub fn log(msg: &str) {
@@ -248,6 +253,7 @@ fn real_main() -> Result<()> {
             allow_roots: s.allow_roots,
             allow_sandboxes: s.allow_sandboxes,
             rex: s.rex,
+            caller: s.caller,
         }),
         Cmd::Setup {
             no_modify_rc,
@@ -277,7 +283,9 @@ mod tests {
     fn shell_init_routes_every_agent_with_config_and_not_shell() {
         let f = super::shell_init();
         assert!(
-            f.contains("\"run omp\"|\"run agy\"|\"run claude\"|\"run codex\""),
+            f.contains(
+                "\"run omp\"|\"run agy\"|\"run claude-acp\"|\"run codex-acp\"|\"run claude\"|\"run codex\""
+            ),
             "{f}"
         );
         assert!(f.contains("\"run opencode\")"), "{f}");

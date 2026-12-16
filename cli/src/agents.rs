@@ -702,8 +702,8 @@ mod tests {
             };
             let n = a.name;
             assert_eq!(
-                from.contains("template"),
-                a.entry == Entry::Template,
+                from.contains("sbx-tools"),
+                crate::stage::TEMPLATES.contains(&n),
                 "{n}: {from}"
             );
             assert_eq!(spans(skills), home(a.skills), "{n}: skills");

@@ -10,6 +10,7 @@
 //! on a command line or in any output.
 
 use crate::agents::{self, Agent, Credentials, Entry, Mcp, Parts};
+use crate::delegation_reg;
 use crate::host_mcp;
 use crate::stage;
 use anyhow::{Context, Result, bail};
@@ -177,6 +178,8 @@ pub struct RunArgs {
     /// default.
     pub sync: Option<Parts>,
     pub no_mise: bool,
+    /// `--no-delegate`: no `sbx-tools-<sandbox>` registration (DL3).
+    pub no_delegate: bool,
     pub dry_run: bool,
     pub name: Option<String>,
     pub create_flags: Vec<String>,
@@ -204,6 +207,7 @@ fn parse(args: &[String]) -> Result<RunArgs> {
                 r.sync = Some(Parts::parse(args.get(i).context("--sync needs a value")?)?);
             }
             "--no-mise" => r.no_mise = true,
+            "--no-delegate" => r.no_delegate = true,
             "--no-op-token" => crate::log(NO_OP_TOKEN_NOTE),
             "--dry-run" => r.dry_run = true,
             "--name" => {
@@ -708,6 +712,13 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
         }
         let mut cmd = vec![sbx.clone(), "create".into(), "--name".into(), name.clone()];
         cmd.extend(r.create_flags.iter().cloned());
+        // The sandbox's own delegation server, after the user's own
+        // static MCP set (DL1). Registered first: sbx create checks names.
+        if delegation_reg::skipped(template, r).is_none()
+            && delegation_reg::ensure_registered(&name, r.dry_run)?
+        {
+            cmd.extend(delegation_reg::create_flags(&name));
+        }
         // sbx mounts its skills store read-only over these agents' skills
         // folder; off, the folder takes the host's skills (decision 9).
         if parts.skills
@@ -780,6 +791,14 @@ pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
         && let Some(note) = kit_drift_note(&name)
     {
         crate::log(&note);
+    }
+    // A sandbox made before delegation was on by default gets it now.
+    if existed
+        && !r.dry_run
+        && delegation_reg::skipped(template, &r).is_none()
+        && let Err(e) = delegation_reg::ensure_loaded(&name)
+    {
+        crate::log(&format!("delegation: could not check {name}: {e:#}"));
     }
     sync_into(&name, template, &r)?;
     let sbx = sbx_bin();

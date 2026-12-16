@@ -27,12 +27,14 @@ fake_home() {
 # there and prints it (sbx's JSON, with the sandbox's workspace).
 # `exec [-i] NAME CMD...` runs CMD here, with $T/sb as the sandbox's home
 # and the sandbox's staging folder as /run/host-config (none when
-# $T/no-mount is there: a sandbox sbx-tools didn't make).
+# $T/no-mount is there: a sandbox sbx-tools didn't make). `mcp inspect`
+# prints $T/sbx-mcp when there is one (a registration), else fails.
 fake_sbx() {
   cat > "$T/sbx" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" >> "$T/calls"
 [ "\$1" = inspect ] && { [ -f "$T/exists" ] || exit 1; cat "$T/exists"; exit 0; }
+[ "\$1 \$2" = "mcp inspect" ] && { [ -f "$T/sbx-mcp" ] || exit 1; cat "$T/sbx-mcp"; exit 0; }
 if [ "\$1" = exec ]; then
   shift; [ "\$1" = -i ] && shift
   n="\$1"; shift
@@ -49,9 +51,83 @@ SH
 # empty, whatever the environment running the tests has). sbx-tools must
 # never pass it into a sandbox.
 OP_TOKEN=
+# DELEGATE: SBX_TOOLS_DELEGATE for the run. Off unless a test turns it on,
+# so the other tests see sbx create and re-attach as they were; the
+# delegation tests below set it to 1, its default.
+DELEGATE=0
 kits() {
   (cd "$T/ws/My Project" && env -u OP_SERVICE_ACCOUNT_TOKEN ${OP_TOKEN:+OP_SERVICE_ACCOUNT_TOKEN="$OP_TOKEN"} \
+    SBX_TOOLS_DELEGATE="$DELEGATE" \
     HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" "$SCRIPT" "$@")
+}
+
+# Delegation on by default (plan Phase 1): each sandbox gets its own
+# registration, sbx-tools-<sandbox>, in its static MCP set.
+test_run_registers_the_sandboxs_own_delegation_server() {
+  fake_home; fake_sbx; DELEGATE=1
+  kits run claude --static-mcp notion
+  c="$T/calls"
+  assert_contains "$c" "mcp inspect sbx-tools-claude-my-project --json"
+  assert_contains "$c" "mcp add sbx-tools-claude-my-project --command $SCRIPT --args mcp,--caller,claude-my-project"
+  # The user's own set first, then the sandbox's server.
+  assert_contains "$c" "create --name claude-my-project --static-mcp notion --static-mcp sbx-tools-claude-my-project --skills off "
+  # mcp add comes before create, which checks the names.
+  [ "$(grep -n 'mcp add' "$c" | cut -d: -f1)" -lt "$(grep -n '^create' "$c" | cut -d: -f1)" ] || fail "mcp add after create"
+}
+
+test_run_keeps_a_registration_that_already_works() {
+  fake_home; fake_sbx; DELEGATE=1
+  # `sbx mcp inspect` reports the same arguments: nothing to register.
+  cat > "$T/sbx-mcp" <<'J'
+{"name":"sbx-tools-omp-my-project","type":"local","command":["/x/sbx-tools","mcp","--caller","omp-my-project"]}
+J
+  kits run omp
+  assert_not_contains "$T/calls" "mcp add"
+  assert_contains "$T/calls" "--static-mcp sbx-tools-omp-my-project"
+}
+
+test_run_opt_outs_leave_delegation_out() {
+  fake_home; fake_sbx
+  for how in "--no-delegate" "SBX_TOOLS_DELEGATE=0" "--static-mcp none" "shell"; do
+    rm -f "$T/calls"; DELEGATE=1; agent=claude; flags=()
+    case "$how" in
+      --no-delegate) flags=(--no-delegate) ;;
+      SBX_TOOLS_DELEGATE=0) DELEGATE=0 ;;
+      "--static-mcp none") flags=(--static-mcp none) ;;
+      shell) agent=shell ;;
+    esac
+    kits run "$agent" ${flags[@]+"${flags[@]}"}
+    assert_not_contains "$T/calls" "mcp add"
+    assert_not_contains "$T/calls" "--static-mcp sbx-tools-"
+    assert_not_contains "$T/calls" "mcp load"
+    assert_contains "$T/calls" "create --name $agent-my-project"
+  done
+  # --no-delegate is sbx-tools' own flag, never passed to sbx create.
+  assert_not_contains "$T/calls" "--no-delegate"
+}
+
+test_run_reattach_loads_the_registration_once() {
+  fake_home; fake_sbx; DELEGATE=1
+  exists "$T/ws/My Project"
+  kits run claude 2> "$T/err"
+  assert_contains "$T/calls" "mcp add sbx-tools-claude-my-project --command $SCRIPT --args mcp,--caller,claude-my-project"
+  assert_contains "$T/calls" "mcp load sbx-tools-claude-my-project --sandbox claude-my-project"
+  assert_not_contains "$T/calls" "create "
+  assert_contains "$T/err" "delegation: loaded sbx-tools-claude-my-project into claude-my-project"
+  # Loaded already (sbx inspect lists it): nothing more.
+  rm -f "$T/calls"
+  jq -cn --arg w "$T/ws/My Project" '{workspace:$w, mcp_servers:["sbx-tools-claude-my-project"]}' > "$T/exists"
+  kits run claude 2> "$T/err"
+  assert_not_contains "$T/calls" "mcp "
+  assert_not_contains "$T/err" "delegation"
+}
+
+test_run_dry_run_prints_the_registration() {
+  fake_home; fake_sbx; DELEGATE=1
+  kits run omp --dry-run > "$T/out"
+  assert_contains "$T/out" "'mcp' 'add' 'sbx-tools-omp-my-project' '--command' '$SCRIPT' '--args' 'mcp,--caller,omp-my-project'"
+  assert_contains "$T/out" "'--static-mcp' 'sbx-tools-omp-my-project'"
+  assert_not_contains "$T/calls" "mcp add"
 }
 
 test_stage_omp_copies_allowlist_only() {
@@ -395,7 +471,7 @@ test_run_rejects_unknown_agents_and_credentials_for_others() {
   assert_contains "$T/err" "unknown agent 'nope'"
   rc=0; kits run codex --with-credentials 2> "$T/err" || rc=$?
   assert_eq "$rc" 2 "exit code for codex --with-credentials"
-  assert_contains "$T/err" "--with-credentials works with omp, agy and claude only"
+  assert_contains "$T/err" "--with-credentials works with omp, agy, claude-acp and claude only"
   assert_no_file "$T/calls"
 }
 

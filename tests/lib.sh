@@ -17,7 +17,8 @@ setup_tmp() { T="$(mktemp -d)"; export T; }
 
 run_tests() {
   local t
-  for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
+  # TEST_ONLY=REGEX runs only the matching tests.
+  for t in $(declare -F | awk '{print $3}' | grep '^test_' | grep -E -- "${TEST_ONLY:-.}"); do
     _count=$((_count + 1))
     setup_tmp
     # Not inside `if`: bash ignores `set -e` in an if condition, which would

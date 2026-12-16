@@ -618,7 +618,7 @@ headless command (`acp_checked: false`), or has no live path, or no chat
 
 ### Phase 1: delegation on by default (DL1 to DL5)
 
-- [ ] **1.1** `sbx-tools mcp --caller NAME` (hidden flag; `hide = true`, so
+- [x] **1.1** `sbx-tools mcp --caller NAME` (hidden flag; `hide = true`, so
   `check-docs.mjs` skips it). At start the server reads `sbx ls --json`,
   takes the caller's read-write workspaces as roots (DL2) and refuses to
   start if the sandbox is missing. `--allow-root` and `--allow-sandbox`
@@ -627,7 +627,17 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   roots from sample `sbx ls` JSON (read-only mount left out, `:TARGET`
   mounts), the default workspace, the scratch keyword, no `--caller`
   unchanged.
-- [ ] **1.2** Registration in `run::prepare` (proposed new module
+  **Done.** Changed by P3: the server doesn't refuse to start; sbx starts
+  it while it creates the sandbox, so it reads `sbx ls --json` on a thread
+  at start and again on first use, waiting up to 10 seconds for the caller
+  to be listed, then answers "sandbox gone" without waiting again. A
+  `HOST:TARGET` mount counts as HOST (a delegated sandbox mounts it at
+  HOST). A primary workspace that is read-only gives no default: the
+  error asks for `workspace` or `"scratch"`. Unit tests in `mcp.rs`, and
+  `tests/sbx-tools-mcp.test.sh` (`test_caller_*`) for the default, a
+  folder inside it, the read-only mount refused, the scratch keyword, no
+  `--caller` unchanged and a bad name refused.
+- [x] **1.2** Registration in `run::prepare` (proposed new module
   `cli/src/delegation_reg.rs`): name `sbx-tools-<sandbox>` (cut to P2's
   limit, keeping it unique); `sbx mcp add NAME --command sbx-tools --args
   mcp,--caller,<sandbox>` before `sbx create`, only when the name is not
@@ -640,20 +650,65 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   Rust tests: argv for each case, including the delegation path.
   `tests/sbx-tools.test.sh` with the fake `sbx`: create, re-attach, opt-outs,
   `none`, user list kept, no registration for `shell`.
-- [ ] **1.3** Cleanup: `sbx-tools mcp refresh` (run by `setup`) also removes
+  **Done** in `cli/src/delegation_reg.rs`. No cutting (P2: names up to 73
+  characters are fine). The registered command is the stable path to this
+  binary (`mcp_refresh::command_path`). A registration of that name that
+  isn't `sbx-tools mcp --caller ...` is someone else's: left alone, with
+  one line, and the sandbox gets none. Added from P2: a user's
+  `--static-mcp sbx-tools` (the old shared registration) also skips it,
+  since two loaded copies hide each other's tools. Re-attach reads
+  `mcp_servers` from `sbx inspect --json` (P4) and loads only when the
+  name is missing. The delegation server's own sandboxes keep
+  `--static-mcp none` and `no_delegate`. Tests: unit tests in
+  `delegation_reg.rs`; `tests/sbx-tools.test.sh` (`test_run_registers_*`,
+  `_keeps_a_registration_*`, `_opt_outs_*`, `_reattach_loads_*`,
+  `_dry_run_prints_*`); the existing `dlg-` create lines in
+  `tests/sbx-tools-mcp.test.sh` still have no registration.
+- [x] **1.3** Cleanup: `sbx-tools mcp refresh` (run by `setup`) also removes
   `sbx-tools-*` registrations whose `--caller` sandbox no longer exists, and
   `--dry-run` lists them. Only registrations whose command is `sbx-tools`
   and whose args start with `mcp,--caller` are touched. Tests in
   `tests/sbx-tools-mcp-refresh.test.sh`.
-- [ ] **1.4** Host-wide limits (DL4): running tasks and delegated sandboxes
+  **Done.** A registration counts only when its name is also
+  `sbx-tools-<caller>`; it is removed with `sbx mcp rm --force` (P2). One
+  more step: when refresh registers a stale per-sandbox registration
+  again (an upgrade from a versioned path), it also loads it into its
+  sandbox, since registering again makes that sandbox refuse the tools
+  (F4) and the caller name says which sandbox it is. Tests:
+  `test_removes_a_sandboxs_registration_once_the_sandbox_is_gone` (dry run
+  lists, the real run removes only the orphan; a `mine` registration with
+  the same `--caller` and the manual `sbx-tools` one stay) and
+  `test_loads_a_sandboxs_registration_again_after_registering_it_again`,
+  plus unit tests in `mcp_refresh.rs`.
+- [x] **1.4** Host-wide limits (DL4): running tasks and delegated sandboxes
   counted across processes, from the state file under a lock file in
   `~/.cache/sbx-tools/delegations/`. Test: two server processes against
   one fake `sbx` can't start a fifth task together.
-- [ ] **1.5** Discoverability (DL5): `instructions` and the `delegate`
+  **Done.** `mcp.rs` `HostLock` (`flock` on `state.lock`) guards
+  `delegations.json` and a new `running.json` (sandbox name → pid of the
+  server running its task; entries of dead pids don't count). A claim
+  refuses a sandbox that runs a task in any server, and a fifth task on the
+  host ("4 delegated tasks are already running on this host"); the
+  sandbox cap counts every entry in `delegations.json` ("there are already
+  12 delegated sandboxes on this host"). The run's thread releases its
+  entry. Shell test `test_running_tasks_are_capped_across_servers` (3 + 2
+  tasks from two processes: the fifth is refused, never created).
+- [x] **1.5** Discoverability (DL5): `instructions` and the `delegate`
   description name the trigger phrases and the caller's workspace;
   `delegate` gains `wait_seconds` (default 30, max 40) and returns the
   answer when the run finishes inside it. Tests: schema text, a fast fake
   agent answered by `delegate` alone, a slow one still returns "Started".
+  **Done.** `instructions(caller)` and `tools(allowed, caller)` are built
+  per server: trigger phrases, "your own project folder (the workspace of
+  sandbox X)" with `--caller`, `"scratch"`. `delegate` starts its run in
+  order with the other requests and waits for the answer off the main loop
+  (`mcp_common::Reply::Later`, counted with the background calls), so a
+  `delegation_result` sent right after it always finds the run;
+  `wait_seconds: 0` returns at once. Unit test
+  `instructions_and_schema_say_when_and_where_to_delegate`; shell tests
+  `test_delegate_answers_a_fast_task_in_one_call`,
+  `test_delegate_returns_the_name_when_the_task_takes_longer`. Full
+  `tests/sbx-tools-mcp.test.sh`: 52 passed.
 - [ ] **1.6** Docs in the same change: the delegation guide leads with "it
   just works" and moves `sbx mcp add` to "plain sbx and old sandboxes";
   `reference/cli.md` (`--no-delegate`, `SBX_TOOLS_DELEGATE`),

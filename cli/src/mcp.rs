@@ -10,7 +10,7 @@
 //! (other than one the user allowed with `--allow-sandbox`), or a path
 //! outside those roots, and host sign-ins are never handed over.
 
-use crate::mcp_common::{self, Handler, text};
+use crate::mcp_common::{self, Handler, Reply, text};
 use crate::run::{self, RunArgs, sandbox_exists, sanitize_name, sbx_bin};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -19,7 +19,8 @@ use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 const DEFAULT_TIMEOUT_MIN: u64 = 20;
@@ -31,10 +32,84 @@ const MAX_OUTPUT: usize = 100_000;
 /// background and the caller polls.
 const DEFAULT_WAIT_SECS: u64 = 25;
 const MAX_WAIT_SECS: u64 = 40;
-/// Most tasks one server runs at once.
+/// How long `delegate` waits for the answer before it returns the run's
+/// name (DL5): a short question comes back in one call.
+const DEFAULT_DELEGATE_WAIT_SECS: u64 = 30;
+/// Most delegated tasks running at once on this host, across every server
+/// process (each sandbox has its own: plan DL4).
 const MAX_RUNNING: usize = 4;
-/// Most delegated sandboxes one server keeps; `remove_delegation` frees one.
+/// Most delegated sandboxes on this host; `remove_delegation` frees one.
 const MAX_SANDBOXES: usize = 12;
+
+/// An exclusive `flock` on the delegation state's lock file, held while a
+/// server reads and writes the shared state files; released when dropped.
+/// Every server process of this user takes it, so limits hold host-wide.
+struct HostLock {
+    _file: std::fs::File,
+}
+
+impl HostLock {
+    fn take(state_file: &Path) -> Result<HostLock> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+        let path = state_file.with_file_name("state.lock");
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&path)
+            .with_context(|| format!("cannot open {}", path.display()))?;
+        // SAFETY: flock on a file descriptor this function owns.
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            bail!(
+                "cannot lock {}: {}",
+                path.display(),
+                std::io::Error::last_os_error()
+            );
+        }
+        Ok(HostLock { _file: f })
+    }
+}
+
+/// Whether process `pid` still runs (a server that died leaves its entries
+/// in `running.json`; they don't count).
+fn alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 only checks that the process exists.
+    let found = unsafe { libc::kill(pid, 0) } == 0;
+    found || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// `running.json` beside the state file: the delegated tasks running on
+/// this host, as sandbox name and the pid of the server running it. Read
+/// and written under `HostLock`; entries of dead servers are dropped.
+fn load_running(state_file: &Path) -> BTreeMap<String, u32> {
+    let path = state_file.with_file_name("running.json");
+    let Ok(t) = std::fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&t) else {
+        return BTreeMap::new();
+    };
+    map.into_iter()
+        .filter_map(|(k, v)| Some((k, u32::try_from(v["pid"].as_u64()?).ok()?)))
+        .filter(|(_, pid)| alive(*pid))
+        .collect()
+}
+
+fn save_running(state_file: &Path, running: &BTreeMap<String, u32>) -> Result<()> {
+    let v: serde_json::Map<String, Value> = running
+        .iter()
+        .map(|(k, pid)| (k.clone(), json!({"pid": pid})))
+        .collect();
+    std::fs::write(
+        state_file.with_file_name("running.json"),
+        serde_json::to_string_pretty(&Value::Object(v))?,
+    )?;
+    Ok(())
+}
 
 pub struct Options {
     /// Host folders a delegated sandbox may use as its workspace.
@@ -46,7 +121,25 @@ pub struct Options {
     /// (Linux), in a Rex app connected to it. Best effort: when no pane
     /// opens, the run's log gets a `rex:` line that says why.
     pub rex: bool,
+    /// The sandbox this server serves (`--caller`, written by `sbx-tools
+    /// run` into that sandbox's own registration). Its read-write
+    /// workspaces become allowed roots and its primary workspace the
+    /// default for `delegate`.
+    pub caller: Option<String>,
 }
+
+/// What `--caller` adds, read from `sbx ls --json` once: the caller's
+/// read-write workspaces as roots, and the first of them.
+#[derive(Debug, Default)]
+struct CallerRoots {
+    roots: Vec<PathBuf>,
+    spellings: Vec<PathBuf>,
+    primary: Option<PathBuf>,
+}
+
+/// How long the server waits for `sbx ls` to list its caller. sbx starts
+/// the server as it creates the sandbox, so the first look may be early.
+const CALLER_WAIT: Duration = Duration::from_secs(10);
 
 struct Server {
     /// The allowed roots, canonical.
@@ -59,6 +152,13 @@ struct Server {
     /// them.
     sandboxes: Vec<String>,
     rex: bool,
+    /// The `instructions` of the initialize reply, for this server's flags.
+    instructions: String,
+    /// `--caller`: the sandbox this server serves, and its workspaces once
+    /// read.
+    caller: Option<String>,
+    caller_roots: OnceLock<CallerRoots>,
+    caller_gone: AtomicBool,
     state_file: PathBuf,
     state: Mutex<()>,
     runs: Mutex<HashMap<String, Run>>,
@@ -83,7 +183,17 @@ pub fn serve(opts: Options) -> Result<()> {
     server.sandboxes = allowed_sandbox_names(&opts.allow_sandboxes)?;
     server.rex = opts.rex;
     server.state_file = dir.join("delegations.json");
+    if let Some(caller) = opts.caller {
+        server.caller = Some(caller_name(&caller)?);
+    }
+    server.instructions = instructions(server.caller.as_deref());
     let server = Arc::new(server);
+    if server.caller.is_some() {
+        // Read the caller's workspaces now, beside the protocol, so the
+        // first tool call doesn't wait for sbx.
+        let warm = server.clone();
+        std::thread::spawn(move || drop(warm.caller_roots()));
+    }
     let served = mcp_common::serve(server.clone());
     server.kill_children();
     served
@@ -299,6 +409,30 @@ fn allowed_sandbox_names(names: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// The `--caller` name: a sandbox name, so it can't become an `sbx` flag.
+fn caller_name(name: &str) -> Result<String> {
+    let looks_right = name.len() <= 63
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    if !looks_right {
+        bail!("--caller {name:?} is not a sandbox name");
+    }
+    Ok(name.to_string())
+}
+
+/// The host folders of a sandbox's read-write workspaces, the primary
+/// first. Read-only mounts (`:ro`: the staging folders, a reference
+/// checkout) never become roots; a `HOST:TARGET` mount counts as HOST.
+fn writable_workspaces(info: &SandboxInfo) -> Vec<String> {
+    info.workspaces
+        .iter()
+        .filter(|w| !w.ends_with(":ro"))
+        .filter_map(|w| workspace_mount(w).map(|(host, _)| host.to_string()))
+        .collect()
+}
+
 /// What `sbx ls --json` says about one sandbox.
 #[derive(Debug, PartialEq)]
 struct SandboxInfo {
@@ -415,7 +549,41 @@ fn mounted_at(info: &SandboxInfo, ws: &Path) -> Option<String> {
     })
 }
 
-const INSTRUCTIONS: &str = "Hand a task to another coding agent (omp, agy, claude, codex, copilot, cursor, devin, docker-agent, droid, kiro or opencode) running in its own Docker sandbox and get its answer: call delegate, then call delegation_result until it returns the answer (a run takes minutes; each call waits up to 40 seconds). By default each delegated agent gets a new sandbox of its own (dlg-AGENT-FOLDER) with the user's host skills, subagents and MCP servers for that agent, keeps it between calls for the same workspace, and only sees the workspace it was given. A delegated agent needs a sign-in the user set up on the host; if it has none, the error says how. If the user allowed one of their own sandboxes when registering this server (--allow-sandbox NAME; list_delegations shows them), pass its name as `sandbox` to run the task there instead. Such a task runs with that sandbox's own agent, config, sign-ins and MCP servers, so it can reach any MCP server loaded there, such as 1Password or this server itself (a loop). Name a sandbox only when the user asked for it, and never the sandbox you are running in.";
+/// The phrases that mean "use delegate" (DL5), for the instructions and the
+/// tool description.
+const TRIGGERS: &str = "\"ask codex to review this\", \"get a second opinion from claude\", \"have copilot check ...\", \"let omp do ...\"";
+
+/// Where a task runs when the caller names no workspace, as the
+/// instructions and the `workspace` description put it.
+fn default_workspace(caller: Option<&str>) -> String {
+    match caller {
+        Some(c) => format!(
+            "Without `workspace` the agent works in your own project folder (the workspace of sandbox {c}), \
+             so it sees the files you see; \"scratch\" gives it an empty folder instead."
+        ),
+        None => "Without `workspace` the agent works in an empty scratch folder.".to_string(),
+    }
+}
+
+/// The initialize reply's `instructions`.
+fn instructions(caller: Option<&str>) -> String {
+    format!(
+        "Hand a task to another coding agent (omp, agy, claude, codex, copilot, cursor, devin, docker-agent, \
+         droid, kiro or opencode) running in its own Docker sandbox and get its answer. Use it when the user \
+         asks for another agent, for example {TRIGGERS}. Call delegate: it waits up to 30 seconds and returns \
+         the answer when the agent is done by then; otherwise it returns the run's name, and you call \
+         delegation_result until it returns the answer (a run can take minutes; each call waits up to 40 \
+         seconds). {} By default each delegated agent gets a new sandbox of its own (dlg-AGENT-FOLDER) with \
+         the user's host skills, subagents and MCP servers for that agent, keeps it between calls for the same \
+         folder, and only sees that folder. A delegated agent needs a sign-in the user set up on the host; if it \
+         has none, the error says how. If the user allowed one of their own sandboxes when registering this \
+         server (--allow-sandbox NAME; list_delegations shows them), pass its name as `sandbox` to run the task \
+         there instead. Such a task runs with that sandbox's own agent, config, sign-ins and MCP servers, so it \
+         can reach any MCP server loaded there, such as 1Password or this server itself (a loop). Name a \
+         sandbox only when the user asked for it, and never the sandbox you are running in.",
+        default_workspace(caller)
+    )
+}
 
 /// The `sandbox` argument's description: which sandboxes this server allows.
 fn sandbox_help(allowed: &[String]) -> String {
@@ -431,20 +599,33 @@ fn sandbox_help(allowed: &[String]) -> String {
     )
 }
 
-fn tools(allowed: &[String]) -> Value {
+fn tools(allowed: &[String], caller: Option<&str>) -> Value {
+    let workspace = match caller {
+        Some(_) => format!(
+            "{} Or an absolute host folder without ':', inside your project folder or another folder this server \
+             allows (with `sandbox`, also mounted in that sandbox at the same path). With `sandbox`, omit it for \
+             that sandbox's own workspace.",
+            default_workspace(caller)
+        ),
+        None => "Absolute host folder to work in, without ':'. Must be inside a folder allowed when this server \
+                 was registered (with `sandbox`, also mounted in that sandbox at the same path). Omit (or give \
+                 \"scratch\") for an empty scratch folder, or with `sandbox` for that sandbox's own workspace."
+            .to_string(),
+    };
     json!([
         {
             "name": "delegate",
-            "description": "Start a task with another coding agent. Returns at once with the run's name; get the answer with delegation_result. By default the agent runs in a new sandbox of its own, dlg-AGENT-FOLDER: each starts with the user's host skills, subagents and MCP servers for that agent, never this server. The same agent and workspace reuse one sandbox, so later tasks can build on earlier work; one task runs per sandbox at a time. The server runs at most 4 tasks at once and keeps at most 12 sandboxes (remove_delegation frees one). With `sandbox`, the task runs in one of the user's own sandboxes instead (only those allowed with --allow-sandbox), with that sandbox's own agent, config, sign-ins and MCP servers: it can reach every MCP server loaded there, such as 1Password or this server itself (a loop). Never name the sandbox you are running in.",
+            "description": format!("Hand a task to another coding agent, for example when the user says {TRIGGERS}. Waits up to `wait_seconds` (default 30) and returns the agent's answer if it is done by then; otherwise returns the run's name: get the answer with delegation_result. By default the agent runs in a new sandbox of its own, dlg-AGENT-FOLDER: each starts with the user's host skills, subagents and MCP servers for that agent, never this server. The same agent and folder reuse one sandbox, so later tasks can build on earlier work; one task runs per sandbox at a time. This host runs at most 4 tasks at once and keeps at most 12 sandboxes (remove_delegation frees one). With `sandbox`, the task runs in one of the user's own sandboxes instead (only those allowed with --allow-sandbox), with that sandbox's own agent, config, sign-ins and MCP servers: it can reach every MCP server loaded there, such as 1Password or this server itself (a loop). Never name the sandbox you are running in."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "agent": {"type": "string", "enum": agent_names(), "description": "Which agent runs the task. Needed unless `sandbox` is given; with `sandbox`, omit it or give that sandbox's agent."},
                     "task": {"type": "string", "description": "The full instructions; the agent sees nothing else from this conversation"},
                     "sandbox": {"type": "string", "description": sandbox_help(allowed)},
-                    "workspace": {"type": "string", "description": "Absolute host folder to work in, without ':'. Must be inside a folder allowed when this server was registered (with `sandbox`, also mounted in that sandbox at the same path). Omit for an empty scratch folder, or with `sandbox` for that sandbox's own workspace."},
+                    "workspace": {"type": "string", "description": workspace},
                     "model": {"type": "string", "description": "Model for this task, passed to the agent's --model: a name that agent knows (for agy, from `agy models`; for opencode and docker-agent, provider/model such as anthropic/claude-sonnet-5). Omit to use the agent's default."},
-                    "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MIN, "description": "Give up after this long (default 20)"}
+                    "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MIN, "description": "Give up after this long (default 20)"},
+                    "wait_seconds": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECS, "description": "How long this call waits for the answer before it returns the run's name (default 30)"}
                 },
                 "required": ["task"]
             }
@@ -476,6 +657,23 @@ fn tools(allowed: &[String]) -> Value {
             }
         }
     ])
+}
+
+/// The `workspace` value that asks for the agent's empty scratch folder.
+const SCRATCH: &str = "scratch";
+
+/// A run `delegate` started: its name, and the reply that says so.
+struct Started {
+    name: String,
+    message: Value,
+}
+
+/// `delegate`'s `wait_seconds`, within the gateway's limit.
+fn delegate_wait(args: &Value) -> u64 {
+    args["wait_seconds"]
+        .as_u64()
+        .unwrap_or(DEFAULT_DELEGATE_WAIT_SECS)
+        .min(MAX_WAIT_SECS)
 }
 
 fn state_dir() -> Result<PathBuf> {
@@ -517,16 +715,35 @@ fn lexical(path: &Path) -> Option<PathBuf> {
 
 impl Handler for Server {
     fn instructions(&self) -> &str {
-        INSTRUCTIONS
+        &self.instructions
     }
 
     fn tools(&self) -> Value {
-        tools(&self.sandboxes)
+        tools(&self.sandboxes, self.caller.as_deref())
     }
 
     /// delegation_result waits for a run: answer other requests meanwhile.
     fn runs_in_background(&self, tool: &str) -> bool {
         tool == "delegation_result"
+    }
+
+    /// delegate starts its run in order with the other requests, then waits
+    /// for the answer off the main loop.
+    fn call_tool_staged(self: &Arc<Self>, params: &Value) -> Reply {
+        if params["name"].as_str() != Some("delegate") {
+            return Reply::Now(self.call_tool(params));
+        }
+        let args = &params["arguments"];
+        match self.start_delegate(args) {
+            Err(e) => Reply::Now(text(format!("{e:#}"), true)),
+            Ok(started) => match delegate_wait(args) {
+                0 => Reply::Now(started.message),
+                wait => {
+                    let server = self.clone();
+                    Reply::Later(Box::new(move || server.finish_delegate(started, wait)))
+                }
+            },
+        }
     }
 
     fn call_tool(self: &Arc<Self>, params: &Value) -> Value {
@@ -559,6 +776,10 @@ impl Server {
             spellings,
             sandboxes: Vec::new(),
             rex: false,
+            instructions: instructions(None),
+            caller: None,
+            caller_roots: OnceLock::new(),
+            caller_gone: AtomicBool::new(false),
             state_file: PathBuf::from("/nonexistent"),
             state: Mutex::new(()),
             runs: Mutex::new(HashMap::new()),
@@ -567,10 +788,79 @@ impl Server {
         })
     }
 
+    /// The caller's workspaces (`--caller`), read from `sbx ls --json` the
+    /// first time they are needed; None without `--caller`. sbx may not
+    /// list a sandbox it is still creating, so a missing one is looked up
+    /// again for up to `CALLER_WAIT` before it counts as gone.
+    fn caller_roots(&self) -> Result<Option<&CallerRoots>> {
+        let Some(caller) = &self.caller else {
+            return Ok(None);
+        };
+        if let Some(c) = self.caller_roots.get() {
+            return Ok(Some(c));
+        }
+        // Waited for once already: don't wait again on every call.
+        let deadline = if self.caller_gone.load(Ordering::Relaxed) {
+            Instant::now()
+        } else {
+            Instant::now() + CALLER_WAIT
+        };
+        let info = loop {
+            match sandbox_info(caller)? {
+                Some(info) => break info,
+                None if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(500))
+                }
+                None => {
+                    self.caller_gone.store(true, Ordering::Relaxed);
+                    bail!(
+                        "sandbox {caller}, which this server serves, is gone; the user can start it again with sbx-tools run"
+                    )
+                }
+            }
+        };
+        let cwd = std::env::current_dir()?;
+        let mut c = CallerRoots::default();
+        let primary_writable = info.workspaces.first().is_some_and(|w| !w.ends_with(":ro"));
+        for (i, host) in writable_workspaces(&info).iter().enumerate() {
+            // A folder gone from the host since the sandbox was made can't
+            // be a root; the others still are.
+            let Ok(real) = Path::new(host).canonicalize() else {
+                continue;
+            };
+            c.spellings.extend(lexical(&cwd.join(host)));
+            c.spellings.push(real.clone());
+            if i == 0 && primary_writable {
+                c.primary = Some(real.clone());
+            }
+            c.roots.push(real);
+        }
+        Ok(Some(self.caller_roots.get_or_init(|| c)))
+    }
+
+    /// Every allowed root: `--allow-root` folders and, with `--caller`, the
+    /// caller's read-write workspaces (none while sbx can't say).
+    fn all_roots(&self) -> Vec<PathBuf> {
+        let mut roots = self.roots.clone();
+        if let Ok(Some(c)) = self.caller_roots() {
+            roots.extend(c.roots.iter().cloned());
+        }
+        roots
+    }
+
+    /// `all_roots` as registered and as resolved, for the lexical check.
+    fn all_spellings(&self) -> Vec<PathBuf> {
+        let mut spellings = self.spellings.clone();
+        if let Ok(Some(c)) = self.caller_roots() {
+            spellings.extend(c.spellings.iter().cloned());
+        }
+        spellings
+    }
+
     /// Whether `ws` (canonical) is a workspace this server hands out: inside
     /// an allowed root, or an agent's scratch folder.
     fn admits(&self, ws: &Path) -> bool {
-        self.roots.iter().any(|r| ws.starts_with(r))
+        self.all_roots().iter().any(|r| ws.starts_with(r))
             || scratch_root().is_ok_and(|s| ws.parent() == Some(s.as_path()))
     }
 
@@ -622,14 +912,29 @@ impl Server {
     }
 
     /// The workspace a delegated sandbox gets: inside an allowed root, or a
-    /// private scratch folder.
+    /// private scratch folder (`scratch`). Without one asked for, the
+    /// caller's primary workspace (`--caller`), else the scratch folder.
     fn workspace(&self, agent: &str, asked: Option<&str>) -> Result<PathBuf> {
-        let Some(asked) = asked.filter(|a| !a.is_empty()) else {
+        let scratch = || -> Result<PathBuf> {
             let dir = scratch_root()?.join(agent);
             std::fs::create_dir_all(&dir)?;
-            return Ok(dir.canonicalize()?);
+            Ok(dir.canonicalize()?)
         };
-        if self.roots.is_empty() {
+        let Some(asked) = asked.filter(|a| !a.is_empty()) else {
+            return match self.caller_roots()? {
+                None => scratch(),
+                Some(c) => c.primary.clone().with_context(|| {
+                    format!(
+                        "the workspace of sandbox {} is read-only or gone; give `workspace` (an absolute folder) or \"scratch\"",
+                        self.caller.as_deref().unwrap_or_default()
+                    )
+                }),
+            };
+        };
+        if asked == SCRATCH {
+            return scratch();
+        }
+        if self.all_roots().is_empty() {
             bail!(
                 "this server allows no workspaces; omit `workspace` to use a scratch folder (the user can register it with --allow-root DIR)"
             );
@@ -653,13 +958,13 @@ impl Server {
             return None;
         }
         let path = lexical(Path::new(asked))?;
-        if !self.spellings.iter().any(|r| path.starts_with(r)) {
+        if !self.all_spellings().iter().any(|r| path.starts_with(r)) {
             return None;
         }
         let real = path.canonicalize().ok()?;
         let fine = real.is_dir()
             && !real.to_string_lossy().contains(':')
-            && self.roots.iter().any(|r| real.starts_with(r));
+            && self.all_roots().iter().any(|r| real.starts_with(r));
         fine.then_some(real)
     }
 
@@ -671,7 +976,21 @@ impl Server {
         ws.canonicalize().is_ok_and(|c| c == ws) && ws.is_dir() && self.admits(ws)
     }
 
+    /// `delegate`, start to answer (or to the run's name, after the wait).
     fn delegate(self: &Arc<Self>, args: &Value) -> Result<Value> {
+        let started = self.start_delegate(args)?;
+        Ok(self.finish_delegate(started, delegate_wait(args)))
+    }
+
+    /// The answer, if the run ends within `wait` seconds, else the
+    /// started message with the run's name.
+    fn finish_delegate(&self, started: Started, wait: u64) -> Value {
+        self.answer_within(&started.name, wait)
+            .unwrap_or(started.message)
+    }
+
+    /// Check a `delegate` call and start its run.
+    fn start_delegate(self: &Arc<Self>, args: &Value) -> Result<Started> {
         let asked_sandbox = args["sandbox"].as_str().filter(|s| !s.is_empty());
         if asked_sandbox.is_none() {
             agent_spec(args["agent"].as_str().unwrap_or_default())?;
@@ -703,17 +1022,17 @@ impl Server {
         run::reusable_sandbox(&name, &ws).map_err(|_| other_folder(&name))?;
 
         {
-            // Lock order: state, then runs (as in remove).
+            // Lock order: state, the host lock, then runs (as in remove).
             let _g = self.state.lock().unwrap();
+            let _host = HostLock::take(&self.state_file)?;
             let mut map = self.load();
-            let owned = map.values().filter(|d| self.owns(d)).count();
-            if !map.contains_key(&name) && owned >= MAX_SANDBOXES {
+            if !map.contains_key(&name) && map.len() >= MAX_SANDBOXES {
                 bail!(
-                    "this server already has {MAX_SANDBOXES} delegated sandboxes; remove one with remove_delegation first"
+                    "there are already {MAX_SANDBOXES} delegated sandboxes on this host; remove one with remove_delegation first (or sbx rm one of the dlg- sandboxes)"
                 );
             }
             let mut runs = self.runs.lock().unwrap();
-            claim(&mut runs, &name, None)?;
+            self.claim(&mut runs, &name, None)?;
             map.insert(
                 name.clone(),
                 Delegation {
@@ -723,17 +1042,31 @@ impl Server {
             );
             if let Err(e) = self.save(&map) {
                 runs.remove(&name);
+                self.unclaim(&name);
                 return Err(e);
             }
         }
         self.spawn_run(agent, task, model, Target::Own(ws), &name, minutes)?;
-        Ok(text(
+        let message = text(
             format!(
                 "Started {name}. Call delegation_result with name \"{name}\" to get the answer; \
                  creating the sandbox the first time takes about a minute."
             ),
             false,
-        ))
+        );
+        Ok(Started { name, message })
+    }
+
+    /// The run's result if it ends within `secs` seconds.
+    fn answer_within(&self, name: &str, secs: u64) -> Option<Value> {
+        let runs = self.runs.lock().unwrap();
+        let (runs, _) = self
+            .done
+            .wait_timeout_while(runs, Duration::from_secs(secs), |m| {
+                m.get(name).is_some_and(|r| r.result.is_none())
+            })
+            .unwrap();
+        runs.get(name).and_then(|r| r.result.clone())
     }
 
     /// `delegate` with `sandbox`: run the task in one of the user's own
@@ -747,7 +1080,7 @@ impl Server {
         task: String,
         model: Option<String>,
         minutes: u64,
-    ) -> Result<Value> {
+    ) -> Result<Started> {
         if self.sandboxes.is_empty() {
             bail!(
                 "this server may not run tasks in existing sandboxes. The user can allow {name} by registering \
@@ -788,7 +1121,7 @@ impl Server {
                 Target::User { dir, checked: None }
             }
             Some(asked) => {
-                if self.roots.is_empty() {
+                if self.all_roots().is_empty() {
                     bail!(
                         "this server allows no workspaces; omit `workspace` to use {name}'s own workspace (the user can register it with --allow-root DIR)"
                     );
@@ -811,16 +1144,23 @@ impl Server {
                 }
             }
         };
-        claim(&mut self.runs.lock().unwrap(), name, Some(spec.name))?;
+        {
+            let _host = HostLock::take(&self.state_file)?;
+            self.claim(&mut self.runs.lock().unwrap(), name, Some(spec.name))?;
+        }
         self.spawn_run(spec.name, task, model, target, name, minutes)?;
-        Ok(text(
+        let message = text(
             format!(
                 "Started a task with {agent} in {name}, the user's own sandbox; it runs with that sandbox's \
                  config, sign-ins and MCP servers. Call delegation_result with name \"{name}\" to get the answer.",
                 agent = spec.name
             ),
             false,
-        ))
+        );
+        Ok(Started {
+            name: name.to_string(),
+            message,
+        })
     }
 
     /// Run `execute` on its own thread; its result lands in `runs`.
@@ -841,13 +1181,63 @@ impl Server {
             if let Some(r) = server.runs.lock().unwrap().get_mut(&run) {
                 r.result = Some(result);
             }
+            server.release(&run);
             server.done.notify_all();
         });
         if let Err(e) = started {
             self.runs.lock().unwrap().remove(name);
+            self.release(name);
             bail!("cannot start the task: {e}");
         }
         Ok(())
+    }
+
+    /// Mark `name` as running a task, unless it already runs one (in this
+    /// server or another) or this host runs as many as it may. The caller
+    /// holds `HostLock`.
+    fn claim(
+        &self,
+        runs: &mut HashMap<String, Run>,
+        name: &str,
+        user_agent: Option<&'static str>,
+    ) -> Result<()> {
+        let mut running = load_running(&self.state_file);
+        if runs.get(name).is_some_and(|r| r.result.is_none()) || running.contains_key(name) {
+            bail!("{name} is still working on a task; wait for it with delegation_result");
+        }
+        if running.len() >= MAX_RUNNING {
+            bail!(
+                "{MAX_RUNNING} delegated tasks are already running on this host; wait for one with delegation_result"
+            );
+        }
+        running.insert(name.to_string(), std::process::id());
+        save_running(&self.state_file, &running)?;
+        runs.insert(
+            name.to_string(),
+            Run {
+                started: Instant::now(),
+                result: None,
+                user_agent,
+            },
+        );
+        Ok(())
+    }
+
+    /// The task in `name` ended: it no longer counts toward the host limit.
+    fn release(&self, name: &str) {
+        if let Ok(_host) = HostLock::take(&self.state_file) {
+            self.unclaim(name);
+        }
+    }
+
+    /// `release` for a caller that holds `HostLock` already (a second
+    /// `flock` from this process would wait for itself).
+    fn unclaim(&self, name: &str) {
+        let mut running = load_running(&self.state_file);
+        if running.get(name) == Some(&std::process::id()) {
+            running.remove(name);
+            let _ = save_running(&self.state_file, &running);
+        }
     }
 
     fn result(&self, args: &Value) -> Result<Value> {
@@ -974,6 +1364,7 @@ impl Server {
             name: Some(name.to_string()),
             paths: vec![ws.display().to_string()],
             create_flags: vec!["--static-mcp".into(), "none".into()],
+            no_delegate: true,
             output_to_stderr: true,
             checked_workspace: Some(ws.to_path_buf()),
             ..Default::default()
@@ -1029,6 +1420,7 @@ impl Server {
             );
         }
         let _g = self.state.lock().unwrap();
+        let _host = HostLock::take(&self.state_file)?;
         let mut map = self.load();
         if !map.get(name).is_some_and(|d| self.owns(d)) {
             bail!("{name} is not a sandbox this server started");
@@ -1167,32 +1559,6 @@ enum Target {
         dir: String,
         checked: Option<PathBuf>,
     },
-}
-
-/// Mark `name` as running a task, unless it already runs one or the server
-/// runs as many as it may.
-fn claim(
-    runs: &mut HashMap<String, Run>,
-    name: &str,
-    user_agent: Option<&'static str>,
-) -> Result<()> {
-    if runs.get(name).is_some_and(|r| r.result.is_none()) {
-        bail!("{name} is still working on a task; wait for it with delegation_result");
-    }
-    if runs.values().filter(|r| r.result.is_none()).count() >= MAX_RUNNING {
-        bail!(
-            "{MAX_RUNNING} delegated tasks are already running; wait for one with delegation_result"
-        );
-    }
-    runs.insert(
-        name.to_string(),
-        Run {
-            started: Instant::now(),
-            result: None,
-            user_agent,
-        },
-    );
-    Ok(())
 }
 
 /// The error for a sandbox name taken by another folder. It names no path:
@@ -1645,6 +2011,97 @@ mod tests {
     }
 
     #[test]
+    fn caller_roots_are_its_read_write_workspaces() {
+        // The shape `sbx ls --json` prints for a sandbox `sbx-tools run`
+        // made: the project, a read-only reference, the staging mounts and
+        // a folder mounted elsewhere in the sandbox.
+        let listing = json!([{"name": "claude-proj", "agent": "claude", "workspaces": [
+            "/w/proj", "/w/ref:ro", "/c/config:/run/host-config:ro",
+            "/c/auth:/run/host-auth:ro", "/w/data:/data", "/w/odd:x:y"
+        ]}]);
+        let info = find_sandbox(&listing, "claude-proj").unwrap();
+        assert_eq!(writable_workspaces(&info), ["/w/proj", "/w/data"]);
+        let ro_first = SandboxInfo {
+            agent: "claude".into(),
+            workspaces: vec!["/w/ref:ro".into(), "/w/proj".into()],
+        };
+        assert_eq!(writable_workspaces(&ro_first), ["/w/proj"]);
+    }
+
+    /// A server for `--caller box` whose workspaces were already read.
+    fn caller_server(roots: Vec<PathBuf>, primary: Option<PathBuf>) -> Arc<Server> {
+        let mut s = Server::new(&[]).unwrap();
+        s.caller = Some("box".into());
+        let c = CallerRoots {
+            spellings: roots.clone(),
+            roots,
+            primary,
+        };
+        s.caller_roots.set(c).unwrap();
+        Arc::new(s)
+    }
+
+    #[test]
+    fn delegate_defaults_to_the_callers_primary_workspace() {
+        let tmp = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("sbxk-caller-{}", std::process::id()));
+        let (proj, data) = (tmp.join("proj"), tmp.join("data"));
+        std::fs::create_dir_all(proj.join("sub")).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let s = caller_server(vec![proj.clone(), data.clone()], Some(proj.clone()));
+        assert_eq!(s.workspace("codex", None).unwrap(), proj);
+        assert_eq!(s.workspace("codex", Some("")).unwrap(), proj);
+        // Any of its read-write workspaces, and folders inside them.
+        assert_eq!(
+            s.workspace("codex", proj.join("sub").to_str()).unwrap(),
+            proj.join("sub")
+        );
+        assert_eq!(s.workspace("codex", data.to_str()).unwrap(), data);
+        assert!(s.workspace("codex", tmp.to_str()).is_err());
+        // A caller whose primary workspace is read-only names no default.
+        let ro = caller_server(vec![data.clone()], None);
+        let e = ro.workspace("codex", None).unwrap_err().to_string();
+        assert!(e.contains("read-only or gone") && e.contains("scratch"), "{e}");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn instructions_and_schema_say_when_and_where_to_delegate() {
+        let text = instructions(Some("claude-app"));
+        assert!(text.contains("ask codex to review this"), "{text}");
+        assert!(text.contains("waits up to 30 seconds"), "{text}");
+        assert!(
+            text.contains("your own project folder (the workspace of sandbox claude-app)"),
+            "{text}"
+        );
+        assert!(instructions(None).contains("an empty scratch folder"));
+        let t = tools(&[], Some("claude-app"));
+        let delegate = &t[0];
+        assert!(
+            delegate["description"]
+                .as_str()
+                .unwrap()
+                .contains("second opinion")
+        );
+        let props = &delegate["inputSchema"]["properties"];
+        assert_eq!(props["wait_seconds"]["maximum"], json!(MAX_WAIT_SECS));
+        let ws = props["workspace"]["description"].as_str().unwrap();
+        assert!(ws.contains("sandbox claude-app") && ws.contains("\"scratch\""), "{ws}");
+        assert_eq!(delegate_wait(&json!({})), 30);
+        assert_eq!(delegate_wait(&json!({"wait_seconds": 90})), MAX_WAIT_SECS);
+    }
+
+    #[test]
+    fn caller_must_look_like_a_sandbox_name() {
+        assert_eq!(caller_name("claude-my.proj_1").unwrap(), "claude-my.proj_1");
+        for bad in ["", "-x", "--allow-root", "a/b", "a b", "a:b"] {
+            assert!(caller_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn lexical_resolves_dots_by_name() {
         assert_eq!(
             lexical(Path::new("/a/./b/../c")),
@@ -1943,7 +2400,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            tools(&[])[0]["inputSchema"]["properties"]["agent"]["enum"],
+            tools(&[], None)[0]["inputSchema"]["properties"]["agent"]["enum"],
             json!(names)
         );
     }
@@ -2127,7 +2584,7 @@ mod tests {
 
     #[test]
     fn schema_names_the_allowed_sandboxes() {
-        let t = tools(&["omp-sbx".into()]);
+        let t = tools(&["omp-sbx".into()], None);
         let schema = &t[0]["inputSchema"];
         assert_eq!(schema["required"], json!(["task"]));
         let help = schema["properties"]["sandbox"]["description"]
@@ -2135,7 +2592,7 @@ mod tests {
             .unwrap();
         assert!(help.contains("Allowed: omp-sbx."), "{help}");
         assert!(help.contains("MCP servers"), "{help}");
-        let none = tools(&[]);
+        let none = tools(&[], None);
         let help = none[0]["inputSchema"]["properties"]["sandbox"]["description"]
             .as_str()
             .unwrap();

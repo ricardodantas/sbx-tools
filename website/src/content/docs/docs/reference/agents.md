@@ -5,7 +5,7 @@ description: Every agent sbx-tools runs, and where it finds your skills, subagen
 
 `sbx-tools run AGENT`, and `sbx run AGENT` after
 [setup](/docs/install/#what-setup-does), takes any agent sbx ships and the
-two templates this project adds. Every agent but `shell` starts with your
+four templates this project adds. Every agent but `shell` starts with your
 own host config for that agent: its skills, subagents and MCP servers by
 default, its rules file with `--sync rules`. An agent gets its own config,
 never another agent's: Codex gets what is in `~/.codex` and
@@ -37,6 +37,8 @@ listed twice.
 | `shell` | sbx | none: a plain shell has no agent config | none | none | none |
 | `omp` | sbx-tools template | `~/.omp/agent/skills`, `~/.agents/skills` | `~/.omp/agent/agents` | `~/.omp/agent/mcp.json`, `mcpServers` (JSON) | always copied, with the rest of its config |
 | `agy` | sbx-tools template | `~/.gemini/skills`, `~/.gemini/config/skills`, `~/.agents/skills` | `~/.gemini/config/agents` | `~/.gemini/config/mcp_config.json`, `mcpServers` (JSON); `~/.gemini/antigravity/mcp_config.json`, `mcpServers` (JSON) | always copied, with the rest of its config |
+| `claude-acp` | sbx-tools image: Claude Code with its ACP adapter, copied in as for `claude` | `~/.claude/skills` | `~/.claude/agents` | `~/.claude.json`, `mcpServers` (JSON) | `~/.claude/CLAUDE.md`, as the side file `~/.claude/rules/sbx-tools-host.md` (not checked) |
+| `codex-acp` | sbx-tools image: Codex with its ACP adapter, copied in as for `codex` | `~/.agents/skills`, `~/.codex/skills` | `~/.codex/agents` | `~/.codex/config.toml`, `mcp_servers` (TOML) | `~/.codex/AGENTS.md`, as a marked block in `~/.codex/AGENTS.md` (not checked) |
 
 How far each path was checked:
 
@@ -57,6 +59,11 @@ How far each path was checked:
 - **omp and agy** are this project's templates. Their launcher has copied
   these folders since the first release; `~/.agents/skills` is new in
   1.20.
+- **claude-acp and codex-acp** are this project's images of Claude Code
+  and Codex with their [ACP](https://agentclientprotocol.com) adapters,
+  which delegation drives. They read the same paths as sbx's `claude` and
+  `codex`, and `sbx-tools run` copies the config in the same way; checked
+  with a real `sbx-tools run claude-acp` and `codex-acp` (1.23).
 
 The omp template also gets agy's config, since it ships both agents. omp
 and agy copy more than this table shows (models, hooks, commands,
@@ -79,6 +86,8 @@ every file.
 | `shell` | Not changed | No | `sbx run shell` stays plain sbx; `sbx-tools run shell` adds the mise kit and the token |
 | `omp` | Not used | Yes: omp's and agy's sign-ins | |
 | `agy` | Not used | Yes: agy's sign-ins | |
+| `claude-acp` | Made with `--skills off` when skills sync | Yes: your MCP servers with their headers | Signs in through sbx's `anthropic` binding, as sbx's claude does |
+| `codex-acp` | Made with `--skills off` when skills sync | No | Signs in through sbx's `openai` binding; sbx asks once to approve it for this image |
 
 **sbx's skills store** (`sbx skills import`) is one set of skills for every
 sandbox. For claude, codex, cursor and opencode, sbx mounts it read-only

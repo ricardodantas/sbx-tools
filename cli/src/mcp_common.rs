@@ -17,6 +17,14 @@ pub const MAX_LINE: usize = 4 << 20;
 /// Most background tools/calls at once; one more gets a busy error.
 pub const MAX_BACKGROUND: usize = 16;
 
+/// A tools/call result now, or a wait that produces it.
+pub enum Reply {
+    Now(Value),
+    /// Runs on its own thread (counted with the background calls); the
+    /// call's start already happened in order with the other requests.
+    Later(Box<dyn FnOnce() -> Value + Send>),
+}
+
 pub trait Handler: Send + Sync + 'static {
     /// Text for the `instructions` field of the initialize reply.
     fn instructions(&self) -> &str;
@@ -24,6 +32,13 @@ pub trait Handler: Send + Sync + 'static {
     fn tools(&self) -> Value;
     /// Run one tools/call and return its result object.
     fn call_tool(self: &Arc<Self>, params: &Value) -> Value;
+    /// Start one tools/call in order with the other requests, and wait for
+    /// its result off the main loop when that takes a while (`delegate`:
+    /// start the run here, so a `delegation_result` right after it finds
+    /// the run, then wait for the answer on a thread).
+    fn call_tool_staged(self: &Arc<Self>, params: &Value) -> Reply {
+        Reply::Now(self.call_tool(params))
+    }
     /// Tools that wait: they run on their own thread so other requests are
     /// answered meanwhile (at most `MAX_BACKGROUND` at once). Every other
     /// call runs in order.
@@ -118,8 +133,37 @@ pub fn serve<H: Handler>(handler: Arc<H>) -> Result<()> {
                     ),
                 }
             } else {
-                let reply = handler.call_tool(&params);
-                send(&out, json!({"jsonrpc":"2.0","id":id,"result":reply}));
+                match handler.call_tool_staged(&params) {
+                    Reply::Now(reply) => {
+                        send(&out, json!({"jsonrpc":"2.0","id":id,"result":reply}));
+                    }
+                    Reply::Later(wait) => {
+                        workers.retain(|w| !w.is_finished());
+                        // Over the limit, wait here rather than drop the
+                        // started call's answer.
+                        if busy.fetch_add(1, Ordering::SeqCst) >= MAX_BACKGROUND {
+                            busy.fetch_sub(1, Ordering::SeqCst);
+                            send(&out, json!({"jsonrpc":"2.0","id":id,"result":wait()}));
+                            continue;
+                        }
+                        let slot = Slot(busy.clone());
+                        let (worker_out, reply_id) = (out.clone(), id.clone());
+                        let spawned = std::thread::Builder::new().spawn(move || {
+                            let _slot = slot;
+                            send(
+                                &worker_out,
+                                json!({"jsonrpc":"2.0","id":reply_id,"result":wait()}),
+                            );
+                        });
+                        match spawned {
+                            Ok(w) => workers.push(w),
+                            Err(e) => send(
+                                &out,
+                                error(id, -32000, &format!("cannot start a thread: {e}")),
+                            ),
+                        }
+                    }
+                }
             }
             continue;
         }

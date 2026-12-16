@@ -47,6 +47,20 @@ enum Status {
     Current,
     /// Another sbx-tools binary, or a path that no longer exists.
     Stale { gone: bool },
+    /// A sandbox's own registration (`sbx-tools-<sandbox>`, `mcp --caller
+    /// <sandbox>`, made by `sbx-tools run`) whose sandbox is gone.
+    Orphan { caller: String },
+}
+
+/// The sandbox a registration serves, when it is one `sbx-tools run` made:
+/// named `sbx-tools-<sandbox>` and running `sbx-tools mcp --caller
+/// <sandbox>`. Any other registration is never pruned.
+fn caller_of(name: &str, command: &[String]) -> Option<String> {
+    if !is_sbx_tools(command) || command.get(2).map(String::as_str) != Some("--caller") {
+        return None;
+    }
+    let caller = command.get(3)?;
+    (name == crate::delegation_reg::name_for(caller)).then(|| caller.clone())
 }
 
 /// What a path on disk is: `None` when it doesn't exist.
@@ -185,8 +199,11 @@ pub struct Outcome {
     command: PathBuf,
     /// Set for a stale one: what it now runs (or would, with --dry-run).
     new: Option<PathBuf>,
-    /// Registering it again failed.
+    /// Registering it again (or removing it) failed.
     error: Option<String>,
+    /// A sandbox's own registration registered again: the sandbox it was
+    /// loaded into, and whether loading it there again worked.
+    loaded_again: Option<(String, bool)>,
 }
 
 /// Look at sbx's registrations and register stale sbx-tools ones again.
@@ -216,9 +233,32 @@ pub fn check(o: &Options) -> Result<Vec<Outcome>> {
                 command: PathBuf::new(),
                 new: None,
                 error: None,
+                loaded_again: None,
             });
             continue;
         };
+        let caller = caller_of(&name, &command);
+        if let Some(c) = &caller
+            && !crate::run::sandbox_exists(c)
+        {
+            let error = if o.dry_run {
+                None
+            } else {
+                // Without a terminal, sbx asks for --force (plan, probe P2).
+                sbx_output(&sbx, &["mcp", "rm", "--force", &name])
+                    .err()
+                    .map(|e| format!("{e:#}"))
+            };
+            outcomes.push(Outcome {
+                name,
+                command: PathBuf::from(&command[0]),
+                status: Status::Orphan { caller: c.clone() },
+                new: None,
+                error,
+                loaded_again: None,
+            });
+            continue;
+        }
         let status = classify(&command, &me, probe);
         let mut outcome = Outcome {
             name,
@@ -226,6 +266,7 @@ pub fn check(o: &Options) -> Result<Vec<Outcome>> {
             status,
             new: None,
             error: None,
+            loaded_again: None,
         };
         if matches!(outcome.status, Status::Stale { .. }) {
             let new = match &new_path {
@@ -246,6 +287,16 @@ pub fn check(o: &Options) -> Result<Vec<Outcome>> {
                     &csv,
                 ];
                 outcome.error = sbx_output(&sbx, &add).err().map(|e| format!("{e:#}"));
+                // Registering again makes the sandbox refuse its tools until
+                // it is loaded again; a sandbox's own registration says
+                // which sandbox that is, so load it there now.
+                if outcome.error.is_none()
+                    && let Some(c) = caller
+                {
+                    let load = ["mcp", "load", &outcome.name, "--sandbox", &c];
+                    let ok = sbx_output(&sbx, &load).is_ok();
+                    outcome.loaded_again = Some((c, ok));
+                }
             }
         }
         outcomes.push(outcome);
@@ -282,17 +333,30 @@ fn report(outcomes: &[Outcome], named: bool, dry_run: bool) -> Vec<String> {
                 }
             }
             (Status::Stale { .. }, None, _) => continue,
+            (Status::Orphan { caller }, _, err) => match err {
+                _ if dry_run => format!("{name}: would remove it (its sandbox {caller} is gone)"),
+                None => format!("{name}: removed (its sandbox {caller} is gone)"),
+                Some(e) => format!("{name}: couldn't remove it ({e})"),
+            },
         };
         lines.push(line);
+        if let Some((sandbox, ok)) = &o.loaded_again {
+            lines.push(if *ok {
+                format!("{name}: loaded into {sandbox} again")
+            } else {
+                format!("{name}: couldn't load it into {sandbox} again: sbx mcp load {name} --sandbox {sandbox}")
+            });
+        }
     }
     lines
 }
 
-/// Servers registered again: their sandboxes need to load them again.
+/// Servers registered again whose sandboxes still need to load them again:
+/// every one but a sandbox's own, which refresh loads itself.
 fn reloaded(outcomes: &[Outcome]) -> Vec<&str> {
     outcomes
         .iter()
-        .filter(|o| o.new.is_some() && o.error.is_none())
+        .filter(|o| o.new.is_some() && o.error.is_none() && o.loaded_again.is_none())
         .map(|o| o.name.as_str())
         .collect()
 }
@@ -495,7 +559,67 @@ mod tests {
             command: "/old/sbx-tools".into(),
             new: new.map(PathBuf::from),
             error: None,
+            loaded_again: None,
         }
+    }
+
+    #[test]
+    fn only_a_sandboxs_own_registration_has_a_caller() {
+        let own = words(&["/x/sbx-tools", "mcp", "--caller", "claude-app"]);
+        assert_eq!(
+            caller_of("sbx-tools-claude-app", &own).as_deref(),
+            Some("claude-app")
+        );
+        // Another name, another program, or the manual registration: never.
+        assert_eq!(caller_of("mine", &own), None);
+        assert_eq!(
+            caller_of(
+                "sbx-tools-claude-app",
+                &words(&["/x/other", "mcp", "--caller", "claude-app"])
+            ),
+            None
+        );
+        assert_eq!(
+            caller_of(
+                "sbx-tools-x",
+                &words(&["sbx-tools", "mcp", "--allow-root", "x"])
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn reports_orphans_and_sandboxes_loaded_again() {
+        let mut stale = outcome(
+            "sbx-tools-omp-app",
+            Status::Stale { gone: true },
+            Some("/new/sbx-tools"),
+        );
+        stale.loaded_again = Some(("omp-app".into(), true));
+        let orphan = outcome(
+            "sbx-tools-old-box",
+            Status::Orphan {
+                caller: "old-box".into(),
+            },
+            None,
+        );
+        let lines = report(&[stale, orphan], false, false);
+        assert_eq!(lines[1], "sbx-tools-omp-app: loaded into omp-app again");
+        assert_eq!(
+            lines[2],
+            "sbx-tools-old-box: removed (its sandbox old-box is gone)"
+        );
+        let o = [outcome(
+            "sbx-tools-old-box",
+            Status::Orphan {
+                caller: "old-box".into(),
+            },
+            None,
+        )];
+        assert_eq!(
+            report(&o, false, true),
+            ["sbx-tools-old-box: would remove it (its sandbox old-box is gone)"]
+        );
     }
 
     #[test]

@@ -12,10 +12,12 @@ setup() {
   ln -s "$SCRIPT" "$T/bin/sbx-tools"
   # Fake sbx: records calls; `mcp ls` prints $T/ls.json (built from the
   # registrations in $T/reg), `mcp inspect NAME` prints $T/reg/NAME.json,
-  # `mcp add` exits with $T/add-exit (default 0).
+  # `mcp add` exits with $T/add-exit (default 0). A sandbox exists while
+  # $T/sandboxes/NAME does (`inspect NAME`).
   cat > "$T/sbx" <<SH
 #!/bin/sh
 echo "\$*" >> "$T/sbx-calls"
+[ "\$1" = inspect ] && { [ -f "$T/sandboxes/\$2" ]; exit; }
 case "\$1 \$2" in
   "mcp ls") [ -f "$T/ls-fails" ] && { echo "daemon not running" >&2; exit 1; }; cat "$T/ls.json" ;;
   "mcp inspect") cat "$T/reg/\$3.json" ;;
@@ -61,6 +63,36 @@ test_reregisters_an_old_binary_with_the_same_args() {
   # The server's own flags are never printed.
   assert_not_contains "$T/out" "$ROOTS"
   assert_not_contains "$T/sbx-calls" "mcp rm"
+}
+
+# The registrations `sbx-tools run` makes, one per sandbox (plan 1.3).
+test_removes_a_sandboxs_registration_once_the_sandbox_is_gone() {
+  setup
+  mkdir -p "$T/sandboxes"; touch "$T/sandboxes/claude-app"
+  reg sbx-tools-claude-app local "$T/bin/sbx-tools" mcp --caller claude-app
+  reg sbx-tools-omp-old local "$T/bin/sbx-tools" mcp --caller omp-old
+  # Not one sbx-tools run made: the name and the --caller differ.
+  reg mine local "$T/bin/sbx-tools" mcp --caller omp-old
+  reg sbx-tools local "$T/bin/sbx-tools" mcp --allow-root "$T/home/dev"
+  sbxt mcp refresh --dry-run > "$T/out"
+  assert_contains "$T/out" "sbx-tools-omp-old: would remove it (its sandbox omp-old is gone)"
+  assert_not_contains "$T/sbx-calls" "mcp rm"
+  sbxt mcp refresh > "$T/out"
+  assert_eq "$(grep '^mcp rm' "$T/sbx-calls")" "mcp rm --force sbx-tools-omp-old"
+  assert_contains "$T/out" "sbx-tools-omp-old: removed (its sandbox omp-old is gone)"
+  assert_contains "$T/out" "sbx-tools-claude-app: up to date"
+}
+
+test_loads_a_sandboxs_registration_again_after_registering_it_again() {
+  setup
+  mkdir -p "$T/sandboxes"; touch "$T/sandboxes/claude-app"
+  reg sbx-tools-claude-app local "$(old_binary)" mcp --caller claude-app
+  sbxt mcp refresh > "$T/out"
+  assert_eq "$(adds)" "mcp add sbx-tools-claude-app --command $T/bin/sbx-tools --args mcp,--caller,claude-app"
+  assert_contains "$T/sbx-calls" "mcp load sbx-tools-claude-app --sandbox claude-app"
+  assert_contains "$T/out" "sbx-tools-claude-app: loaded into claude-app again"
+  # Loaded already, so no hint to load it by hand.
+  assert_not_contains "$T/out" "--sandbox SANDBOX"
 }
 
 test_reregisters_a_binary_that_is_gone() {
