@@ -22,7 +22,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The templates this CLI ships (images on GHCR, launched by sbx-launch).
-pub const TEMPLATES: [&str; 2] = ["omp", "agy"];
+/// claude-acp and codex-acp carry sbx's claude and codex with their ACP
+/// adapters (docs/templates/claude-acp.md, codex-acp.md).
+pub const TEMPLATES: [&str; 4] = ["omp", "agy", "claude-acp", "codex-acp"];
 
 /// Never copied, even inside allowlisted folders: secrets and agent state.
 const EXCLUDES: [&str; 15] = [

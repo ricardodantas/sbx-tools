@@ -16,8 +16,10 @@ pub enum Entry {
     /// `sbx-config-sync`. Everything on the row is copied whatever
     /// `--sync` says (its config mixes skills, MCP and rules in one tree).
     Template,
-    /// sbx's own agent: sbx owns the entrypoint, so the copy runs through
-    /// `sbx exec` before the terminal is handed over.
+    /// sbx's own agent, or a template that carries one of them (claude-acp,
+    /// codex-acp): the CLI copies the config in through `sbx exec` before
+    /// the terminal is handed over and merges the MCP servers into the
+    /// agent's own MCP file, which holds more than servers.
     Builtin,
 }
 
@@ -172,8 +174,47 @@ const EMPTY: Agent = Agent {
     store_over_skills: false,
 };
 
+/// Claude Code's paths: sbx's `claude`, and the `claude-acp` template.
+const CLAUDE: Agent = Agent {
+    name: "claude",
+    store_over_skills: true,
+    skills: &[".claude/skills"],
+    subagents: &[".claude/agents"],
+    rules: Some(Rules {
+        from: ".claude/CLAUDE.md",
+        to: ".claude/rules/sbx-tools-host.md",
+        block: false,
+    }),
+    mcp: &[Mcp {
+        file: ".claude.json",
+        format: Format::ClaudeJson,
+    }],
+    // No sign-in file: --with-credentials hands over the MCP servers
+    // with their headers.
+    credentials: Credentials::Files(&[]),
+    ..EMPTY
+};
+
+/// Codex's paths: sbx's `codex`, and the `codex-acp` template.
+const CODEX: Agent = Agent {
+    name: "codex",
+    store_over_skills: true,
+    skills: &[SHARED_SKILLS, ".codex/skills"],
+    subagents: &[".codex/agents"],
+    rules: Some(Rules {
+        from: ".codex/AGENTS.md",
+        to: ".codex/AGENTS.md",
+        block: true,
+    }),
+    mcp: &[Mcp {
+        file: ".codex/config.toml",
+        format: Format::CodexToml,
+    }],
+    ..EMPTY
+};
+
 /// Every agent, templates first, then sbx's own in `BUILTIN_AGENTS` order.
-pub const AGENTS: [Agent; 12] = [
+pub const AGENTS: [Agent; 14] = [
     Agent {
         name: "omp",
         entry: Entry::Template,
@@ -227,41 +268,18 @@ pub const AGENTS: [Agent; 12] = [
         ]),
         ..EMPTY
     },
+    // The ACP templates carry Claude Code and Codex, so they read the same
+    // paths as sbx's claude and codex.
     Agent {
-        name: "claude",
-        store_over_skills: true,
-        skills: &[".claude/skills"],
-        subagents: &[".claude/agents"],
-        rules: Some(Rules {
-            from: ".claude/CLAUDE.md",
-            to: ".claude/rules/sbx-tools-host.md",
-            block: false,
-        }),
-        mcp: &[Mcp {
-            file: ".claude.json",
-            format: Format::ClaudeJson,
-        }],
-        // No sign-in file: --with-credentials hands over the MCP servers
-        // with their headers.
-        credentials: Credentials::Files(&[]),
-        ..EMPTY
+        name: "claude-acp",
+        ..CLAUDE
     },
     Agent {
-        name: "codex",
-        store_over_skills: true,
-        skills: &[SHARED_SKILLS, ".codex/skills"],
-        subagents: &[".codex/agents"],
-        rules: Some(Rules {
-            from: ".codex/AGENTS.md",
-            to: ".codex/AGENTS.md",
-            block: true,
-        }),
-        mcp: &[Mcp {
-            file: ".codex/config.toml",
-            format: Format::CodexToml,
-        }],
-        ..EMPTY
+        name: "codex-acp",
+        ..CODEX
     },
+    CLAUDE,
+    CODEX,
     Agent {
         name: "copilot",
         skills: &[".copilot/skills", SHARED_SKILLS],
@@ -443,7 +461,17 @@ mod tests {
             .filter(|a| a.store_over_skills)
             .map(|a| a.name)
             .collect();
-        assert_eq!(covered, ["claude", "codex", "cursor", "opencode"]);
+        assert_eq!(
+            covered,
+            [
+                "claude-acp",
+                "codex-acp",
+                "claude",
+                "codex",
+                "cursor",
+                "opencode"
+            ]
+        );
     }
 
     use std::collections::BTreeSet;
@@ -467,12 +495,15 @@ mod tests {
         assert_eq!(have.len(), want.len(), "a name has two rows");
     }
 
+    /// Template rows are this repo's templates; the ACP templates carry an
+    /// sbx agent's config, which the CLI copies in as for that agent.
     #[test]
     fn templates_are_the_template_rows() {
         for a in &AGENTS {
+            let acp = ["claude-acp", "codex-acp"].contains(&a.name);
             assert_eq!(
                 a.entry == Entry::Template,
-                crate::stage::TEMPLATES.contains(&a.name),
+                crate::stage::TEMPLATES.contains(&a.name) && !acp,
                 "{}",
                 a.name
             );
@@ -572,7 +603,7 @@ mod tests {
 
     #[test]
     fn credentials_stay_with_omp_agy_and_claude() {
-        assert_eq!(with_credentials_names(), "omp, agy and claude");
+        assert_eq!(with_credentials_names(), "omp, agy, claude-acp and claude");
         assert_eq!(row("agy").unwrap().credential_files().len(), 4);
         assert!(row("claude").unwrap().credential_files().is_empty());
     }

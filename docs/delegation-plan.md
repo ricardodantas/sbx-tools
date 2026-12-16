@@ -255,26 +255,75 @@ references stay stable.
 
 Delegation on by default:
 
-- [ ] **P1** A sandbox made without `--static-mcp`: which registered
+- [x] **P1** A sandbox made without `--static-mcp`: which registered
   servers does it load? Does `--static-mcp a --static-mcp b` with a user's
   own list give both? (`sbx mcp ls`, `sbx inspect --json`, the agent's
   tool list.)
-- [ ] **P2** Per-sandbox registrations: longest accepted name and allowed
+  **Result (sbx 0.56.0, macOS):** none. `sbx inspect --json` shows
+  `"mcp_mode": "dynamic"`, `"mcp_servers": []`, and the gateway offers its
+  own tools `mcp-find`, `mcp-add`, `mcp-config-set`, `mcp-exec` and
+  `code-mode`. **`mcp-find` lists every registered server and `mcp-add`
+  loads any of them from inside the sandbox** (checked: a dynamic sandbox
+  added a probe server and called its tool). With `--static-mcp a
+  --static-mcp b` (or `a,b`), the mode is `static`, both load, and
+  `mcp-find`/`mcp-add` are gone (only `mcp-exec` and `code-mode` stay). So
+  a per-sandbox registration is only as private as the static set: a
+  sandbox in dynamic mode (made by plain `sbx`, or with `--no-delegate`)
+  could load another sandbox's `sbx-tools-<name>` and act as its caller.
+  The same is true today of the single manual `sbx-tools` registration.
+  Every sandbox `sbx-tools run` makes with delegation is static; the docs
+  say that `--no-delegate` leaves sbx's dynamic mode, and Risks records it.
+- [x] **P2** Per-sandbox registrations: longest accepted name and allowed
   characters for `sbx mcp add`; 20 registrations at once; how the gateway
   names tools from a server called `sbx-tools-claude-myproject` (prefix or
   not) in claude, codex and omp; `sbx mcp rm` of a server loaded in a
   stopped or removed sandbox.
-- [ ] **P3** Server processes: one per sandbox per registration? Which uid,
+  **Result:** names take letters, digits, `.`, `-` and `_` (`:` refused);
+  110 characters worked, 310 failed (a file name over 255 bytes). Sandbox
+  names are at most 63, so `sbx-tools-<sandbox>` (73 at most) needs no
+  cutting. 20 registrations were added in 5 seconds and loaded together
+  into one sandbox; all 20 tools listed and callable. The gateway passes
+  tool names through **without a server prefix** (`delegate`, not
+  `sbx-tools-x/delegate`); each agent then shows them under its one
+  gateway entry: claude `mcp__mcp-gateway__probe_dlgp-a`, omp
+  `mcp__sbx_gateway_probe_dlgp_a` (both asked headless). codex's entry is
+  `[mcp_servers.mcp-gateway]`; its own answer could not be read because the
+  test account's codex quota ran out (a usage-limit error, which also shows
+  the sign-in reached OpenAI through sbx). Two loaded servers
+  with the same tool name show **one** tool, so a sandbox must never load
+  both the old `sbx-tools` registration and its own. `sbx mcp rm` asks for
+  confirmation, and without a terminal it fails unless `--force` is given,
+  for loaded and unloaded servers alike. `rm --force` works for a server
+  loaded in a running, a stopped or a removed sandbox; a running sandbox
+  then gets "backend registration changed or was revoked" for its tools.
+- [x] **P3** Server processes: one per sandbox per registration? Which uid,
   `HOME` and `PATH` does a stdio server get on macOS and on Linux (Phase 6
   saw "a server running as another user")? Both server processes and the
   user's `sbx-tools run` must share `~/.cache/sbx-tools/` and the sockets.
-- [ ] **P4** Does a `sbx mcp load` survive `sbx stop` and a restart? Does
+  **Result (macOS):** one process per sandbox per registration, child of
+  `sbx daemon start`, started when the sandbox starts (or when the server
+  is loaded) and kept across `sbx stop` and restart (not restarted). It
+  runs as the user (uid 501), `HOME` the user's home, cwd `$HOME`, and the
+  daemon's environment, `PATH` led by sbx's own `libexec` folders. So the
+  server, other servers and `sbx-tools run` share `~/.cache/sbx-tools/`.
+  No Linux host was available for this run: the code keeps the Phase 6
+  rule (never assume the server's uid; every shared file is created with
+  explicit modes and checked by owner) and the relay checks the peer uid
+  (DL15). A server starts as the sandbox is created, so `sbx ls` may not
+  list its caller yet: 1.1 reads the caller lazily, retrying briefly,
+  rather than refusing at start.
+- [x] **P4** Does a `sbx mcp load` survive `sbx stop` and a restart? Does
   `sbx inspect --json` show the loaded servers (so re-attach can skip the
   load)?
+  **Result:** yes to both. A server loaded into a running sandbox, dynamic
+  or static, is still loaded after `sbx stop` and the next start (its tool
+  answers), and `sbx inspect --json` lists it in `mcp_servers` (also one an
+  agent added with `mcp-add`). `mcp_mode` says `static` or `dynamic`.
+  Re-attach reads `mcp_servers` and loads only when the name is missing.
 
 ACP:
 
-- [ ] **P10** For each agent except claude and codex (P20 to P22), its ACP
+- [x] **P10** For each agent except claude and codex (P20 to P22), its ACP
   command (table above) inside its sbx sandbox under `sbx exec -i`, driven
   by a scratch client (a `jq` script is enough): `initialize` (capabilities:
   `loadSession`, modes, models), `session/new` with the workspace as `cwd`,
@@ -283,76 +332,280 @@ ACP:
   a shell command, and which session modes approve everything; how `--model`
   or a model option is taken; whether stdout carries anything but JSON-RPC;
   docker-agent's agent file.
-- [ ] **P11** (only if the templates fail; fallback (a) of DL19) The
+  **Result (sbx 0.56.0; a Python scratch client):** every one of the nine
+  commands answers `initialize` with protocol 1. The test host has sign-ins
+  for Anthropic (OAuth), OpenAI (OAuth, quota used up) and GitHub, so the
+  prompt ran end to end for three:
+
+  | agent | version | `loadSession` | 17 x 23 | file write / shell | approve-all mode | model |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | omp | 19.6.1 | yes | `391`, `end_turn` | write: no request; shell: request (`allow_once`, `allow_always`, `reject_once`, `reject_always`) | none (`default`, `plan`) | config option `model` (`set_config_option`) |
+  | agy | 1.5.30 | yes | `391`, `end_turn` | write: no request; shell: request (`allow`/`allow_once`, `deny`/`reject_once`) | `auto` (asks before irreversible actions) | `models` list (`session/set_model`) |
+  | copilot | 1.0.127 | yes | `391`, `end_turn` | one shell call, one request (`allow_once`, `allow_always`, `reject_once`) | `…#autopilot`, config option `allow_all` | none over ACP |
+  | cursor | 2026.12.15 | yes | `session/new`: "Authentication required" | | | |
+  | devin | (sbx image) | | no `initialize`: not signed in, it prints a sign-in prompt **on stdout** and exits 1 | | | |
+  | docker-agent | 1.171.0 | yes | `session/new` fine; prompt: HTTP 401 from OpenAI (needs an API key) | | `autonomous` | config option `model` takes only `default` and the agent file's aliases |
+  | droid | 1.35.0 | yes | `session/new`: "Authentication required" | | | |
+  | kiro | 3.11.0 | **no** | `session/new`: "Authentication required" | | `kiro-cli acp --trust-all-tools` | `kiro-cli acp --model` |
+  | opencode | 2.5.1 | yes | `session/new` fine; prompt: "provider authentication required" (sbx's Anthropic OAuth is not used by opencode) | | none (`build`, `plan`) | config option `model` |
+
+  Every message chunk carries a `messageId`. Only devin wrote anything but
+  JSON-RPC on stdout (its sign-in prompt). omp and cursor keep running
+  after stdin closes, so the client must kill them after a short grace.
+  `docker-agent serve acp` with no agent file serves the built-in default
+  agent, as the headless command does. droid's documented
+  `droid exec --output-format acp` speaks the same protocol as
+  `acp-daemon`; the code uses `acp`. A model goes through the config
+  option of category `model` when the agent offers one, else
+  `session/set_model`; an agent with neither refuses `model` over ACP.
+  `acp_checked` is true for omp, agy and copilot (end to end); the other
+  six keep their headless command until a signed-in run passes (Phase 4.6).
+- [x] **P11** (only if the templates fail; fallback (a) of DL19) The
   adapters on sbx's own claude and codex images: `mise exec npm:...` or a
   download into a `host-mount@1` cache, with `CLAUDE_CODE_EXECUTABLE` and
   `CODEX_PATH` pointing at the image's binaries; sign-in through sbx.
-- [ ] **P12** cursor's current resume flag and `session/load` support.
-- [ ] **P13** kiro `session/load`: the `initialize` capabilities and a real
+  **Result: not needed.** Both templates passed (P18 to P22), so fallback
+  (a) is not built.
+- [x] **P12** cursor's current resume flag and `session/load` support.
+  **Result:** `cursor-agent` 2026.12.15 in sbx's image has `--resume
+  [chatId]`, `--continue`, and `resume` / `ls` subcommands; `cursor-agent
+  acp` advertises `loadSession: true`. A real load needs a cursor sign-in,
+  which the test host lacks; `follow_up` uses `session/load` only when the
+  agent advertises it, and says so when the load fails.
+- [x] **P13** kiro `session/load`: the `initialize` capabilities and a real
   load of an earlier session.
-- [ ] **P14** droid's `acp-daemon` output format: does it speak plain ACP
+  **Result:** kiro-cli 3.11.0 answers `loadSession: false` (and no MCP
+  transports), so the registry probe was right and the docs are ahead of
+  the CLI. No real load was possible (no kiro sign-in). `follow_up` to a
+  kiro run is refused with that reason; a new run starts instead.
+- [x] **P14** droid's `acp-daemon` output format: does it speak plain ACP
   over stdio, and is it in the droid version sbx ships?
+  **Result:** yes. droid 1.35.0 in sbx's image answers `initialize` over
+  stdio with `--output-format acp-daemon` and with `--output-format acp`,
+  the value `droid exec --help` lists; `session/new` then asks for a sign-in
+  (none on the test host). The `AGENTS` row uses `acp`.
 
 The `claude-acp` and `codex-acp` templates (DL19), in throwaway local
 builds:
 
-- [ ] **P18** The bundled `claude` runs as a normal interactive TUI in a
+- [x] **P18** The bundled `claude` runs as a normal interactive TUI in a
   `claude-acp` sandbox (`sbx run claude-acp` through `sbx-tools run`):
   rendering, `/mcp` lists the gateway and the synced servers, skills and
   subagents present. Which Claude Code version the bundled CLI reports.
-- [ ] **P19** The bundled `claude` gets Anthropic access through sbx's
+  **Result (local build of `templates/claude-acp` at adapter 0.118.1,
+  arm64, driven on a pseudo-terminal):** the TUI renders, answers "17 x 23"
+  with 391, and `/status` shows Claude Code **2.1.347**, cwd the workspace
+  and the Claude subscription as the login. Two first runs needed
+  `sbx-launch` work: Claude Code asked to trust the folder (now
+  `sbx-launch` marks `/` and the start folder trusted in `~/.claude.json`,
+  as sbx's own claude image does) and would show onboarding
+  (`hasCompletedOnboarding`). `/mcp` and `claude mcp list` list
+  `sbx-gateway` (5 tools) and the host servers the CLI merged into
+  `~/.claude.json` (rea with 170 tools, context7, and the OAuth ones that
+  need a sign-in); the host's skills and subagents are in `~/.claude`.
+  Like sbx's claude, it starts in `bypassPermissions` (`sbx-launch` writes
+  that `settings.json` only when there is none).
+- [x] **P19** The bundled `claude` gets Anthropic access through sbx's
   proxy as omp does, with an OAuth subscription binding and with an API key
   binding (the probe request and `/etc/sbx/agent.env` of
   [templates/omp.md](templates/omp.md#anthropic-access)).
-- [ ] **P20** `claude-agent-acp` over `sbx exec -i` end to end:
+  **Result:** OAuth works: sbx gives the template
+  `SBX_CRED_ANTHROPIC_MODE=none` (as for omp), the proxy probe answers 200,
+  and `sbx-launch` writes `~/.claude/.credentials.json` with the proxy's
+  placeholders (the shape sbx's own claude image uses). Claude Code then
+  logs in as the subscription and even refreshes the token through the
+  proxy (the file keeps the placeholders). The API key path is the omp
+  one (`ANTHROPIC_API_KEY=proxy-managed` from the install hook); the test
+  host has no Anthropic API key bound, so it was not run here. That file
+  also holds Claude Code's MCP OAuth state, and `sbx-launch` never saves a
+  file with placeholders, so MCP sign-ins made in the sandbox end with it
+  (as in sbx's claude).
+- [x] **P20** `claude-agent-acp` over `sbx exec -i` end to end:
   `initialize`, `session/new`, a prompt, a permission request for a file
   write, the reply and `stopReason`; that it runs the `claude` beside it.
-- [ ] **P21** The codex-acp bun build: `bundle:linux-x64` and
+  **Result:** `sbx exec -i -w WS NAME claude-agent-acp` (through the
+  `sbx-agent` link, so `sbx-launch` sets up first) answers `initialize`
+  (adapter 0.118.1, `loadSession: true`, no auth methods needed) and
+  `session/new` in `bypassPermissions` mode (from `settings.json`; modes
+  `default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`); "17 x 23"
+  gives `391` and `end_turn`; a write plus `ls` runs with no request. After
+  `session/set_mode default` the write asks (`allow-once`, `allow_always`
+  and reject options) and the run goes on once allowed. While it works,
+  the process it starts is `/usr/local/libexec/sbx-tools/claude
+  --output-format stream-json ...`, the binary beside it. Its stderr
+  carries timing lines; stdout is JSON-RPC only.
+- [x] **P21** The codex-acp bun build: `bundle:linux-x64` and
   `bundle:linux-arm64` from the pinned tag in CI (cross-build or native
   runners), the binary starts with `CODEX_PATH` set to the image's codex and
   never fetches its own, and ACP works end to end as in P20.
-- [ ] **P22** codex in a third-party template gets OpenAI or ChatGPT access
+  **Result:** the template's build stage runs on the build platform
+  (`FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-slim@sha256:…`) and
+  cross-compiles with the same targets as upstream's bundle scripts
+  (`bun-linux-x64-baseline`, `bun-linux-arm64`), so neither platform needs
+  emulation; a two-platform `docker buildx` build took under two minutes.
+  Install is `bun install --frozen-lockfile --production --ignore-scripts
+  --omit=optional` from upstream's `package-lock.json` (23 packages; no
+  `@openai/codex` platform binary is fetched), source fetched at the tag
+  and checked against the pinned commit. The binary is 110 MB (Bun
+  runtime). **codex itself must be the release's `codex-package-*`
+  archive, not the bare binary:** codex 0.178's TUI exits with "this CLI
+  has no complete local package" otherwise; the package (bin/codex,
+  codex-exec-server, codex-code-mode-host, rg, bwrap) is checked against
+  the release's own `codex-package_SHA256SUMS` (same digests as the API).
+  With `CODEX_PATH` at the image's codex, `codex-acp` answers `initialize`
+  (2.16.1, `loadSession: true`), `session/new` (modes `read-only`,
+  `workspace-write`, `agent`, `agent-full-access`, current
+  `agent-full-access`; a `models` list) and runs the prompt; the turn ends
+  with JSON-RPC error -32003 "You've hit your usage limit" because the test
+  account's ChatGPT quota is used up until 2026-12-26, so a model answer
+  could not be shown. The codex TUI copies its package (482 MB) into
+  `~/.codex/packages/app-server-daemon` on first start to run its
+  app-server daemon; that is disk in the sandbox, not the image.
+- [x] **P22** codex in a third-party template gets OpenAI or ChatGPT access
   through sbx's proxy (`sbx secret set openai` and `--oauth`), or needs a
   sign-in inside the sandbox kept in a kit-managed auth folder (D6).
-- [ ] **P23** Compressed sizes (amd64 and arm64) of both images, to set
+  **Result: through the proxy.** sbx asks once to approve the template's
+  `openai` credential (the `credential@1` block with OAuth placeholders),
+  then gives it `SBX_CRED_OPENAI_MODE=oauth` (unlike Anthropic, which a
+  template sees as `none`). `sbx-launch` writes what sbx's own codex image
+  has in `config.toml`: a `sandboxd` model provider at
+  `https://chatgpt.com/backend-api/codex` with the bearer
+  `oai-oat01-proxy-managed`, `forced_login_method = "api"`. The TUI and
+  `codex-acp` both reach ChatGPT that way: the answer is the account's
+  usage-limit message, which only a signed-in account gets. A sign-in
+  made inside the sandbox (`~/.codex/auth.json`) wins and is kept in the
+  auth store.
+- [x] **P23** Compressed sizes (amd64 and arm64) of both images, to set
   their budgets.
-- [ ] **P24** The smoke test DL23 needs: can a template image run plain
+  **Result (zstd 19, as `ci.yml` pushes):** `claude-acp` 225 / 225 MB,
+  `codex-acp` 249 / 249 MB. Budgets: 270 MB and 300 MB.
+- [x] **P24** The smoke test DL23 needs: can a template image run plain
   commands under `docker run --entrypoint` on amd64 and (with QEMU) arm64
   in CI, and do `claude --version` and `claude-agent-acp --version` print
   their versions there without network or sign-in?
+  **Result (local Docker with emulation for the other platform):** yes, on
+  both platforms with `--network none`: `claude --version` through
+  `sbx-launch` and the real binary both print `2.1.347 (Claude Code)`,
+  `claude-agent-acp --version` prints `0.118.1`, `codex --version` prints
+  `codex-cli 0.178.0` and `codex-acp --version` prints
+  `@agentclientprotocol/codex-acp 2.16.1`. `ci.yml` runs the same commands
+  after its two-platform build (3.5); the amd64 run was checked to be
+  x86_64 code.
 
 Live paths into open chats (DL22):
 
-- [ ] **P15** opencode: with the TUI open on a session in the sandbox
+- [x] **P15** opencode: with the TUI open on a session in the sandbox
   (`sbx exec -it NAME opencode`), does `sbx exec NAME opencode run
   --session <id> "msg"` show live in that TUI, and is the server shared
   inside sbx's opencode image?
-- [ ] **P16** codex: app-server daemon in the sandbox, TUI with `--remote`
+  **Result: yes, with no change to how opencode starts.** opencode 2.5.1
+  in sbx's image runs a background service that the TUI (`sbx run`) and
+  every `opencode run` share (`--standalone` is the opt-out). With the TUI
+  open, `sbx exec -w WS NAME opencode run --session <id> "<msg>"` put the
+  message in the open chat at once and the turn ran there (it ended with
+  opencode's own sign-in error: no provider on the test host).
+  `opencode session list --format json` gives the newest session first.
+- [x] **P16** codex: app-server daemon in the sandbox, TUI with `--remote`
   to it, and `codex queue --thread <id> --resume "msg"` from a second
   `sbx exec`: does the turn show live in the TUI?
-- [ ] **P17** claude: a background session started in the sandbox, the user
+  **Result: yes, in sbx's codex image and in `codex-acp`, with no
+  `--remote`.** codex 0.178 runs its TUI on the local app-server daemon by
+  default (`--no-daemon` is the opt-out), so `codex queue --thread <id>
+  --message "<msg>" --resume` from another `sbx exec` showed the message
+  in the open TUI and started the turn (ending with the account's usage
+  limit). The flag is `--message`, not a positional. The open thread's id
+  is the newest `~/.codex/sessions/**/rollout-*-<uuid>.jsonl`.
+- [x] **P17** claude: a background session started in the sandbox, the user
   attached with `claude attach <id>`, and `sbx exec -t NAME claude --resume
   <id> "msg"` from the broker: does the turn show live, and what happens
   while claude waits on a question?
+  **Result: yes, in sbx's claude image (2.1.348) and in `claude-acp`
+  (2.1.347).** `claude --bg "<first prompt>"` prints a short id; `claude
+  agents --json --all` maps it to the full `sessionId`. With the user in
+  `claude attach <id>`, `sbx exec -t -w WS NAME claude --resume
+  <sessionId> "<msg>"` joined the running session: the turn showed live in
+  the attached TUI ("17 x 23" answered 391 in both). That process stays a
+  TUI on the broker's pseudo-terminal, so the broker closes it once the
+  message is in (the session keeps running). The short id does not work
+  with `--resume`, and `claude --bg --resume <id>` on a running session
+  starts a **copy** instead. sbx's claude runs with permissions bypassed,
+  so no question was pending to test; the broker treats a refused or
+  failed resume as "no live path" and falls back to the relay.
 
 Relay (DL6):
 
-- [ ] **P5** Run `sbx run --name X` for every agent (claude, codex,
+- [x] **P5** Run `sbx run --name X` for every agent (claude, codex,
   copilot, cursor, devin, docker-agent, droid, kiro, opencode, omp, agy)
   under a host pseudo-terminal (a 50-line Rust or `script` prototype).
   Rendering, window resize, Ctrl-C, Ctrl-Z, exit. Does a second
   `sbx run --name X` from another terminal start a second agent process or
   join the first? Is tmux in any of sbx's images?
-- [ ] **P6** Typing: for every agent, does a bracketed paste of a
+  **Result (a Python `pty` driver with a terminal emulator, sbx 0.56):**
+  all 11 render on the pseudo-terminal and redraw at the new size after a
+  window resize (160x50 to 120x40). Ctrl-Z is passed to the agent as a
+  key (no agent suspends). Two Ctrl-C end every one: claude, codex,
+  copilot, omp and agy from their prompt, cursor, devin, docker-agent,
+  kiro and opencode from their sign-in screens; droid exits by itself
+  (`FACTORY_API_KEY` placeholder refused). A second `sbx run --name X`
+  from another terminal starts **a second agent process** (two `claude`
+  processes in one sandbox), not a view of the first, so one relay belongs
+  to one terminal's chat. **tmux is in all nine of sbx's images**
+  (`/usr/bin/tmux`), contrary to F8's guess for them (ours have none);
+  the relay stays the choice (DL6): tmux would still put its key bindings
+  in the user's way and need screen reading.
+- [x] **P6** Typing: for every agent, does a bracketed paste of a
   multi-line message followed by Enter arrive as one user message? What
   happens when it arrives while the agent works (queued, dropped, or
   interrupts)?
-- [ ] **P7** Idle: does each TUI keep the screen changing while it works
+  **Result:** for the five agents signed in on the test host (claude,
+  codex, copilot, omp, agy) a two-line bracketed paste plus Enter is **one
+  user message**. Sent while the agent works, it is **queued** and handled
+  after or alongside the running turn (claude and omp take it into the
+  turn, copilot and agy show it queued, agy says "alt+m to send
+  immediately"); none dropped it or interrupted the work. The six agents
+  without a sign-in here stop at their sign-in screens, so they stay
+  `chat: false` until checked. **A hazard the idle rules don't cover:
+  modal screens.** A fresh codex showed "Update available" and the
+  test's Enter picked "Update now" (it ran codex's installer); agy's
+  first-run screens and folder-trust question, and agy's "Allow calling
+  this tool?" in the middle of a session, took the Enter the same way.
+  Two rules come from this, for 5.3: the relay is **armed** only after the
+  user's first Enter in that terminal (first-run screens are behind them),
+  and it presses Enter **only when the paste was echoed** (output within
+  1.5 s): in both menus measured (agy's tool approval) the paste drew
+  nothing, while the prompt box redrew within 0.03 s in 26 of 28 pastes
+  (claude missed once, codex once).
+  Without an echo the text is left typed, and the ask says the user must
+  press Enter in that chat.
+- [x] **P7** Idle: does each TUI keep the screen changing while it works
   (spinner, timer) and stop when it waits for input? Measure the longest
   quiet gap while working, to set DL9's 2 seconds.
-- [ ] **P8** Answer tool: with a fake `answer_delegation` server loaded,
+  **Result:** yes. Longest gap between output bytes while a 30-second
+  tool call ran: claude 0.41 s, copilot 0.25 s, omp 0.11 s, agy 0.12 s
+  (spinners and timers). Waiting at the prompt, claude, codex, copilot,
+  omp, opencode, cursor and docker-agent wrote **nothing** for 20 to 30
+  seconds. DL9's 2 seconds stays, five times the longest working gap.
+- [x] **P8** Answer tool: with a fake `answer_delegation` server loaded,
   does each agent that loads the gateway call it with the right id after
   the framed message, in 5 tries out of 5? Which wording works best?
+  **Result:** with this wording, typed into the open chat:
+
+  ```text
+  [sbx-tools] claude-myproject asks (id <32 hex>):
+  <question>
+
+  When you have the answer, call the answer_delegation tool with id "<id>"
+  and your full answer as answer. The asking agent only sees what you send
+  with that tool.
+  ```
+
+  claude, copilot and omp called it **5 times out of 5** with the right id
+  and answer. agy called it 5 out of 5 too, but agy asks "Allow calling
+  this tool?" for MCP tools even in auto mode, so each call waits for the
+  user (the docs tell agy users to pick "always allow"). codex could not
+  be tried (the test account's quota is used up), nor the six agents
+  without a sign-in. The wording names the tool, the id twice (header and
+  instruction) and why it matters; no other wording was needed.
 
 Phases 1 and 2 need P1 to P4. Phase 3 needs P18 to P24. Phase 4 needs P10,
 P20 and P21 (P12 to P14 only for those agents). Phases 5 and 6 need P3 and

@@ -1,0 +1,3 @@
+# Sign-ins sbx-launch keeps in the auth store (see shared/bin/sbx-launch).
+# A sign-in made inside the sandbox (no sbx openai binding).
+.codex/auth.json

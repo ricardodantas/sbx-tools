@@ -349,7 +349,7 @@ fn sandbox_info(name: &str) -> Result<Option<SandboxInfo>> {
 /// shows a template's agent name (`omp`, `agy`); an image reference such as
 /// `ghcr.io/ricardodantas/sbx-tools/omp:1` is read as the template it names.
 fn agent_of_sandbox(sandbox: &str, column: &str) -> Result<&'static Agent> {
-    if let Some(a) = AGENTS.iter().find(|a| a.name == column) {
+    if let Some(a) = AGENTS.iter().find(|a| a.name == acp_agent(column)) {
         return Ok(a);
     }
     if column == "shell" {
@@ -361,8 +361,8 @@ fn agent_of_sandbox(sandbox: &str, column: &str) -> Result<&'static Agent> {
     // templates, and claude. Any agent honours `SBX_<NAME>_KIT`, but only
     // these were tested with a kit image here (plan phase 15.6).
     if column.contains('/')
-        && ["omp", "agy", "claude"].contains(&base)
-        && let Some(a) = AGENTS.iter().find(|a| a.name == base)
+        && ["omp", "agy", "claude", "claude-acp", "codex-acp"].contains(&base)
+        && let Some(a) = AGENTS.iter().find(|a| a.name == acp_agent(base))
     {
         return Ok(a);
     }
@@ -370,6 +370,16 @@ fn agent_of_sandbox(sandbox: &str, column: &str) -> Result<&'static Agent> {
         "sandbox {sandbox} runs {column:?}, which delegate can't hand a task to; it runs {}",
         agent_names().join(", ")
     )
+}
+
+/// The agent an ACP template carries (`claude-acp` is claude); any other
+/// name as it is.
+fn acp_agent(name: &str) -> &str {
+    match name {
+        "claude-acp" => "claude",
+        "codex-acp" => "codex",
+        other => other,
+    }
 }
 
 /// One `workspaces` entry as (host path, path in the sandbox). None when it
@@ -1946,7 +1956,7 @@ mod tests {
             .iter()
             .chain(crate::init::BUILTIN_AGENTS.iter())
             .copied()
-            .filter(|a| *a != "shell")
+            .filter(|a| *a != "shell" && acp_agent(a) == *a)
             .collect();
         let mut names = agent_names();
         want.sort_unstable();
@@ -2042,6 +2052,11 @@ mod tests {
             "omp"
         );
         assert_eq!(agent("example.com/x/agy@sha256:abc").unwrap(), "agy");
+        assert_eq!(agent("claude-acp").unwrap(), "claude");
+        assert_eq!(
+            agent("ghcr.io/ricardodantas/sbx-tools/codex-acp:1").unwrap(),
+            "codex"
+        );
         // Only the templates are read from an image reference.
         assert!(agent("example.com/x/copilot:1").is_err());
         let shell = agent("shell").unwrap_err().to_string();

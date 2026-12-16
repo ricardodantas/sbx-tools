@@ -1,0 +1,5 @@
+# OpenAI API and ChatGPT sign-in, as codex uses them (the codex-acp
+# template). The browser half of a sign-in runs on the host.
+api.openai.com:443
+auth.openai.com:443
+chatgpt.com:443

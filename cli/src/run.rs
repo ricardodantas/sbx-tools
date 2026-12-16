@@ -26,15 +26,16 @@ pub fn sbx_bin() -> String {
 }
 
 /// The kit `sbx create` gets for TEMPLATE: this repo's published image for
-/// omp, agy and mise, else sbx's own agent of that name. `SBX_<NAME>_KIT`
-/// (upper case, `-` as `_`) overrides either.
+/// its templates and mise, else sbx's own agent of that name.
+/// `SBX_<NAME>_KIT` (upper case, `-` as `_`) overrides either.
 pub fn kit_ref(template: &str) -> String {
     let var = format!("SBX_{}_KIT", template.to_uppercase().replace('-', "_"));
-    std::env::var(var).unwrap_or_else(|_| match template {
-        "omp" | "agy" | "mise" => {
+    std::env::var(var).unwrap_or_else(|_| {
+        if template == "mise" || stage::TEMPLATES.contains(&template) {
             format!("ghcr.io/ricardodantas/sbx-tools/{template}:{KITS_VERSION}")
+        } else {
+            template.into()
         }
-        builtin => builtin.into(),
     })
 }
 
