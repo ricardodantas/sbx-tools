@@ -758,7 +758,8 @@ pub fn run(sandbox: &str, info: &Info, cmd: &[String]) -> Result<i32> {
             &mut slave,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut ws,
+            // `*mut` on macOS, `*const` on Linux.
+            &mut ws as *mut libc::winsize as _,
         )
     };
     if rc != 0 {

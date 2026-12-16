@@ -285,7 +285,8 @@ fn claude_resume(name: &str, ws: &str, session: &str, message: &str) -> Result<(
             &mut slave,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut size,
+            // `*mut` on macOS, `*const` on Linux.
+            &mut size as *mut libc::winsize as _,
         )
     } != 0
     {
