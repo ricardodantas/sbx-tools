@@ -160,6 +160,7 @@ export const delegation = {
     { name: "delegation_result", what: "Waits for the answer" },
     { name: "list_delegations", what: "Lists its sandboxes" },
     { name: "remove_delegation", what: "Removes one" },
+    { name: "answer_delegation", what: "Answers a question asked in your chat" },
   ],
 } as const satisfies { commands: readonly Command[]; tools: readonly { name: string; what: string }[] } & Record<string, unknown>;
 

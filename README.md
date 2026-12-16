@@ -414,7 +414,8 @@ Which agents:
   and droid get none: load the server and check that the agent lists
   `delegate` among its tools.
 
-The agent gets four tools:
+The agent gets these tools (`answer_delegation` only on a sandbox's own
+server, the one `sbx-tools run` registers):
 
 | Tool | What it does |
 | --- | --- |
@@ -422,6 +423,18 @@ The agent gets four tools:
 | `delegation_result` | Wait for the agent's final answer; while it is still working, return its latest output |
 | `list_delegations` | List the delegated sandboxes for folders this server allows, with their agent and workspace, and your allowed sandboxes |
 | `remove_delegation` | Remove a delegated sandbox this server created for a folder it allows; never one of yours |
+| `answer_delegation` | Answer a question another agent typed into this chat |
+
+**Follow it in a chat.** With `sbx run codex` open in a second terminal on
+the same project, "ask codex to ..." in claude shows up in that codex chat
+as a new message; codex answers there with `answer_delegation` and claude
+gets the answer. `sbx-tools run` runs `sbx run` on a pseudo-terminal it
+owns, so this works in any terminal on macOS and Linux, for omp, agy,
+claude, codex and copilot. It types only while you and the agent are
+quiet, only printable text, one question at a time; `--no-chat` (or
+`SBX_TOOLS_CHAT=0`) turns it off, and `--ask NAME` lets an agent ask a chat
+on another project. With no chat open, the task runs in a sandbox of its
+own, as below.
 
 omp, agy, claude, codex and copilot run over
 [ACP](https://agentclientprotocol.com) (claude and codex in this project's

@@ -193,6 +193,17 @@ Inside the calling sandbox, the MCP tools:
    followed up: start a new task. In one of the user's own sandboxes,
    permission requests its config didn't approve are denied and listed at
    the end of the answer; tell the user.
+   **Open chats**: when the user has a chat of that agent open on the same
+   project (`sbx run codex` in another terminal), `delegate` types the task
+   into that chat ("Sent the question to the open codex chat in ..."); the
+   user sees it there and that agent answers with `answer_delegation`.
+   `mode` picks: `auto` (default), `chat` (only an open chat; refused when
+   none is), `headless` (never a chat). `model`, or a `workspace` other
+   than `"scratch"` or the chat's folder, skips the chat in `auto`. Chats
+   on other projects need `sbx run <agent> --ask NAME` on your sandbox;
+   `list_delegations` shows the chats you may ask. An ask that would loop
+   back to you, or pass a question on a second time, is refused: answer
+   the question you were asked instead.
 2. `delegation_result` {name, wait_seconds ≤ 40}: poll until the answer
    comes back. "still working" means call it again (it shows the end of
    the run's transcript). sbx's gateway drops calls that take longer than
@@ -200,6 +211,12 @@ Inside the calling sandbox, the MCP tools:
 3. `list_delegations`, `remove_delegation` {name}: list or delete the
    delegated sandboxes for folders this server allows (the list also shows
    the user's allowed sandboxes, which can't be removed).
+4. `answer_delegation` {id, answer}: a message in your own chat that starts
+   with `[sbx-tools] NAME asks (id ID):` is another agent asking you
+   through the user's chat. Do what it asks, then call this once with that
+   id and your full answer: the asking agent sees only what you send here.
+   If you can't do it, still answer, saying why. The user may be watching
+   and can step in.
 
 On a quota error ("Individual quota reached"), call `delegate` again with
 another `model` (for agy, a name from `agy models`; for opencode and

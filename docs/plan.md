@@ -1409,6 +1409,25 @@ DL21).
   answered a follow-up in the same session; codex's session opened and the
   prompt reached ChatGPT (usage limit on the test account).
 
+### Phase 21: chats the user can see (CLI 1.25.0)
+
+Plan: [delegation-plan.md](delegation-plan.md), Phases 5 and 6 (DL6 to
+DL15).
+
+- `cli/src/chat.rs`: `sbx-tools run` runs `sbx run` on a pseudo-terminal it
+  owns (for omp, agy, claude, codex and copilot, in a terminal; `--no-chat`
+  and `SBX_TOOLS_CHAT=0` opt out), with a socket in `~/.cache/sbx-tools/chats`
+  (or `/tmp/sbx-tools-<uid>` when that path is too long for one) and a
+  registry file. It types a message only after the user's first Enter,
+  while keys (3 s) and screen (2 s) are quiet and nothing typed is
+  pending, as a sanitised bracketed paste, Enter only after the echo.
+- `cli/src/asks.rs` and `mcp.rs`: `delegate` sends a task to an open chat
+  the caller may ask (same project, or `--ask NAME`), `answer_delegation`
+  on the chat's own server answers it, records under `delegations/asks/`
+  refuse cycles and a third hop; `mode` picks auto, chat or headless.
+- End to end with real claude and copilot chats: questions both ways, a
+  cycle refused, a question held while the user typed.
+
 ## Lessons carried over from `sandbox-dev`
 
 `sandbox-dev` was the first attempt: one big image (Homebrew + mise + every

@@ -11,6 +11,8 @@
 //! outside those roots, and host sign-ins are never handed over.
 
 use crate::acp;
+use crate::asks;
+use crate::chat;
 use crate::mcp_common::{self, Handler, Reply, text};
 use crate::run::{self, RunArgs, sandbox_exists, sanitize_name, sbx_bin};
 use anyhow::{Context, Result, anyhow, bail};
@@ -201,6 +203,92 @@ struct Run {
     result: Option<Value>,
     /// For a run in one of the user's own sandboxes: the agent it runs.
     user_agent: Option<&'static str>,
+    /// A line added to the end of the answer (DL10: how to follow the next
+    /// question in a chat).
+    hint: Option<String>,
+}
+
+/// `delegate`'s `mode` (DL10).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mode {
+    /// An open chat the caller may ask, else a sandbox of the agent's own.
+    Auto,
+    /// Only an open chat; refused when there is none.
+    Chat,
+    /// Never a chat.
+    Headless,
+}
+
+fn mode_of(args: &Value) -> Result<Mode> {
+    match args["mode"].as_str().unwrap_or_default() {
+        "" | "auto" => Ok(Mode::Auto),
+        "chat" => Ok(Mode::Chat),
+        "headless" => Ok(Mode::Headless),
+        m => bail!("mode must be auto, chat or headless, not {m:?}"),
+    }
+}
+
+/// Whether the caller may ask the open chat `c` (DL8): a chat with its own
+/// delegation server (so it can answer), other than the caller, on the
+/// caller's own project or allowed with `--ask` / `--allow-sandbox`.
+fn may_ask(
+    c: &chat::Chat,
+    caller: Option<&str>,
+    primary: Option<&Path>,
+    allowed: &[String],
+) -> bool {
+    let same_project = || {
+        let (Some(ws), Some(p)) = (c.workspace.as_deref(), primary) else {
+            return false;
+        };
+        let ws = Path::new(ws);
+        ws.canonicalize().unwrap_or_else(|_| ws.to_path_buf()) == p
+    };
+    c.answers
+        && caller != Some(c.sandbox.as_str())
+        && (allowed.contains(&c.sandbox) || same_project())
+}
+
+/// The open chat a `delegate` goes to: of `sandbox` when one is named,
+/// else the first of `agent`'s that the caller may ask.
+fn pick_chat<'a>(
+    chats: &'a [chat::Chat],
+    agent: Option<&str>,
+    sandbox: Option<&str>,
+    caller: Option<&str>,
+    primary: Option<&Path>,
+    allowed: &[String],
+) -> Option<&'a chat::Chat> {
+    chats.iter().find(|c| {
+        sandbox.is_none_or(|s| c.sandbox == s)
+            && agent.is_none_or(|a| c.agent == a)
+            && may_ask(c, caller, primary, allowed)
+    })
+}
+
+/// The message the relay types into a chat (DL14), worded as P8 found
+/// agents follow it.
+fn framed(from: &str, id: &str, task: &str) -> String {
+    format!(
+        "[sbx-tools] {from} asks (id {id}):\n{task}\n\nWhen you have the answer, call the answer_delegation tool \
+         with id \"{id}\" and your full answer as answer. The asking agent only sees what you send with that tool."
+    )
+}
+
+/// `text` cut to `MAX_OUTPUT` characters, keeping the start (an answer
+/// someone wrote reads from the top).
+fn cap_answer(text: &str) -> String {
+    match text.char_indices().nth(MAX_OUTPUT) {
+        None => text.to_string(),
+        Some((i, _)) => format!("{}\n[cut at {MAX_OUTPUT} characters]", &text[..i]),
+    }
+}
+
+/// `note` added as a last paragraph of a tool result's text.
+fn append_note(result: &mut Value, note: &str) {
+    if let Some(t) = result["content"][0]["text"].as_str() {
+        result["content"][0]["text"] = Value::String(format!("{t}\n\n{note}"));
+    }
 }
 
 pub fn serve(opts: Options) -> Result<()> {
@@ -248,6 +336,10 @@ struct Agent {
     /// The ACP command was checked end to end with a signed-in agent (P10,
     /// Phase 4.6): runs use it. Until then the headless command runs.
     acp_checked: bool,
+    /// A chat of this agent opened with `sbx-tools run` runs the terminal
+    /// relay, and takes questions from other agents (DL6, P6, P8): checked
+    /// with a signed-in agent. The others start as before.
+    chat: bool,
     /// The template whose sandboxes carry the ACP command, when sbx's own
     /// image of this agent doesn't (claude and codex, DL19).
     template: Option<&'static str>,
@@ -268,6 +360,7 @@ const AGENTS: [Agent; 11] = [
         name: "omp",
         acp: &["sbx-launch", "omp", "acp"],
         acp_checked: true,
+        chat: true,
         template: None,
         command: &["sbx-launch", "omp"],
         task: Task::After(&["-p"]),
@@ -278,6 +371,7 @@ const AGENTS: [Agent; 11] = [
         name: "agy",
         acp: &["sbx-launch", "agy", "acp"],
         acp_checked: true,
+        chat: true,
         template: None,
         command: &["sbx-launch", "agy"],
         task: Task::After(&["-p"]),
@@ -288,6 +382,7 @@ const AGENTS: [Agent; 11] = [
         name: "claude",
         acp: &["claude-agent-acp"],
         acp_checked: true,
+        chat: true,
         template: Some("claude-acp"),
         command: &["claude", "-p", "--dangerously-skip-permissions"],
         task: Task::After(&["--"]),
@@ -298,6 +393,7 @@ const AGENTS: [Agent; 11] = [
         name: "codex",
         acp: &["codex-acp"],
         acp_checked: true,
+        chat: true,
         template: Some("codex-acp"),
         command: &[
             "codex",
@@ -314,6 +410,7 @@ const AGENTS: [Agent; 11] = [
         name: "copilot",
         acp: &["copilot", "--acp", "--stdio"],
         acp_checked: true,
+        chat: true,
         template: None,
         command: &["copilot", "--yolo", "--no-ask-user", "-s"],
         task: Task::Joined("--prompt="),
@@ -324,6 +421,7 @@ const AGENTS: [Agent; 11] = [
         name: "cursor",
         acp: &["cursor-agent", "acp"],
         acp_checked: false,
+        chat: false,
         template: None,
         command: &[
             "cursor-agent",
@@ -341,6 +439,7 @@ const AGENTS: [Agent; 11] = [
         name: "devin",
         acp: &["devin", "acp"],
         acp_checked: false,
+        chat: false,
         template: None,
         command: &[
             "devin",
@@ -356,6 +455,7 @@ const AGENTS: [Agent; 11] = [
         name: "docker-agent",
         acp: &["docker-agent", "serve", "acp"],
         acp_checked: false,
+        chat: false,
         template: None,
         // `default` is docker-agent's built-in coding agent; the first
         // positional is the agent file, so a task needs one named.
@@ -375,6 +475,7 @@ const AGENTS: [Agent; 11] = [
         name: "droid",
         acp: &["droid", "exec", "--output-format", "acp"],
         acp_checked: false,
+        chat: false,
         template: None,
         command: &["droid", "exec", "--skip-permissions-unsafe"],
         task: Task::After(&["--"]),
@@ -385,6 +486,7 @@ const AGENTS: [Agent; 11] = [
         name: "kiro",
         acp: &["kiro-cli", "acp", "--trust-all-tools"],
         acp_checked: false,
+        chat: false,
         template: None,
         command: &[
             "kiro-cli",
@@ -402,6 +504,7 @@ const AGENTS: [Agent; 11] = [
         name: "opencode",
         acp: &["opencode", "acp"],
         acp_checked: false,
+        chat: false,
         template: None,
         command: &["opencode", "run", "--auto"],
         task: Task::After(&["--"]),
@@ -473,7 +576,7 @@ impl Agent {
 /// each must look like a sandbox name (so it can't become an `sbx` flag),
 /// and none may start with `dlg-`, the names of the sandboxes this server
 /// makes itself, so a user sandbox can never be taken for one of those.
-fn allowed_sandbox_names(names: &[String]) -> Result<Vec<String>> {
+pub fn allowed_sandbox_names(names: &[String]) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for n in names {
         let looks_right = n.len() <= 63
@@ -592,6 +695,21 @@ fn agent_of_sandbox(sandbox: &str, column: &str) -> Result<&'static Agent> {
     )
 }
 
+/// The agent whose chat `sbx-tools run TEMPLATE` opens, when that agent's
+/// chat takes questions (its row's `chat`).
+pub fn chat_agent(template: &str) -> Option<&'static str> {
+    AGENTS
+        .iter()
+        .find(|a| a.name == acp_agent(template) && a.chat)
+        .map(|a| a.name)
+}
+
+/// The primary read-write workspace of sandbox `name`, from `sbx ls`.
+pub fn primary_workspace(name: &str) -> Option<String> {
+    let info = sandbox_info(name).ok().flatten()?;
+    writable_workspaces(&info).into_iter().next()
+}
+
 /// The agent an ACP template carries (`claude-acp` is claude); any other
 /// name as it is.
 fn acp_agent(name: &str) -> &str {
@@ -666,8 +784,18 @@ fn instructions(caller: Option<&str>) -> String {
          server (--allow-sandbox NAME; list_delegations shows them), pass its name as `sandbox` to run the task \
          there instead. Such a task runs with that sandbox's own agent, config, sign-ins and MCP servers, so it \
          can reach any MCP server loaded there, such as 1Password or this server itself (a loop). Name a \
-         sandbox only when the user asked for it, and never the sandbox you are running in.",
-        default_workspace(caller)
+         sandbox only when the user asked for it, and never the sandbox you are running in. When the user has \
+         a chat of the agent open on the same project (`sbx run AGENT` in another terminal), the question goes \
+         into that chat instead, where the user sees it, and that agent answers with answer_delegation; mode \
+         \"headless\" skips open chats, mode \"chat\" refuses when none is open.{}",
+        default_workspace(caller),
+        if caller.is_some() {
+            " When a message in your own chat starts with \"[sbx-tools] NAME asks (id ID):\", another agent is \
+             asking you: do what it asks, then send your full answer with answer_delegation (that id and your \
+             answer); the asking agent sees nothing else."
+        } else {
+            ""
+        }
     )
 }
 
@@ -698,7 +826,7 @@ fn tools(allowed: &[String], caller: Option<&str>) -> Value {
                  \"scratch\") for an empty scratch folder, or with `sandbox` for that sandbox's own workspace."
             .to_string(),
     };
-    json!([
+    let mut tools = json!([
         {
             "name": "delegate",
             "description": format!("Hand a task to another coding agent, for example when the user says {TRIGGERS}. Waits up to `wait_seconds` (default 30) and returns the agent's answer if it is done by then; otherwise returns the run's name: get the answer with delegation_result. By default the agent runs in a new sandbox of its own, dlg-AGENT-FOLDER: each starts with the user's host skills, subagents and MCP servers for that agent, never this server. The same agent and folder reuse one sandbox, so later tasks can build on earlier work; one task runs per sandbox at a time. This host runs at most 4 tasks at once and keeps at most 12 sandboxes (remove_delegation frees one). With `sandbox`, the task runs in one of the user's own sandboxes instead (only those allowed with --allow-sandbox), with that sandbox's own agent, config, sign-ins and MCP servers: it can reach every MCP server loaded there, such as 1Password or this server itself (a loop). Never name the sandbox you are running in."),
@@ -712,7 +840,8 @@ fn tools(allowed: &[String], caller: Option<&str>) -> Value {
                     "model": {"type": "string", "description": "Model for this task: a name that agent knows (for agy, from `agy models`; for opencode and docker-agent, provider/model such as anthropic/claude-sonnet-5). Over ACP it sets the session's model; headless, the agent's --model. Omit to use the agent's default."},
                     "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MIN, "description": "Give up after this long (default 20)"},
                     "wait_seconds": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECS, "description": "How long this call waits for the answer before it returns the run's name (default 30)"},
-                    "follow_up": {"type": "string", "description": "The name of a finished run (as delegate returned it) to send this task to as the next turn of the same agent session, so the agent keeps what it learned. Agent, sandbox and workspace come from that run; leave them out. The session stays open 10 minutes after a turn (longer for agents that can load a session again)."}
+                    "follow_up": {"type": "string", "description": "The name of a finished run (as delegate returned it) to send this task to as the next turn of the same agent session, so the agent keeps what it learned. Agent, sandbox and workspace come from that run; leave them out. The session stays open 10 minutes after a turn (longer for agents that can load a session again)."},
+                    "mode": {"type": "string", "enum": ["auto", "chat", "headless"], "description": "auto (default): if the user has a chat of that agent open on this project (or one allowed with --ask), ask it there, where the user sees it; else run the agent in a sandbox of its own. chat: only an open chat. headless: never a chat. An open chat works in its own folder with its own model, so with `model`, or a `workspace` other than \"scratch\" or the chat's own folder, auto skips it."}
                 },
                 "required": ["task"]
             }
@@ -743,7 +872,25 @@ fn tools(allowed: &[String], caller: Option<&str>) -> Value {
                 "required": ["name"]
             }
         }
-    ])
+    ]);
+    // A chat's own server: questions typed into the chat come back here.
+    if caller.is_some()
+        && let Some(list) = tools.as_array_mut()
+    {
+        list.push(json!({
+            "name": "answer_delegation",
+            "description": "Send your answer to a question another agent typed into this chat. Such a message starts with \"[sbx-tools] NAME asks (id ID):\". Call it once, when you are done, with that id and your full answer: the asking agent sees only what you send here.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "The id from the question's first line"},
+                    "answer": {"type": "string", "description": "Your full answer"}
+                },
+                "required": ["id", "answer"]
+            }
+        }));
+    }
+    tools
 }
 
 /// The `workspace` value that asks for the agent's empty scratch folder.
@@ -840,6 +987,7 @@ impl Handler for Server {
             "delegation_result" => self.result(args),
             "list_delegations" => self.list(),
             "remove_delegation" => self.remove(args),
+            "answer_delegation" if self.caller.is_some() => self.answer(args),
             other => Err(anyhow::anyhow!("unknown tool {other}")),
         };
         result.unwrap_or_else(|e| text(format!("{e:#}"), true))
@@ -1098,8 +1246,15 @@ impl Server {
             .as_u64()
             .unwrap_or(DEFAULT_TIMEOUT_MIN)
             .clamp(1, MAX_TIMEOUT_MIN);
+        let mode = mode_of(args)?;
         if let Some(run) = follow_up {
             return self.start_follow_up(run, task, minutes);
+        }
+        if mode != Mode::Headless
+            && let Some(started) =
+                self.try_chat(args, asked_sandbox, mode, &task, model.as_deref(), minutes)?
+        {
+            return Ok(started);
         }
         if let Some(sandbox) = asked_sandbox {
             // Never falls back to a new sandbox: a refusal here is final.
@@ -1125,6 +1280,17 @@ impl Server {
             }
             let mut runs = self.runs.lock().unwrap();
             self.claim(&mut runs, &name, None)?;
+            if mode == Mode::Auto
+                && agent_spec(agent).is_ok_and(|a| a.chat)
+                && self.caller.is_some()
+                && let Some(r) = runs.get_mut(&name)
+            {
+                r.hint = Some(format!(
+                    "(No {agent} chat is open on this project, so it ran in {name}. To follow the next question \
+                     in a chat, the user can open `sbx run {agent}` in {}.)",
+                    ws.display()
+                ));
+            }
             map.insert(
                 name.clone(),
                 Delegation {
@@ -1147,6 +1313,305 @@ impl Server {
             false,
         );
         Ok(Started { name, message })
+    }
+
+    /// `delegate` to an open chat, when there is one the caller may ask
+    /// (DL8, DL10): None to go on as a headless run.
+    fn try_chat(
+        self: &Arc<Self>,
+        args: &Value,
+        sandbox: Option<&str>,
+        mode: Mode,
+        task: &str,
+        model: Option<&str>,
+        minutes: u64,
+    ) -> Result<Option<Started>> {
+        let agent = args["agent"].as_str().filter(|a| !a.is_empty());
+        // An open chat works in its own folder with its own model: a task
+        // that needs another folder or model isn't for it. "scratch" (no
+        // files needed) and the chat's own folder are fine.
+        let workspace = args["workspace"]
+            .as_str()
+            .filter(|w| !w.is_empty() && *w != SCRATCH);
+        if model.is_some() {
+            if mode == Mode::Chat {
+                bail!(
+                    "an open chat works with its own model: leave out `model` with mode \"chat\""
+                );
+            }
+            return Ok(None);
+        }
+        let asked_ws = workspace.and_then(|w| self.allowed_folder(w));
+        if workspace.is_some() && asked_ws.is_none() {
+            // Not a folder this server allows: the headless path says why.
+            if mode == Mode::Chat {
+                bail!(
+                    "an open chat works in its own folder: leave out `workspace` with mode \"chat\""
+                );
+            }
+            return Ok(None);
+        }
+        let in_its_folder = |c: &chat::Chat| {
+            asked_ws.as_deref().is_none_or(|w| {
+                c.workspace
+                    .as_deref()
+                    .and_then(|cw| Path::new(cw).canonicalize().ok())
+                    .is_some_and(|cw| cw == w)
+            })
+        };
+        let chats: Vec<chat::Chat> = chat::chats()
+            .into_iter()
+            .filter(|c| in_its_folder(c))
+            .collect();
+        let primary = self
+            .caller_roots()
+            .ok()
+            .flatten()
+            .and_then(|c| c.primary.clone());
+        let found = pick_chat(
+            &chats,
+            agent,
+            sandbox,
+            self.caller.as_deref(),
+            primary.as_deref(),
+            &self.sandboxes,
+        );
+        match found {
+            Some(c) => self.start_chat_ask(c.clone(), task, minutes).map(Some),
+            None if mode == Mode::Chat => {
+                let what = match (sandbox, agent) {
+                    (Some(s), _) => format!("{s} has no open chat this agent may ask"),
+                    (None, Some(a)) => format!("no chat of {a} that this agent may ask is open"),
+                    (None, None) => "no open chat".to_string(),
+                };
+                let open = match (agent, primary.as_deref()) {
+                    (Some(a), Some(p)) => format!(
+                        "; the user can open one with `sbx run {a}` in {} (chats on the same project may be asked)",
+                        p.display()
+                    ),
+                    _ => String::new(),
+                };
+                bail!("{what}{open}, or leave out mode to run it in a sandbox of its own")
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Type the task into chat `c` and wait for `answer_delegation` there,
+    /// on a thread of its own: the run is named after the chat's sandbox.
+    fn start_chat_ask(
+        self: &Arc<Self>,
+        c: chat::Chat,
+        task: &str,
+        minutes: u64,
+    ) -> Result<Started> {
+        let from = self.caller.clone().unwrap_or_else(|| "sbx-tools".into());
+        let id = asks::new_id()?;
+        let message = framed(&from, &id, task);
+        if message.len() > chat::MAX_TEXT {
+            bail!(
+                "the task is longer than a chat message can be ({} KiB); pass mode \"headless\" to run it in a sandbox of the agent's own",
+                chat::MAX_TEXT / 1024
+            );
+        }
+        let dir = asks::dir(&state_dir()?)?;
+        let name = c.sandbox.clone();
+        let agent = agent_spec(&c.agent).map(|a| a.name).ok();
+        {
+            let _host = HostLock::take(&self.state_file)?;
+            let at = asks::now();
+            let depth = asks::check(&asks::all(&dir), &from, &name, at)?;
+            let mut runs = self.runs.lock().unwrap();
+            if runs.get(&name).is_some_and(|r| r.result.is_none()) {
+                bail!(
+                    "{name} is still working on a question from you; wait for it with delegation_result"
+                );
+            }
+            asks::save(
+                &dir,
+                &asks::Ask {
+                    id: id.clone(),
+                    from: from.clone(),
+                    to: name.clone(),
+                    depth,
+                    state: asks::State::Open,
+                    answer: None,
+                    deadline: at + minutes * 60,
+                },
+            )?;
+            runs.insert(
+                name.clone(),
+                Run {
+                    started: Instant::now(),
+                    result: None,
+                    user_agent: agent,
+                    hint: None,
+                },
+            );
+        }
+        self.follows.lock().unwrap().remove(&name);
+        let (server, run, ask_id) = (self.clone(), name.clone(), id.clone());
+        let spawned = std::thread::Builder::new().spawn(move || {
+            let result = server.run_chat_ask(&c, &ask_id, &message, minutes);
+            if let Some(r) = server.runs.lock().unwrap().get_mut(&run) {
+                r.result = Some(result);
+            }
+            server.done.notify_all();
+        });
+        if let Err(e) = spawned {
+            self.runs.lock().unwrap().remove(&name);
+            self.close_ask(&id);
+            bail!("cannot start the task: {e}");
+        }
+        let agent = agent.unwrap_or("its agent");
+        Ok(Started {
+            message: text(
+                format!(
+                    "Sent the question to the open {agent} chat in {name}, where the user sees it; {agent} answers \
+                     there. Call delegation_result with name \"{name}\" to get the answer."
+                ),
+                false,
+            ),
+            name,
+        })
+    }
+
+    /// Mark ask `id` closed (timed out, or its chat ended), unless it was
+    /// answered meanwhile.
+    fn close_ask(&self, id: &str) {
+        let Ok(dir) = state_dir().and_then(|d| asks::dir(&d)) else {
+            return;
+        };
+        if let Ok(_host) = HostLock::take(&self.state_file)
+            && let Some(mut a) = asks::load(&dir, id)
+            && a.state == asks::State::Open
+        {
+            a.state = asks::State::Closed;
+            let _ = asks::save(&dir, &a);
+        }
+    }
+
+    /// Hand the message to the relay and wait for the answer. Keeps the
+    /// relay connection open until then: closing it tells the chat to take
+    /// its next question.
+    fn run_chat_ask(&self, c: &chat::Chat, id: &str, message: &str, minutes: u64) -> Value {
+        let name = &c.sandbox;
+        let log_path = state_dir().map(|d| d.join(format!("{name}.log")));
+        let mut log = log_path.as_ref().ok().and_then(|p| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+                .ok()
+        });
+        let mut note = |s: &str| {
+            if let Some(f) = log.as_mut() {
+                let _ = writeln!(f, "{s}");
+            }
+        };
+        note(&format!(
+            "--- question {id} ---\n{}",
+            printable_line(message)
+        ));
+        let answered = || {
+            state_dir()
+                .and_then(|d| asks::dir(&d))
+                .ok()
+                .and_then(|d| asks::load(&d, id))
+                .filter(|a| a.state == asks::State::Answered)
+                .and_then(|a| a.answer)
+        };
+        let reply = |answer: String| {
+            text(
+                format!("{} answered in its chat in {name}:\n{answer}", c.agent),
+                false,
+            )
+        };
+        let mut delivery = match chat::send(c, id, message) {
+            Ok(d) => d,
+            Err(e) => {
+                self.close_ask(id);
+                note(&format!("failed: {e:#}"));
+                return text(
+                    format!(
+                        "{e:#}; the chat may have just ended. Ask again, or pass mode \"headless\""
+                    ),
+                    true,
+                );
+            }
+        };
+        let deadline = Instant::now() + time_limit(minutes);
+        let mut typed = false;
+        loop {
+            if let Some(a) = answered() {
+                note(&format!("answer:\n{a}"));
+                return reply(a);
+            }
+            if Instant::now() >= deadline {
+                self.close_ask(id);
+                note("no answer before the time limit");
+                let typed_note = if typed {
+                    " It was typed but not sent: the user needs to press Enter in that chat."
+                } else {
+                    ""
+                };
+                return text(
+                    format!("No answer yet; the question is in {name}'s chat.{typed_note}"),
+                    true,
+                );
+            }
+            match delivery.next(Duration::from_secs(1)) {
+                None => {}
+                Some(chat::Status::Queued) => note("queued: waiting for the chat to be quiet"),
+                Some(chat::Status::Delivered) => note("delivered"),
+                Some(chat::Status::Typed) => {
+                    typed = true;
+                    note(
+                        "typed, but Enter is left to the user (the chat didn't show the text, or the user was typing)",
+                    );
+                }
+                Some(chat::Status::Busy) => {
+                    self.close_ask(id);
+                    note("refused: the chat's queue is full");
+                    return text(
+                        format!(
+                            "{name}'s chat already has 3 questions waiting; ask again later, or pass mode \"headless\""
+                        ),
+                        true,
+                    );
+                }
+                Some(chat::Status::Gone) => {
+                    if let Some(a) = answered() {
+                        note(&format!("answer:\n{a}"));
+                        return reply(a);
+                    }
+                    self.close_ask(id);
+                    note("the chat ended");
+                    return text(
+                        format!("The chat in {name} ended before {} answered.", c.agent),
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    /// `answer_delegation`: an answer from this server's caller to a
+    /// question typed into its chat (DL7).
+    fn answer(&self, args: &Value) -> Result<Value> {
+        let caller = self
+            .caller
+            .as_deref()
+            .context("answer_delegation needs a chat's own server")?;
+        let id = args["id"].as_str().unwrap_or_default().trim();
+        let answer = args["answer"]
+            .as_str()
+            .filter(|a| !a.trim().is_empty())
+            .context("answer is empty")?;
+        let dir = asks::dir(&state_dir()?)?;
+        let _host = HostLock::take(&self.state_file)?;
+        let a = asks::answer(&dir, id, caller, &cap_answer(answer), asks::now())?;
+        Ok(text(format!("Sent your answer to {}.", a.from), false))
     }
 
     /// The run's result if it ends within `secs` seconds.
@@ -1322,6 +1787,10 @@ impl Server {
                 )
                 .unwrap_or_else(|e| text(format!("{e:#}"), true));
             if let Some(r) = server.runs.lock().unwrap().get_mut(&run) {
+                let mut result = result;
+                if let Some(h) = r.hint.take() {
+                    append_note(&mut result, &h);
+                }
                 r.result = Some(result);
             }
             server.release(&run);
@@ -1361,6 +1830,7 @@ impl Server {
                 started: Instant::now(),
                 result: None,
                 user_agent,
+                hint: None,
             },
         );
         Ok(())
@@ -1834,6 +2304,26 @@ impl Server {
             lines.push(format!(
                 "{n}  user sandbox (allowed with --allow-sandbox; not removable here){state}"
             ));
+        }
+        drop(runs);
+        // Open chats this caller may ask (DL8): delegate goes there first.
+        let primary = self
+            .caller_roots()
+            .ok()
+            .flatten()
+            .and_then(|c| c.primary.clone());
+        for c in chat::chats() {
+            if may_ask(
+                &c,
+                self.caller.as_deref(),
+                primary.as_deref(),
+                &self.sandboxes,
+            ) {
+                lines.push(format!(
+                    "{}  open chat of {}  (delegate with agent {} asks it there, where the user sees it)",
+                    c.sandbox, c.agent, c.agent
+                ));
+            }
         }
         if lines.is_empty() {
             return Ok(text("No delegations yet.", false));
@@ -2468,6 +2958,68 @@ mod tests {
 
     fn server(roots: Vec<PathBuf>) -> Arc<Server> {
         Arc::new(Server::new(&roots).unwrap())
+    }
+
+    fn open_chat(sandbox: &str, agent: &str, ws: &str, answers: bool) -> chat::Chat {
+        chat::Chat {
+            sandbox: sandbox.into(),
+            agent: agent.into(),
+            workspace: Some(ws.into()),
+            path: "relay".into(),
+            answers,
+            pid: 1,
+            socket: PathBuf::from("/x"),
+        }
+    }
+
+    #[test]
+    fn a_chat_is_picked_on_the_same_project_or_when_allowed() {
+        let p = Path::new("/nonexistent/proj");
+        let chats = [
+            open_chat("claude-proj", "claude", "/nonexistent/proj", true),
+            open_chat("codex-other", "codex", "/nonexistent/other", true),
+            open_chat("codex-proj", "codex", "/nonexistent/proj", true),
+            open_chat("copilot-proj", "copilot", "/nonexistent/proj", false),
+        ];
+        let pick = |agent, sandbox, allowed: &[String]| {
+            pick_chat(
+                &chats,
+                agent,
+                sandbox,
+                Some("claude-proj"),
+                Some(p),
+                allowed,
+            )
+            .map(|c| c.sandbox.as_str())
+        };
+        // Same project: the one on another folder is skipped.
+        assert_eq!(pick(Some("codex"), None, &[]), Some("codex-proj"));
+        // Never the caller's own chat.
+        assert_eq!(pick(Some("claude"), None, &[]), None);
+        // A chat whose agent has no delegation server can't answer.
+        assert_eq!(pick(Some("copilot"), None, &[]), None);
+        // Another project's chat only when allowed (--ask).
+        assert_eq!(pick(None, Some("codex-other"), &[]), None);
+        assert_eq!(
+            pick(None, Some("codex-other"), &["codex-other".to_string()]),
+            Some("codex-other")
+        );
+        // No caller and no allowed name: nothing to ask.
+        assert!(pick_chat(&chats, Some("codex"), None, None, None, &[]).is_none());
+        assert_eq!(mode_of(&json!({})).unwrap(), Mode::Auto);
+        assert_eq!(mode_of(&json!({"mode": "chat"})).unwrap(), Mode::Chat);
+        assert!(mode_of(&json!({"mode": "live"})).is_err());
+    }
+
+    #[test]
+    fn the_framed_message_names_the_tool_and_the_id_twice() {
+        let m = framed("omp-proj", "ab12", "Review the diff");
+        assert!(m.starts_with("[sbx-tools] omp-proj asks (id ab12):\nReview the diff\n\n"));
+        assert!(m.contains("call the answer_delegation tool with id \"ab12\""));
+        let long = "é".repeat(MAX_OUTPUT + 5);
+        let c = cap_answer(&long);
+        assert!(c.ends_with("[cut at 100000 characters]"));
+        assert_eq!(c.chars().filter(|&x| x == 'é').count(), MAX_OUTPUT);
     }
 
     #[test]

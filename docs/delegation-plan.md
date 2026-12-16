@@ -1026,7 +1026,7 @@ headless command (`acp_checked: false`), or has no live path, or no chat
 
 ### Phase 5: the terminal relay (DL6, DL9, DL14, DL15)
 
-- [ ] **5.1** Proposed module `cli/src/chat.rs`: when stdin and stdout
+- [x] **5.1** Proposed module `cli/src/chat.rs`: when stdin and stdout
   are terminals and the agent's row in `mcp.rs` `AGENTS` allows chat,
   `cmd_run` opens a pseudo-terminal (`libc::openpty`, already a
   dependency), puts the user's terminal in raw mode, runs
@@ -1034,54 +1034,142 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   size changes (SIGWINCH) and restores the terminal on every exit path
   (exit, signal, panic). Exit code is the child's. Without a terminal, or
   with `--no-chat` or `SBX_TOOLS_CHAT=0`, it `exec`s as today.
-- [ ] **5.2** The socket and registry (DL15): created at start, removed at
+  **Done.** `chat::run`: `openpty` at the user's size, the child in its
+  own session with the terminal as its controlling one, raw mode with the
+  old settings restored by a guard, a panic hook and before `exit`;
+  SIGWINCH copies the size, SIGTERM/HUP/INT/QUIT hang the child up (killed
+  3 s later). Bytes to the agent are written non-blocking from a buffer,
+  so a long paste can't deadlock against the agent's output. The `AGENTS`
+  rows gain `chat` (true for omp, agy, claude, codex, copilot: P6, P8).
+  Checked under a real pseudo-terminal (`/tmp` Python driver, fake sbx):
+  the start size (30x100) and a resize (40x120) reached `stty size` in the
+  child, keys went through, the exit code (7) came back, and the shell
+  after it had `icanon echo` again.
+- [x] **5.2** The socket and registry (DL15): created at start, removed at
   exit; a stale pair (dead pid) is replaced. One relay per sandbox: a
   second `sbx-tools run` for the same sandbox runs without a socket and
   says so (or follows P5's answer).
-- [ ] **5.3** Delivery (DL9, DL14): the idle tracker (time of last key from
+  **Done.** One relay per sandbox through an `flock` on
+  `chats/<sandbox>.lock`, held while it runs (a dead relay's lock is
+  free, so its files are replaced). The registry file is written
+  atomically, `0600`. A socket path longer than a socket takes (macOS's
+  `$TMPDIR`, a deep `XDG_CACHE_HOME`) moves to `/tmp/sbx-tools-<uid>`
+  (`0700`, used only when it is the user's own), named by a hash of the
+  chats folder and sandbox; the registry names the socket. Statuses are
+  JSON lines: `queued`, `delivered`, `typed` (no echo, or the user typed:
+  Enter left to the user), `busy`, `gone`, and `invalid`.
+- [x] **5.3** Delivery (DL9, DL14): the idle tracker (time of last key from
   the user, bytes typed since the last Enter, time of last screen output),
   the queue of at most 3, sanitising and bracketed paste. Unit tests with
   an injected clock: idle, busy, user typing, pending input, queue full,
   child gone; the sanitiser on ESC, CSI, OSC, BEL, C1, DEL and an embedded
   `ESC [201~`.
-- [ ] **5.4** Tests that need no terminal: a hidden `SBX_TOOLS_CHAT_TEST=1`
+  **Done.** `chat::Tracker` and `chat::Relay` take the clock as an
+  argument. With P6's rules: armed after the user's first Enter, Enter
+  300 ms after the paste's echo, `typed` after 1.5 s without one or when
+  the user types meanwhile; escape sequences from the terminal (arrows,
+  focus and mouse reports) are not pending text; backspace, Ctrl-C and
+  Ctrl-U take it back. One ask at a time: the next is typed once the
+  server closes the previous one's connection. 9 unit tests.
+- [x] **5.4** Tests that need no terminal: a hidden `SBX_TOOLS_CHAT_TEST=1`
   runs the relay with pipes instead of the user's terminal, against a fake
   `sbx run` that records its stdin. Shell tests: a message arrives framed
   and once; nothing arrives while the fake writes output or while test
   input is pending; `gone` after the child exits; socket mode `0600`,
   folder `0700`, and a connection from another uid refused (skipped when
   the test can't switch user).
+  **Done.** `tests/sbx-tools-chat.test.sh` (8 tests; the client is a few
+  lines of `python3`): framed once with its control characters gone, held
+  while the fake draws and while `abc` is pending, `busy` for a fourth
+  ask, `gone` to the three queued when the chat ends, a second run of the
+  same sandbox, a dead relay's files replaced, `--no-chat`,
+  `SBX_TOOLS_CHAT=0` and docker-agent (`chat: false`) without a relay;
+  the other-uid test runs with passwordless `sudo` and is skipped here.
 
 ### Phase 6: chat mode in delegation (DL7, DL8, DL10, DL12, DL13)
 
-- [ ] **6.1** Target choice in `delegate`: `mode` (`auto`, `chat`,
+- [x] **6.1** Target choice in `delegate`: `mode` (`auto`, `chat`,
   `headless`). In `auto`, an open chat (registry entry with a live pid) of
   the requested agent or `sandbox`, allowed by DL8, wins; else a headless
   run over ACP. A `sandbox` that has an open chat uses it; one without does
   what Phase 11 does. `list_delegations` lists the chats this caller may
   ask.
-- [ ] **6.2** Ask records and the depth and cycle checks (DL4, DL13): an
+  **Done.** `mcp::pick_chat` and `may_ask`: a chat with its own delegation
+  server (the registry's `answers`: not `--no-delegate`), not the caller,
+  on the caller's primary workspace or named with `--allow-sandbox`,
+  which `sbx-tools run --ask NAME` writes into the sandbox's registration
+  (`delegation_reg::args_for`; on re-attach a changed list registers the
+  server again and reloads it). Found in the real end to end: agents pass
+  `workspace: "scratch"` for a question that needs no files, so `scratch`
+  and the chat's own folder still go to the chat; `model` or another
+  folder skip it (refused with `mode: "chat"`). A headless run in `auto`
+  of an agent that has a chat ends with how to open one (DL10).
+- [x] **6.2** Ask records and the depth and cycle checks (DL4, DL13): an
   ask from A to B is refused when B is waiting on an ask that leads back to
   A, or when it would be the third hop. The refusal tells the caller to
   answer the waiting ask instead.
-- [ ] **6.3** `answer_delegation {id, answer}` on every `--caller` server:
+  **Done.** `cli/src/asks.rs`: one JSON file per ask under
+  `delegations/asks/`, written atomically under `HostLock`; ids from
+  `/dev/urandom`; an open ask past its deadline counts as closed, and
+  records a day past their deadline are removed. `asks::check` follows who
+  waits on whom from the target and refuses a path back to the caller, or
+  a depth over 2, naming the question to answer instead.
+- [x] **6.3** `answer_delegation {id, answer}` on every `--caller` server:
   accepted only when the ask is addressed to this caller and still open;
   answer capped like headless output (`MAX_OUTPUT`). `delegation_result`
   returns it for chat asks, and on timeout "no answer yet; the question is
   in `<sandbox>`'s chat".
-- [ ] **6.4** The framed message (DL14) with the wording P8 found best.
-- [ ] **6.5** Tests: Rust unit tests for target choice, record states,
+  **Done.** Listed only with `--caller`. The asking side keeps the relay
+  connection open until the answer (closing it lets the chat take its next
+  question), polls the record, and returns `<agent> answered in its chat
+  in <sandbox>:` and the answer; on timeout it says so, adding when Enter
+  was left to the user. The answer keeps its first 100,000 characters.
+- [x] **6.4** The framed message (DL14) with the wording P8 found best.
+  **Done.** `mcp::framed`: P8's text, the header and the id twice; tasks
+  that would make it longer than 32 KiB are refused before anything is
+  typed.
+- [x] **6.5** Tests: Rust unit tests for target choice, record states,
   cycle and depth, and the answer check (wrong caller, unknown id, closed
   ask). `tests/sbx-tools-mcp.test.sh`: two `--caller` servers and a relay
   in test mode; ask delivered, answered by the second server, returned by
   the first; no chat open falls back to ACP with the fake ACP agent;
   `mode: chat` refused without one; an agent with `chat: false`
   (docker-agent) always headless.
-- [ ] **6.6** End to end with real agents: claude asks codex (or copilot)
+  **Done.** Unit tests: `a_chat_is_picked_on_the_same_project_or_when_allowed`,
+  `the_framed_message_names_the_tool_and_the_id_twice`, `asks::tests`
+  (depth, cycle through a third sandbox, closed and timed-out asks, wrong
+  chat, unknown and malformed ids, a second answer), `delegation_reg`
+  (`--ask` in the registration). Shell:
+  `test_a_question_goes_to_the_open_chat_and_its_answer_comes_back` (a
+  real relay in test mode, the asking server kept open on a FIFO, the
+  wrong chat refused, the answer returned, `list_delegations` lists the
+  chat, no `dlg-` sandbox and no ACP run),
+  `test_without_an_open_chat_it_runs_headless_and_says_how_to_follow`
+  (ACP fallback with the hint, `mode: chat` refused, docker-agent
+  headless without a hint), `test_mode_headless_skips_an_open_chat`
+  (plus `scratch` to the chat and `model` refused in chat mode).
+- [x] **6.6** End to end with real agents: claude asks codex (or copilot)
   in an open chat; codex asks claude; a cycle is refused; the user typing in
   the target chat holds the message until they stop. Record each agent's
   result in the supported-agents page.
-- [ ] **6.7** Docs in the same change: a "Follow it in a chat" section in
+  **Done** (sbx v0.56.0, the debug build; copilot instead of codex, whose
+  account is out of quota). Two real chats opened with `sbx-tools run
+  copilot` and `sbx-tools run claude` on one project, each under a
+  pseudo-terminal of a two-terminal Python driver: (1) claude, asked to
+  use its delegate tool, put "17 x 23" in the copilot chat; copilot called
+  `answer_delegation` with 391 and claude said "Copilot answered 391";
+  (2) copilot asked claude's chat, which answered 42; (3) claude asked
+  copilot to ask claude: copilot's `delegate` was refused ("claude-e2e-chat
+  is waiting on a question that leads back to you ... Answer the question
+  from claude-e2e-chat with answer_delegation (id ...) instead"), and
+  copilot passed that back as its answer; (4) with `abc` typed in
+  copilot's prompt the next question waited 45 s, and arrived (answer 25)
+  once the prompt was cleared with Ctrl-U. Lessons: a server sbx already
+  started keeps running the old binary after a rebuild (`sbx mcp load`
+  starts a new one; killing it leaves the sandbox without one), and agents
+  pass `workspace: "scratch"` for a plain question (6.1). Recorded in
+  `reference/agents.md` (a Chat column).
+- [x] **6.7** Docs in the same change: a "Follow it in a chat" section in
   the delegation guide (how it looks, busy rules, what the target can
   reach, `--no-chat`, `--ask NAME`); `reference/mcp-tools.md` adds
   `answer_delegation` and `mode`; `reference/cli.md` adds `--no-chat`,
@@ -1090,6 +1178,9 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   (`toolLike`); SKILL.md tells a target agent what the framed message means
   and to call `answer_delegation`; README; `site.ts` `delegation.tools`.
   Bump `cli/Cargo.toml` to 1.25.0 (Phases 5 and 6 ship together).
+  **Done.** All of the above, plus `--ask` and `mode` in the MCP tool
+  schema and the server's instructions (a `--caller` server tells its
+  agent what the framed message means), and `docs/plan.md` Phase 21.
 
 ### Phase 7: per-agent live paths, opt-in with `--live` (DL22)
 

@@ -424,6 +424,64 @@ which are listed but never removed. The host keeps at most 12 delegated
 sandboxes, so remove the ones you're done with. All four tools are in the
 [MCP tools reference](/docs/reference/mcp-tools/#delegation-mcp).
 
+## Follow it in a chat
+
+Open the other agent in a second terminal, on the same project, and the
+question shows up there instead of in a sandbox of its own:
+
+```console
+$ cd ~/dev/my-app
+$ sbx run codex          # terminal 1: a normal codex chat
+$ sbx run claude         # terminal 2
+> ask codex to review the uncommitted changes
+```
+
+Terminal 1 gets a new message, as if you had pasted it:
+
+```text
+[sbx-tools] claude-my-app asks (id 7f3a0c1d9e8b4a2f6c5d1e0b9a8f7c6d):
+Review the uncommitted changes in this repository.
+
+When you have the answer, call the answer_delegation tool with id "7f3a…" and your full answer as answer. ...
+```
+
+codex works on it there, where you can watch, scroll or step in, then
+calls `answer_delegation`, and claude carries on with the answer in
+terminal 2. This works for omp, agy, claude, codex and copilot, in any
+terminal on macOS and Linux; the other agents always run in a sandbox of
+their own.
+
+- **How it gets in.** `sbx-tools run` starts `sbx run` on a
+  pseudo-terminal it owns and passes your keys and the screen through
+  unchanged. It types a question only after you pressed Enter once in that
+  chat (first-run screens are behind you), when nothing was typed for 3
+  seconds, nothing typed since your last Enter is waiting, and the screen
+  hasn't changed for 2 seconds (an agent at work redraws its spinner).
+  Then it pastes the text and presses Enter once the prompt shows it. If
+  the prompt doesn't show it (a menu was open) or you start typing, Enter
+  is left to you, and the asking agent hears so.
+- **One question at a time.** A chat takes the next question when the
+  last one is answered or times out, and holds at most 3 waiting. An agent
+  can't ask a chat that is waiting on a question leading back to it, and a
+  question can be passed on once (claude asks codex, codex asks copilot),
+  not twice.
+- **What the chat agent can reach.** The question runs in that chat with
+  its sandbox's own config, sign-ins and MCP servers. That is why, by
+  default, an agent only asks chats on its own project (the same main
+  workspace). `sbx run claude --ask codex-api` lets claude ask the chat in
+  `codex-api`, on another project, too.
+- **Text only.** Only printable text is typed (no escape sequences), at
+  most 32 KiB, through a socket in `~/.cache/sbx-tools/chats` that only
+  your user can open. Nothing new is mounted into a sandbox.
+- **Opting out.** `sbx run codex --no-chat` (or `SBX_TOOLS_CHAT=0`)
+  starts `sbx run` exactly as before; nothing is typed into that chat. A
+  chat opened with `--no-delegate` has no `answer_delegation` tool, so it
+  is never asked. The asking agent can also skip chats with `mode`
+  `headless`.
+
+With no chat open, the task runs in a sandbox of its own, as described
+next, and the answer ends with how to open one for the next question.
+
 ## How a delegated agent runs
 
 omp, agy, claude, codex and copilot run over

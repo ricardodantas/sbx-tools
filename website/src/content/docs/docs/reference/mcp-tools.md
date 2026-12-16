@@ -22,6 +22,12 @@ the omp and agy templates (see
 | `delegation_result` | Wait up to `wait_seconds` (default 25) for the agent's final answer; while it still works, return its latest output |
 | `list_delegations` | List the delegated sandboxes for folders this server allows, with their agent and workspace, and the user's sandboxes allowed with `--allow-sandbox` |
 | `remove_delegation` | Remove a delegated sandbox this server created for a folder it allows; never one of the user's own |
+| `answer_delegation` | Send the answer to a question another agent typed into this chat: `id` and `answer`. Only on a sandbox's own registration (`--caller`) |
+
+When the user has a chat of the agent open (see [Follow it in a
+chat](/docs/guides/delegation/#follow-it-in-a-chat)), `delegate` types the
+task into that chat instead of starting a sandbox, and the agent there
+answers with `answer_delegation`.
 
 A delegation runs in the background because sbx's gateway drops a tool call
 after about 50 seconds. The agent calls `delegate`, which waits up to 30
@@ -43,6 +49,7 @@ fails, then tell me what it changed."
 | `timeout_minutes` | `20` (1 to 120) | The task is long, such as a full test run or a refactor |
 | `wait_seconds` | `30` (0 to 40) | `0` to return the run's name at once, such as when starting several tasks side by side |
 | `follow_up` | None: a new task | The next turn of a finished run, in the same agent session, so the agent keeps its context. Give the run's name and the `task`; agent, sandbox and workspace come from that run. Only for a run that went over ACP; the session stays open 10 minutes, and agents that can load a session (all but kiro) continue it after that within the same server |
+| `mode` | `auto`: an open chat of that agent the caller may ask (on the same project, or allowed with `--ask`), else a `dlg-` sandbox | `chat` to ask only in an open chat (refused when none is), `headless` to never use one. An open chat works in its own folder with its own model, so `auto` skips chats when `model` is given, or a `workspace` other than `scratch` or the chat's own folder |
 
 ```json
 {
@@ -174,6 +181,45 @@ denied in one of the user's own sandboxes, whose own settings didn't
 approve that tool. Denied requests are listed at the end of the answer:
 `codex asked to run npm install; denied`.
 
+In an open chat, `delegate` returns `Sent the question to the open codex
+chat in codex-my-app, where the user sees it; codex answers there.`, and
+`delegation_result` (with that sandbox's name) returns `codex answered in
+its chat in codex-my-app:` and the answer. With no answer within
+`timeout_minutes` it returns `No answer yet; the question is in
+codex-my-app's chat.`, adding that the user needs to press Enter there
+when the chat didn't show the pasted text (a menu was open, or the user
+was typing). A chat takes one question at a time and holds 3 more; a
+fourth gets `codex-my-app's chat already has 3 questions waiting`. An ask
+that would loop back to the caller, or a third hop, is refused and says
+which question to answer instead.
+
+When `auto` found no open chat for an agent that has one (omp, agy,
+claude, codex, copilot), the answer ends with how to follow the next
+question in a chat: `(No codex chat is open on this project, so it ran in
+dlg-codex-my-app. To follow the next question in a chat, the user can open
+sbx run codex in /srv/dev/my-app.)`
+
+### answer_delegation
+
+The agent in a chat calls it after a message like this appears in its
+chat:
+
+```text
+[sbx-tools] claude-my-app asks (id 7f3a0c1d9e8b4a2f6c5d1e0b9a8f7c6d):
+Review the uncommitted changes in this repository.
+
+When you have the answer, call the answer_delegation tool with id "7f3a0c1d9e8b4a2f6c5d1e0b9a8f7c6d" and your full answer as answer. The asking agent only sees what you send with that tool.
+```
+
+```json
+{ "id": "7f3a0c1d9e8b4a2f6c5d1e0b9a8f7c6d", "answer": "Two issues: ..." }
+```
+
+It returns `Sent your answer to claude-my-app.` It is only listed on a
+sandbox's own registration (`sbx-tools mcp --caller NAME`), and accepts an
+answer only for a question asked to that sandbox, once, before the asker
+stopped waiting; the answer keeps its first 100,000 characters.
+
 ### list_delegations
 
 Ask: "Which delegated sandboxes are there?" It takes no arguments:
@@ -189,7 +235,9 @@ shows only the sandboxes whose folder it allows (inside its `--allow-root`
 folders, or a scratch folder). The user's sandboxes allowed with
 `--allow-sandbox` come after them, marked
 `omp-sbx  user sandbox (allowed with --allow-sandbox; not removable here)`,
-with the agent and state of the last task in this session.
+with the agent and state of the last task in this session. Open chats the
+caller may ask come last: `codex-my-app  open chat of codex  (delegate
+with agent codex asks it there, where the user sees it)`.
 
 ### remove_delegation
 

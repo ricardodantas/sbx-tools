@@ -47,6 +47,9 @@ case "\$1" in
     mkdir -p "$T/sandboxes"; printf '%s' "\$ws" > "$T/sandboxes/\$n" ;;
   rm) rm -f "$T/sandboxes/\$3" ;;
   ls) cat "$T/ls.json" 2>/dev/null || echo '[]' ;;
+  # The chat \`sbx-tools run\` opens: records each line typed into it.
+  run) while IFS= read -r line; do printf '%s\n' "\$line" >> "$T/run-stdin"
+         [ "\$line" = quit ] && exit 0; done ;;
   exec) echo "ANSWER: \$*" ;;
 esac
 exit 0
@@ -206,6 +209,127 @@ test_claude_gets_the_sbx_tools_sandbox() {
   # The way `sbx-tools run claude-acp` makes it: the template, the mise kit
   # and staging mounts.
   assert_contains "$T/calls" "create --name dlg-claude-proj --static-mcp none --skills off --kit mise-kit claude-acp-kit $ws $T/cache/sbx-tools/dlg-claude-proj/config:/run/host-config:ro"
+}
+
+# --- Open chats (plan Phase 6) -------------------------------------------
+
+# The caller claude-proj and a codex chat, codex-proj, both on
+# $T/roots/allowed/proj, as `sbx ls --json` shows them.
+two_sandboxes() {
+  ws="$(cd "$T/roots/allowed/proj" && pwd -P)"
+  jq -n --arg w "$ws" '[{name:"claude-proj",agent:"claude",status:"running",workspaces:[$w]},
+                        {name:"codex-proj",agent:"codex-acp",status:"running",workspaces:[$w]}]' > "$T/ls.json"
+}
+
+# open_chat: `sbx-tools run codex` in the project, its relay in test mode,
+# armed (the user pressed Enter once); its stdin is fd 4.
+open_chat() {
+  mkfifo "$T/chat-in"
+  (cd "$T/roots/allowed/proj" && env SBX_TOOLS_CHAT_TEST=1 SBX_TOOLS_DELEGATE=1 HOME="$T/home" \
+     XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" SBX_CODEX_ACP_KIT=codex-acp-kit SBX_MISE_KIT=mise-kit \
+     "$SCRIPT" run codex < "$T/chat-in" > "$T/chat-out" 2> "$T/chat-err" || true; : > "$T/chat-done") &
+  exec 4> "$T/chat-in"
+  # A failed assert ends the test early: stop the relay and close the
+  # asking server's input, so neither outlives it.
+  trap stop_chat EXIT
+  local i
+  for ((i = 0; i < 100; i++)); do [ -f "$T/cache/sbx-tools/chats/codex-proj.json" ] && break; sleep 0.1; done
+  [ -f "$T/cache/sbx-tools/chats/codex-proj.json" ] || fail "no chat registry: $(cat "$T/chat-err")"
+  printf '\r' >&4
+}
+stop_chat() {
+  local p
+  exec 4>&- 5>&-
+  p="$(jq -r .pid "$T/cache/sbx-tools/chats/codex-proj.json" 2>/dev/null || true)"
+  [ -z "$p" ] || kill "$p" 2>/dev/null || true
+}
+close_chat() {
+  printf 'quit\r' >&4
+  local i
+  for ((i = 0; i < 100; i++)); do [ -f "$T/chat-done" ] && break; sleep 0.1; done
+  exec 4>&-
+}
+
+# as CALLER JSON-LINES...: a `--caller CALLER` server, one request batch.
+as() {
+  local c="$1"; shift
+  printf '%s\n' "$@" | env HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" \
+    SBX_MISE_KIT=mise-kit SBX_CODEX_ACP_KIT=codex-acp-kit SBX_CLAUDE_ACP_KIT=claude-acp-kit \
+    "$SCRIPT" mcp --caller "$c" 2>>"$T/mcp-err"
+}
+
+test_a_question_goes_to_the_open_chat_and_its_answer_comes_back() {
+  setup; two_sandboxes; open_chat
+  assert_eq "$(jq -r '.answers' "$T/cache/sbx-tools/chats/codex-proj.json")" true
+  # The asking server stays up: requests go in through a FIFO.
+  mkfifo "$T/a-in"
+  (env HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" SBX_MISE_KIT=mise-kit \
+     SBX_CODEX_ACP_KIT=codex-acp-kit "$SCRIPT" mcp --caller claude-proj < "$T/a-in" > "$T/a-out" 2>>"$T/mcp-err"; : > "$T/a-done") &
+  exec 5> "$T/a-in"
+  printf '%s\n' "$init" '{"jsonrpc":"2.0","id":9,"method":"tools/list"}' \
+    "$(call 2 delegate '{"agent":"codex","task":"what is 2+2","wait_seconds":0}')" >&5
+  local i id=
+  for ((i = 0; i < 150; i++)); do
+    id="$(sed -n 's/.*claude-proj asks (id \([0-9a-f]*\)):.*/\1/p' "$T/run-stdin" 2>/dev/null | head -n 1)"
+    [ -n "$id" ] && break; sleep 0.1
+  done
+  [ -n "$id" ] || fail "the question never reached the chat"
+  for ((i = 0; i < 50; i++)); do grep -q 'answer_delegation tool' "$T/run-stdin" && break; sleep 0.1; done
+  assert_contains "$T/run-stdin" "what is 2+2"
+  assert_contains "$T/run-stdin" "call the answer_delegation tool with id \"$id\""
+  # The caller's server has answer_delegation too (it is a chat's server).
+  assert_eq "$(jq -s -r 'map(select(.id==9))[0].result.tools | map(.name) | join(",")' "$T/a-out")" \
+    "delegate,delegation_result,list_delegations,remove_delegation,answer_delegation"
+  # Only the chat it was asked to may answer, once.
+  ans() { jq -cn --arg i "$id" --arg a "$1" '{id:$i,answer:$a}'; }
+  as claude-proj "$init" "$(call 2 answer_delegation "$(ans 5)")" > "$T/wrong"
+  assert_contains "$T/wrong" "was not asked to this chat"
+  as codex-proj "$init" "$(call 2 answer_delegation "$(ans 4)")" "$(call 3 answer_delegation "$(ans again)")" > "$T/b-out"
+  assert_eq "$(jq -s -r 'map(select(.id==2))[0].result.content[0].text' "$T/b-out")" "Sent your answer to claude-proj."
+  assert_contains "$T/b-out" "answered already"
+  printf '%s\n' "$(result 3 codex-proj)" "$(call 4 list_delegations '{}')" >&5
+  exec 5>&-
+  for ((i = 0; i < 100; i++)); do [ -f "$T/a-done" ] && break; sleep 0.1; done
+  assert_eq "$(jq -s -r 'map(select(.id==2))[0].result.content[0].text' "$T/a-out")" \
+    'Sent the question to the open codex chat in codex-proj, where the user sees it; codex answers there. Call delegation_result with name "codex-proj" to get the answer.'
+  assert_eq "$(jq -s -r 'map(select(.id==3))[0].result.content[0].text' "$T/a-out")" "codex answered in its chat in codex-proj:
+4"
+  assert_contains "$T/a-out" "codex-proj  open chat of codex"
+  assert_contains "$T/cache/sbx-tools/delegations/codex-proj.log" "delivered"
+  # No dlg- sandbox was made, and nothing ran over ACP.
+  assert_not_contains "$T/calls" "create --name dlg-"
+  [ ! -e "$T/acp-in" ] || fail "an ACP run happened"
+  close_chat
+}
+
+test_without_an_open_chat_it_runs_headless_and_says_how_to_follow() {
+  setup; two_sandboxes
+  as claude-proj "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" \
+    "$(call 3 delegate '{"agent":"codex","task":"t","mode":"chat"}')" \
+    "$(call 4 delegate '{"agent":"docker-agent","task":"t"}')" > "$T/out"
+  jq -s -r 'map(select(.id==2))[0].result.content[0].text' "$T/out" > "$T/a2"
+  assert_contains "$T/a2" "ANSWER: t"
+  assert_contains "$T/a2" "(No codex chat is open on this project, so it ran in dlg-codex-proj. To follow the next question in a chat, the user can open \`sbx run codex\` in $ws.)"
+  assert_eq "$(jq -s -r 'map(select(.id==3))[0].result.content[0].text' "$T/out")" \
+    "no chat of codex that this agent may ask is open; the user can open one with \`sbx run codex\` in $ws (chats on the same project may be asked), or leave out mode to run it in a sandbox of its own"
+  # docker-agent has no chat: headless, and no hint about one.
+  jq -s -r 'map(select(.id==4))[0].result.content[0].text' "$T/out" > "$T/a4"
+  assert_contains "$T/a4" "ANSWER: exec -w $ws dlg-docker-agent-proj docker-agent run"
+  assert_not_contains "$T/a4" "chat is open"
+}
+
+test_mode_headless_skips_an_open_chat() {
+  setup; two_sandboxes; open_chat
+  as claude-proj "$init" "$(call 2 delegate '{"agent":"codex","task":"t","mode":"headless"}')" > "$T/out"
+  assert_contains "$T/out" "ANSWER: t"
+  assert_contains "$T/calls" "create --name dlg-codex-proj"
+  [ ! -e "$T/run-stdin" ] || [ "$(cat "$T/run-stdin")" = "" ] || fail "typed into the chat: $(cat "$T/run-stdin")"
+  # "scratch" (no files needed) still goes to the chat; a model doesn't.
+  as claude-proj "$init" "$(call 2 delegate '{"agent":"codex","task":"t","workspace":"scratch","wait_seconds":0}')" \
+    "$(call 3 delegate '{"agent":"codex","task":"t","model":"gpt-6","mode":"chat"}')" > "$T/out"
+  assert_contains "$T/out" "Sent the question to the open codex chat in codex-proj"
+  assert_contains "$T/out" "an open chat works with its own model"
+  close_chat
 }
 
 # --- ACP runs (plan Phase 4) ---------------------------------------------

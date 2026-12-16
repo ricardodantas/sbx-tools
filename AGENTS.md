@@ -49,6 +49,14 @@ Before changing something, read the design doc for the part you touch:
   `--allow-sandbox` is only ever run in (`sbx exec`): never created,
   stopped or removed, and never written to the state file of sandboxes the
   server made
+- the terminal relay (`cli/src/chat.rs`: `sbx-tools run` owns the
+  pseudo-terminal of `sbx run`, so another agent's question can be typed
+  into an open chat) and the ask records (`cli/src/asks.rs`,
+  `answer_delegation`): [docs/delegation-plan.md](docs/delegation-plan.md),
+  Phases 5 and 6. The relay types only printable text, only while the
+  user and the agent are quiet; its socket stays on the host, never in a
+  folder `sbx-tools run` mounts. `tests/sbx-tools-chat.test.sh` runs it
+  with pipes (`SBX_TOOLS_CHAT_TEST=1`)
 - API keys and secrets for agents: sbx custom secrets
   (`sbx secret set-custom`), which keep each key on the host and give the
   sandbox a placeholder: [docs/secrets.md](docs/secrets.md), plan D13 and

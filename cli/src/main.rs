@@ -4,6 +4,8 @@
 
 mod acp;
 mod agents;
+mod asks;
+mod chat;
 mod delegation_reg;
 mod host_mcp;
 mod init;

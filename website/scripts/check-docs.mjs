@@ -103,7 +103,7 @@ if (agents.length < 4) throw new Error("check-docs: found too few agents; did in
 
 // op_* are the 1Password server's tools, removed in 1.17.0: a page that
 // still names one fails here.
-const toolLike = /^(op_[a-z_]+|delegate|delegation_result|list_delegations|remove_delegation)$/;
+const toolLike = /^(op_[a-z_]+|delegate|delegation_result|list_delegations|remove_delegation|answer_delegation)$/;
 
 // --- The pages ---------------------------------------------------------------
 
