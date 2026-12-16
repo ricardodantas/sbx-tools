@@ -618,8 +618,9 @@ headless command (`acp_checked: false`), or has no live path, or no chat
 
 ### Phase 1: delegation on by default (DL1 to DL5)
 
-- [x] **1.1** `sbx-tools mcp --caller NAME` (hidden flag; `hide = true`, so
-  `check-docs.mjs` skips it). At start the server reads `sbx ls --json`,
+- [x] **1.1** `sbx-tools mcp --caller NAME` (planned hidden, `hide = true`,
+  so `check-docs.mjs` skips it; made visible and documented in 1.6, since
+  the guide names it). At start the server reads `sbx ls --json`,
   takes the caller's read-write workspaces as roots (DL2) and refuses to
   start if the sandbox is missing. `--allow-root` and `--allow-sandbox`
   still work beside it. Without `workspace`, `delegate` uses the caller's
@@ -709,7 +710,7 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   `test_delegate_answers_a_fast_task_in_one_call`,
   `test_delegate_returns_the_name_when_the_task_takes_longer`. Full
   `tests/sbx-tools-mcp.test.sh`: 52 passed.
-- [ ] **1.6** Docs in the same change: the delegation guide leads with "it
+- [x] **1.6** Docs in the same change: the delegation guide leads with "it
   just works" and moves `sbx mcp add` to "plain sbx and old sandboxes";
   `reference/cli.md` (`--no-delegate`, `SBX_TOOLS_DELEGATE`),
   `reference/mcp-tools.md` (`wait_seconds`, default workspace),
@@ -736,13 +737,33 @@ headless command (`acp_checked: false`), or has no live path, or no chat
 
 ### Phase 2: end to end for A
 
-- [ ] **2.1** With the built binary and the real `sbx`: a new
+- [x] **2.1** With the built binary and the real `sbx`: a new
   `sbx-tools run claude` in a scratch project lists `delegate`; "ask codex
   (or copilot, whichever is signed in) to list the files here" answers from
   the same folder. An existing sandbox gets the load on re-attach. `sbx mcp
   ls` shows one registration per sandbox; `sbx rm` plus `sbx-tools setup`
   removes it. omp as the caller too. Record which callers were tested in the
   supported-agents page.
+  **Done** (debug build of 1.22.0, sbx v0.56.0, macOS). `sbx-tools run
+  claude --name dlgp-e2e-c` in a scratch project: `sbx mcp add
+  sbx-tools-dlgp-e2e-c` ran first, the sandbox came up `mcp_mode: static`
+  with `mcp_servers: ["sbx-tools-dlgp-e2e-c"]`; in claude's chat (driven on
+  a PTY) "use the delegate tool to ask omp to list the files" returned
+  omp's `ls` of the same folder (`MARKER_e2e_alpha.txt`, `notes_beta.md`,
+  50 s, two gateway calls); `claude -p` asking copilot answered the same
+  list from `dlg-copilot-e2e-proj`. codex wasn't tried: its account's
+  quota is exhausted. The delegated sandboxes have `mcp_servers: []`.
+  omp as the caller: `sbx-tools run omp --no-delegate --name dlgp-e2e-o`
+  made a dynamic sandbox with no registration; re-attach without the flag
+  printed "delegation: loaded sbx-tools-dlgp-e2e-o into dlgp-e2e-o ..." and
+  `sbx inspect` listed it; `omp -p` asking claude answered the files of
+  omp's folder (`OMP_SIDE_gamma.txt`). After `sbx rm dlgp-e2e-o`,
+  `sbx-tools mcp refresh` removed `sbx-tools-dlgp-e2e-o` ("its sandbox
+  dlgp-e2e-o is gone"), and `sbx-tools setup --no-modify-rc
+  --no-sbx-settings --no-skill` removed a registration for a missing
+  sandbox the same way; registrations of other servers were left alone.
+  `sbx mcp ls` showed one `sbx-tools-<sandbox>` per sandbox. Recorded in
+  `reference/agents.md` ("Delegation"), the guide, README and SKILL.md.
 
 ### Phase 3: the `claude-acp` and `codex-acp` templates (DL19)
 

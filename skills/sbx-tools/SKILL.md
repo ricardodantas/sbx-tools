@@ -145,7 +145,7 @@ sandbox isn't enough.
 
 The caller can be any agent whose sandbox loads sbx's MCP gateway (omp
 and agy do; sbx adds it to claude, codex, copilot, devin, kiro and
-opencode; only omp is tested as the caller). If `delegate` isn't among your tools, this
+opencode; omp and claude are tested as the caller). If `delegate` isn't among your tools, this
 agent can't delegate. The task runs in `omp`, `agy`, or any agent sbx
 runs: `claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`,
 `droid`, `kiro`, `opencode` (headless, tool use approved). `shell` is

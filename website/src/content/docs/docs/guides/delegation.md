@@ -87,13 +87,14 @@ Notes per agent:
 Which agents load the gateway:
 
 - **omp and agy.** The sbx-tools templates add the gateway when they start.
-  Tested end to end with omp asking, handing tasks to omp and to agy.
+  Tested end to end with omp asking, handing tasks to omp, agy and claude.
 - **claude, codex, copilot, devin, kiro and opencode.** sbx writes an
   `mcp-gateway` entry into each one's MCP file when the sandbox starts
   (seen in a sandbox of each on sbx 0.56; Docker's
   [MCP gateway docs](https://docs.docker.com/ai/sandboxes/mcp-gateway/)
-  leave copilot out), so they should get the tools. Not tested as the
-  asking agent with sbx-tools yet.
+  leave copilot out), so they get the tools. Tested end to end with claude
+  asking, handing tasks to omp and copilot; the others not tested as the
+  asking agent yet.
 - **cursor, docker-agent and droid** get no gateway entry. Load the server,
   then ask the agent to list its MCP tools. If `delegate` isn't there, that
   agent can't delegate.

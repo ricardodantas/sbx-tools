@@ -102,6 +102,25 @@ mount: `sbx rm` it once to get your skills in.
 agent it is refused: sign in inside the sandbox, or store a key in `sbx`
 ([sign-in per agent](/docs/guides/delegation/#agents-that-do-the-task)).
 
+## Delegation
+
+Every sandbox `sbx-tools run` makes, for every agent but `shell`, gets its
+own [delegation server](/docs/guides/delegation/#how-its-set-up). Which
+agents were tested asking for a task through it (sbx-tools 1.22, sbx
+v0.56.0):
+
+- **claude:** end to end. A new `sbx-tools run claude` listed `delegate`;
+  asked in its chat to "ask omp to list the files", and headless
+  (`claude -p`) to ask copilot, it got the files of its own project folder
+  back.
+- **omp:** end to end, in a sandbox made with `--no-delegate` that got the
+  server on re-attach. Headless (`omp -p`), it asked claude and got its
+  project folder's files back.
+- **agy, codex, copilot, devin, kiro and opencode** load sbx's MCP gateway,
+  so they should get the tools; not tested as the asking agent yet.
+- **cursor, docker-agent and droid** get no gateway entry from sbx: they
+  can't ask.
+
 ## A sandbox made without sbx-tools
 
 `sbx-tools run` mounts your staged config into the sandbox when it creates

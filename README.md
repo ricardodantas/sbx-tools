@@ -408,7 +408,8 @@ Which agents:
   omp asking. sbx adds the gateway to the MCP file of claude, codex,
   copilot, devin, kiro and opencode (see Docker's
   [MCP gateway docs](https://docs.docker.com/ai/sandboxes/mcp-gateway/));
-  not tested as the asking agent with sbx-tools yet. cursor, docker-agent
+  tested end to end with claude asking; the others not tested as the
+  asking agent yet. cursor, docker-agent
   and droid get none: load the server and check that the agent lists
   `delegate` among its tools.
 
