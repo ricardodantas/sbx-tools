@@ -19,3 +19,4 @@ Start with the [plan](plan.md). The other pages are its design documents.
 | [delegation-plan.md](delegation-plan.md) | Plan: delegation on by default, delegated agents driven over ACP (new `claude-acp` and `codex-acp` templates), and agents that talk in the user's open chats (proposed) |
 | [website-plan.md](website-plan.md) | The sbxtools.dev website: decisions, phases (built) |
 | [references.md](references.md) | Sources |
+
