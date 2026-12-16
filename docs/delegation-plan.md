@@ -869,6 +869,18 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   when any job it needs failed. Test the change on a PR that touches only
   `docs/`. Check end to end on a fork or with `workflow_dispatch` against a
   pin one version back.
+  **Progress.** Built: `scripts/acp-watch`, `acp-watch.yml`,
+  `tests/acp-watch.test.sh` (15 tests), the `changes`/`ci-ok` jobs in
+  `ci.yml`. Checked on GitHub: draft PR #44 (this branch) ran every job
+  and `ci-ok` passed, after two Linux-only fixes the first run found
+  (`openpty` takes `*const` pointers on Linux; the chat tests used BSD
+  `stat` and missed Linux's connection reset); a throwaway PR changing only
+  `docs/` (#45, closed) got `ci-ok` passing with `checks` and `build`
+  skipped. Left: the end-to-end run. `workflow_dispatch` only runs a
+  workflow that is on the default branch, the job checks out `main`, and
+  it needs the App from 3.5a, so it runs after 3.5a and the merge:
+  `gh workflow run acp-watch.yml -f dry_run=true`, then a real run with
+  one pin set one version back.
 - [ ] **3.5a** One-time repo setup, done by the owner (DL23):
   1. Settings, General: allow auto-merge.
   2. Branch protection (or a ruleset) on `main`: require a pull request,
