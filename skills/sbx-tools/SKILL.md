@@ -115,15 +115,25 @@ the user wants their config there.
 
 ## Hand a task to another agent
 
-On the host, once:
+Nothing to set up: `sbx-tools run` (so `sbx run AGENT` after setup)
+registers a delegation server for each sandbox it makes,
+`sbx-tools-<sandbox>` running `sbx-tools mcp --caller <sandbox>`, and
+creates the sandbox with `--static-mcp sbx-tools-<sandbox>`. A sandbox made
+before that gets it loaded the next time the user opens it with
+`sbx-tools run`. `--no-delegate` or `SBX_TOOLS_DELEGATE=0` turns it off
+(also skipped for `shell`, `--static-mcp none` and `--static-mcp
+sbx-tools`). `sbx-tools setup` removes the registration of a sandbox that
+is gone. To check it: `sbx mcp ls` on the host lists
+`sbx-tools-<sandbox>` as `ready`; in the sandbox, your tools should
+include `delegate`, `delegation_result`, `list_delegations` and
+`remove_delegation`. If they don't, the user opens the sandbox again with
+`sbx-tools run`.
+
+For a sandbox made with plain sbx, or for `--allow-root`,
+`--allow-sandbox` and `--rex`, the user registers one shared server:
 `sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev`,
-then start the caller with `--static-mcp sbx-tools` or
-`sbx mcp load sbx-tools --sandbox <name>`. To check it: `sbx mcp ls` on
-the host lists `sbx-tools` as `ready` (`sbx mcp inspect sbx-tools` shows
-its command and arguments); in the sandbox, your tools should include
-`delegate`, `delegation_result`, `list_delegations` and
-`remove_delegation`. If they don't, the sandbox was made without the
-server: the user runs `sbx mcp load sbx-tools --sandbox <name>`. After an
+then starts the caller with `--static-mcp sbx-tools` or
+`sbx mcp load sbx-tools --sandbox <name>`. After an
 upgrade of sbx-tools, `sbx-tools setup` (run by the installers) registers
 again any sbx-tools server that sbx starts by a full path to an old version,
 keeping its arguments; `sbx-tools mcp refresh [--dry-run]` does it by hand.
@@ -144,13 +154,19 @@ refused.
 Inside the calling sandbox, the MCP tools:
 
 1. `delegate` {agent, task, workspace?, model?, timeout_minutes?,
-   sandbox?} returns at once with a run name. By default it creates its
+   wait_seconds?, sandbox?} waits up to `wait_seconds` (default 30, max
+   40) and returns the answer if the agent is done by then, else a run
+   name. Use it when the user says "ask codex ...", "get a second opinion
+   from claude", "have copilot check ...". By default it creates its
    own sandbox, `dlg-<agent>-<folder>`, even if the user named another
    sandbox. The task text is all the other agent
-   sees, so make it complete. `workspace` must be an absolute folder,
-   without `:`, inside an `--allow-root` folder; without it the agent gets
-   a scratch folder. At most 4 tasks run at once and at most 12 delegated
-   sandboxes are kept: `remove_delegation` frees one. "already exists for
+   sees, so make it complete. Without `workspace` the agent works in your
+   own project folder (through the sandbox's own registration) or in a
+   scratch folder (through the shared one); `"scratch"` asks for the
+   scratch folder. Another `workspace` must be an absolute folder, without
+   `:`, inside your sandbox's writable workspaces or an `--allow-root`
+   folder. At most 4 tasks run at once on the host and at most 12
+   delegated sandboxes are kept: `remove_delegation` frees one. "already exists for
    another folder" means two folders map to one sandbox name; the user
    removes that sandbox on the host with `sbx rm NAME`.
    **A sandbox the user already has** ("ask omp-sbx to ..."): pass
@@ -170,7 +186,7 @@ Inside the calling sandbox, the MCP tools:
 2. `delegation_result` {name, wait_seconds ≤ 40}: poll until the answer
    comes back. "still working" means call it again. sbx's gateway drops
    calls that take longer than about 50 seconds, which is why `delegate`
-   doesn't wait.
+   waits at most 40 seconds.
 3. `list_delegations`, `remove_delegation` {name}: list or delete the
    delegated sandboxes for folders this server allows (the list also shows
    the user's allowed sandboxes, which can't be removed).

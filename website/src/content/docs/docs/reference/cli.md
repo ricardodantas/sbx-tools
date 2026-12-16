@@ -40,6 +40,7 @@ reasons below applies.
 | `SBX_OMP_KIT`, `SBX_AGY_KIT`, `SBX_MISE_KIT` | `ghcr.io/ricardodantas/sbx-tools/<image>:1` | You want a pinned release (such as `omp:1.2.0`) instead of the newest `1.x` |
 | `SBX_<AGENT>_KIT` for sbx's agents, such as `SBX_CLAUDE_KIT` (`-` becomes `_`: `SBX_DOCKER_AGENT_KIT`) | The agent's name: sbx's own agent | You start one of sbx's agents from another kit |
 | `SBX_TOOLS_SYNC` | `skills,agents,mcp` | You want another default for `run --sync`, for example `skills,agents,mcp,rules`. `--sync` and `--no-sync` win over it |
+| `SBX_TOOLS_DELEGATE` | Unset: every new sandbox can [delegate](/docs/guides/delegation/) | `0` turns delegation off for every `run`, like `--no-delegate` |
 | `XDG_CACHE_HOME` | `$HOME/.cache` | You keep caches elsewhere. Staged config goes to `$XDG_CACHE_HOME/sbx-tools/<sandbox>/`, delegation state to `$XDG_CACHE_HOME/sbx-tools/delegations/` |
 
 A new image only reaches a new sandbox, so give a pinned run its own name:
@@ -51,7 +52,7 @@ $ SBX_OMP_KIT=ghcr.io/ricardodantas/sbx-tools/omp:1.2.0 sbx-tools run omp --name
 ## sbx-tools run
 
 ```console
-$ sbx-tools run AGENT [--name NAME] [--with-credentials] [--sync LIST] [--no-sync] [--no-mise] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
+$ sbx-tools run AGENT [--name NAME] [--with-credentials] [--sync LIST] [--no-sync] [--no-mise] [--no-delegate] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
 ```
 
 Use it to work in a project with an agent in a sandbox that has your host
@@ -97,6 +98,7 @@ skipped.
 | `--sync LIST` | `skills,agents,mcp`, or `SBX_TOOLS_SYNC` when set | You want only some of your config: a comma list of `skills`, `agents` (subagents), `mcp` and `rules`, or `none`. `rules` adds your rules file (`CLAUDE.md`, `AGENTS.md`), off by default because host rules often name host-only tools. omp and agy copy their whole list unless it is `none` |
 | `--no-sync` | Off: your config is copied on every run | Same as `--sync none`: the agent without your MCP servers, skills and settings, for example to rule them out while debugging |
 | `--no-mise` | Off: the mise kit is added | The project doesn't need the toolchain, or you add your own kit. Applies only when the sandbox is created |
+| `--no-delegate` | Off: the sandbox gets its own delegation server, `sbx-tools-<sandbox>`, registered with sbx and loaded with `--static-mcp` ([how](/docs/guides/delegation/#how-its-set-up)) | The agent shouldn't hand tasks to other agents, or you load MCP servers in sbx's dynamic mode. Applies only when the sandbox is created; `SBX_TOOLS_DELEGATE=0` does the same for every run |
 | `--dry-run` | Off | You want to see the `sbx` commands (name, kits, mounts) before anything is created. It still copies your config, and says how much (files, folders and MiB, against the 20,000 and 256 MiB a stage may copy), but runs no host program (`omp auth export`) |
 
 `--no-op-token` is still accepted so old scripts keep working, and
@@ -106,13 +108,19 @@ no token in. Give agents API keys as
 [sbx custom secrets](/docs/guides/secrets/).
 
 `--dry-run` prints each command quoted, one per line. From `my-project`,
-with your home folder in place of `$HOME`:
+with your home folder in place of `$HOME` and the full path of the
+`sbx-tools` you ran in place of `SBX_TOOLS`:
 
 ```console
 $ sbx-tools run omp --dry-run
-+ 'sbx' 'create' '--name' 'omp-my-project' '--kit' 'ghcr.io/ricardodantas/sbx-tools/mise:1' 'ghcr.io/ricardodantas/sbx-tools/omp:1' '.' '$HOME/.cache/sbx-tools/omp-my-project/config:/run/host-config:ro' '$HOME/.cache/sbx-tools/omp-my-project/auth:/run/host-auth:ro'
++ 'sbx' 'mcp' 'add' 'sbx-tools-omp-my-project' '--command' 'SBX_TOOLS' '--args' 'mcp,--caller,omp-my-project'
++ 'sbx' 'create' '--name' 'omp-my-project' '--static-mcp' 'sbx-tools-omp-my-project' '--kit' 'ghcr.io/ricardodantas/sbx-tools/mise:1' 'ghcr.io/ricardodantas/sbx-tools/omp:1' '.' '$HOME/.cache/sbx-tools/omp-my-project/config:/run/host-config:ro' '$HOME/.cache/sbx-tools/omp-my-project/auth:/run/host-auth:ro'
 + 'sbx' 'run' '--name' 'omp-my-project'
 ```
+
+The `mcp add` line is the sandbox's [delegation
+server](/docs/guides/delegation/#how-its-set-up); it is left out when that
+registration already exists, and with `--no-delegate`.
 
 Everything else on the line goes somewhere else:
 
@@ -129,7 +137,7 @@ Everything else on the line goes somewhere else:
 ```console
 $ sbx run omp --cpus 4 --memory 8g            # more resources (first run only)
 $ sbx run omp . ../shared-lib:ro              # the project, plus a read-only folder next to it
-$ sbx run claude --static-mcp sbx-tools       # only the sbx-tools MCP server
+$ sbx run claude --static-mcp none            # no MCP servers (and no delegation)
 $ sbx run omp -- --model sonnet               # an omp flag for this session
 ```
 
@@ -339,9 +347,13 @@ The delegation MCP server (stdio). Use it when you want an agent in one
 sandbox to hand a task to another coding agent (omp, agy, or any agent sbx
 runs but `shell`). By default each task runs in a sandbox the server
 creates, `dlg-<agent>-<folder>`; with `--allow-sandbox`, also in a sandbox
-of yours that the caller names. You don't run
-it yourself: you register it with `sbx` once, and `sbx` starts it. Then
-give a sandbox the server, at creation or later:
+of yours that the caller names. You don't run it yourself, and you rarely
+register it: [`run`](#sbx-tools-run) registers one per sandbox it makes,
+`sbx-tools-<sandbox>`, which works in that sandbox's own workspaces
+([how](/docs/guides/delegation/#how-its-set-up)). Register it yourself, as
+above, for a sandbox `run` didn't make, or for `--allow-root`,
+`--allow-sandbox` and `--rex`; then give a sandbox the server, at
+creation or later:
 
 ```console
 $ sbx run omp --static-mcp sbx-tools
@@ -350,7 +362,8 @@ $ sbx mcp load sbx-tools --sandbox omp-my-project
 
 | Flag | Default | Use it when |
 | --- | --- | --- |
-| `--allow-root DIR` | None: every delegation gets an empty scratch folder | Delegated agents should work on your projects. They may use any folder inside `DIR`. Repeatable |
+| `--caller SANDBOX` | None | Set by [`run`](#sbx-tools-run) in each sandbox's own registration, `sbx-tools-<SANDBOX>`; you rarely give it yourself. The server reads `SANDBOX`'s workspaces with `sbx inspect`: a task without `workspace` works in its primary one, and may use its writable ones |
+| `--allow-root DIR` | None: every delegation gets an empty scratch folder (without `--caller`) | Delegated agents should work on your projects. They may use any folder inside `DIR`. Repeatable |
 | `--allow-sandbox NAME` | None: `delegate` refuses a `sandbox` argument | Tasks may run in `NAME`, a sandbox you made, when the caller names it, with that sandbox's agent, config, sign-ins and MCP servers. Names starting with `dlg-` are refused. Repeatable |
 | `--rex` | Off | You want to watch each delegated run in a Rex pane: a tab named for the sandbox in the Rex session `sbx-tools`, made on first use, opened without taking focus. Shows in Rex for Mac; on Linux, where Rex is only a server, only in a Rex app connected to that server. Needs `rex` on `PATH`; if no pane opens, the run's log has a `rex:` line saying why and runs still work |
 
@@ -382,8 +395,12 @@ to one that no longer exists, such as an old version's folder under mise.
 The new registration runs the sbx-tools you run this with: a stable path
 to it from your `PATH` when there is one (Homebrew's link, `~/.local/bin`,
 mise's `latest` folder), else the path it runs from. Its arguments stay as
-they were and are never printed. [`setup`](#sbx-tools-setup) runs it, so
-you rarely need to.
+they were and are never printed. A sandbox's own registration
+(`sbx-tools-<sandbox>`) registered again is loaded into that sandbox again
+right away (`loaded into SANDBOX again`). A sandbox's registration whose
+sandbox is gone (after `sbx rm`) is removed
+(`removed (its sandbox SANDBOX is gone)`). [`setup`](#sbx-tools-setup)
+runs it, so you rarely need to.
 
 It leaves alone every other server, a server registered as the name
 `sbx-tools` (sbx looks that up on its `PATH` each time it starts the

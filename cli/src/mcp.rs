@@ -808,9 +808,7 @@ impl Server {
         let info = loop {
             match sandbox_info(caller)? {
                 Some(info) => break info,
-                None if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(500))
-                }
+                None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(500)),
                 None => {
                     self.caller_gone.store(true, Ordering::Relaxed);
                     bail!(
@@ -2063,7 +2061,10 @@ mod tests {
         // A caller whose primary workspace is read-only names no default.
         let ro = caller_server(vec![data.clone()], None);
         let e = ro.workspace("codex", None).unwrap_err().to_string();
-        assert!(e.contains("read-only or gone") && e.contains("scratch"), "{e}");
+        assert!(
+            e.contains("read-only or gone") && e.contains("scratch"),
+            "{e}"
+        );
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
@@ -2088,7 +2089,10 @@ mod tests {
         let props = &delegate["inputSchema"]["properties"];
         assert_eq!(props["wait_seconds"]["maximum"], json!(MAX_WAIT_SECS));
         let ws = props["workspace"]["description"].as_str().unwrap();
-        assert!(ws.contains("sandbox claude-app") && ws.contains("\"scratch\""), "{ws}");
+        assert!(
+            ws.contains("sandbox claude-app") && ws.contains("\"scratch\""),
+            "{ws}"
+        );
         assert_eq!(delegate_wait(&json!({})), 30);
         assert_eq!(delegate_wait(&json!({"wait_seconds": 90})), MAX_WAIT_SECS);
     }

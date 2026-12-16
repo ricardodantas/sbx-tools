@@ -214,7 +214,8 @@ instead:
 3. **Keep MCP registrations current.** After an upgrade, the delegation
    server that `sbx` starts by a full path to an old version, such as
    mise's folder for that version, is registered again to run the new one,
-   with the same arguments; nothing else is touched. `--no-mcp-refresh`
+   with the same arguments, and a sandbox's own delegation registration
+   whose sandbox is gone is removed; nothing else is touched. `--no-mcp-refresh`
    skips this step. By
    hand: `sbx-tools mcp refresh` (`--dry-run` to preview).
 
@@ -257,8 +258,9 @@ command for any agent.
 - **sbx's own agents:** `claude`, `codex`, `copilot`, `cursor`, `devin`,
   `docker-agent`, `droid`, `kiro`, `opencode`, and `shell` (no agent, so
   nothing to bring).
-- **Templates from this repo:** `omp` (Oh My Pi, with agy installed too)
-  and `agy` (Google Antigravity).
+- **Templates from this repo:** `omp` (Oh My Pi, with agy installed too),
+  `agy` (Google Antigravity), and `claude-acp` and `codex-acp` (Claude Code
+  and Codex with their ACP adapters, for delegation).
 
 Where each one keeps its skills, subagents, MCP servers and rules, and
 which take `--with-credentials`:
@@ -368,9 +370,22 @@ before the agent attaches, and `sbx env run` has no host step there. Use
 
 ### Hand tasks between sandboxes
 
-`sbx-tools mcp` is an MCP server that runs on the host. Register it with
-`sbx` once, and an agent in one sandbox can hand a task to another coding
-agent in another sandbox and get the answer back:
+An agent in a sandbox can hand a task to another coding agent in a sandbox
+of its own and get the answer back. Nothing to set up: every sandbox
+`sbx-tools run` (and so `sbx run AGENT`) makes can do it. Ask "ask codex
+to review the changes here" or "get a second opinion from claude"; the
+other agent works in the same project folder.
+
+```console
+$ sbx run claude # then: ask codex to review the changes here
+```
+
+`sbx-tools run` registers the delegation server, `sbx-tools mcp`, for each
+sandbox it makes (`sbx-tools-<sandbox>`, loaded with `--static-mcp`), and
+`sbx-tools setup` removes the registration once the sandbox is gone. Turn
+it off with `--no-delegate` or `SBX_TOOLS_DELEGATE=0`. For a sandbox made
+with plain sbx, or to give delegated agents more folders, register one
+shared server yourself:
 
 ```console
 $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
@@ -401,7 +416,7 @@ The agent gets four tools:
 
 | Tool | What it does |
 | --- | --- |
-| `delegate` | Start a task: agent, task, an optional `model`, and a workspace inside an `--allow-root` folder or an empty scratch folder. With `sandbox`, run it in one of your sandboxes allowed with `--allow-sandbox` |
+| `delegate` | Start a task: agent, task, an optional `model`, and a workspace (by default the caller's project folder; `scratch` for an empty one). Waits up to 30 seconds for the answer. With `sandbox`, run it in one of your sandboxes allowed with `--allow-sandbox` |
 | `delegation_result` | Wait for the agent's final answer; while it is still working, return its latest output |
 | `list_delegations` | List the delegated sandboxes for folders this server allows, with their agent and workspace, and your allowed sandboxes |
 | `remove_delegation` | Remove a delegated sandbox this server created for a folder it allows; never one of yours |
@@ -410,8 +425,9 @@ By default, `delegate` creates a sandbox of its own for each agent and
 workspace pair (`dlg-<agent>-<folder>`), even when you name a sandbox in
 your prompt. It has no MCP servers, so it can't delegate further. A sandbox
 is only reused for the folder it was made for. The tools never run a host
-command and only touch sandboxes for folders the server allows. One server
-runs at most 4 tasks at once and keeps at most 12 sandboxes. Add `--rex` to
+command and only touch sandboxes for folders the server allows. The host
+runs at most 4 delegated tasks at once and keeps at most 12 delegated
+sandboxes. Add `--rex` to
 watch each run in a Rex pane: a tab named for the sandbox in a Rex session
 of its own, `sbx-tools`, opened without taking focus. That works with Rex
 for Mac. On Linux, Rex is only a server, so the pane shows only in a Rex app
@@ -435,7 +451,7 @@ The task runs with that sandbox's agent (from `sbx ls`), workspace, config,
 sign-ins and MCP servers; `sbx exec` starts it if it is stopped. The
 server never creates, stops or removes it. Because the sandbox keeps its
 MCP servers, the task can reach them, including `sbx-tools` itself (a
-loop). The server can't tell which sandbox calls it, so don't
+loop). The shared server can't tell which sandbox calls it, so don't
 allow the sandbox you delegate from.
 
 **Check the registration.** `sbx mcp ls` lists `sbx-tools` as `ready`, and

@@ -443,7 +443,13 @@ An entry of the same name from the host config wins. sbx itself writes an
 `mcp-gateway` entry into the MCP file of claude, codex, copilot, devin,
 kiro and opencode (plan phase 15.0); the host-side merge keeps it, and a
 host server of that name is left out. This is how the `sbx-tools mcp`
-delegation server (plan D11) reaches the agents.
+delegation server (plan D11) reaches the agents. The gateway serves the
+sandbox's static MCP set: `sbx-tools run` registers the sandbox's own
+delegation server, `sbx-tools-<sandbox>` (`sbx-tools mcp --caller
+<sandbox>`), and adds `--static-mcp sbx-tools-<sandbox>` to `sbx create`
+(docs/delegation-plan.md, DL1 to DL3; `--no-delegate` leaves it out).
+That registration is made on the host and never comes from a staged
+config.
 
 ## Credentials
 

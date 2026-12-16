@@ -718,6 +718,21 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   setup commands), `docs/config-sync.md` if the static MCP set is
   described there. `pnpm check` and `scripts/test` pass. Bump
   `cli/Cargo.toml` to 1.22.0.
+  **Done.** Delegation guide: intro and "How it's set up" first, `sbx mcp
+  add` under "Plain sbx and old sandboxes", host-wide limits, `scratch`,
+  `delegate`'s wait. `reference/cli.md`: `--no-delegate`,
+  `SBX_TOOLS_DELEGATE`, the dry run's `mcp add` line, `mcp --caller`
+  (no longer hidden: the docs name it, and `check-docs` only knows visible
+  flags), `mcp refresh` removing and reloading per-sandbox registrations.
+  `reference/mcp-tools.md`: `wait_seconds`, default workspace, the
+  host-wide errors. SKILL.md, README (delegation section, setup step 3,
+  the two ACP templates in "Supported agents"), `site.ts` (one command:
+  `sbx run claude`), `docs/config-sync.md`, `docs/plan.md` Phase 18,
+  `cli/Cargo.toml` 1.22.0. `scripts/test` needed one fix unrelated to
+  this change: shellcheck now flags `head | grep -q` under pipefail
+  (SC2337) in `scripts/test` itself. `scripts/test`: all steps ok
+  (`sbx-tools-mcp.test.sh` 52, `sbx-tools.test.sh` 53,
+  `sbx-tools-mcp-refresh.test.sh` 15, all 5 kits valid); `pnpm check`: ok.
 
 ### Phase 2: end to end for A
 

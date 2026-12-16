@@ -311,7 +311,10 @@ mod tests {
     #[test]
     fn names_and_args_follow_the_sandbox() {
         assert_eq!(name_for("claude-my-app"), "sbx-tools-claude-my-app");
-        assert_eq!(args_for("claude-my-app"), ["mcp", "--caller", "claude-my-app"]);
+        assert_eq!(
+            args_for("claude-my-app"),
+            ["mcp", "--caller", "claude-my-app"]
+        );
         assert_eq!(
             create_flags("omp-x"),
             ["--static-mcp".to_string(), "sbx-tools-omp-x".to_string()]

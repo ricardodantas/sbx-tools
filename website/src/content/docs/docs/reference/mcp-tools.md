@@ -18,13 +18,14 @@ the omp and agy templates (see
 
 | Tool | What it does |
 | --- | --- |
-| `delegate` | Start a task with another coding agent in its own `dlg-` sandbox: `agent` (one of the values below; `shell` and anything else are refused), `task`, an optional `workspace` inside an `--allow-root` folder (or an empty scratch folder), `model` and `timeout_minutes` (default 20). With `sandbox`, run it in one of the user's own sandboxes allowed with `--allow-sandbox` instead. Returns at once with the run's name |
+| `delegate` | Start a task with another coding agent in its own `dlg-` sandbox: `agent` (one of the values below; `shell` and anything else are refused), `task`, an optional `workspace` (by default the caller's own project folder, or `scratch`), `model`, `timeout_minutes` (default 20) and `wait_seconds` (default 30). With `sandbox`, run it in one of the user's own sandboxes allowed with `--allow-sandbox` instead. Returns the answer when the run ends within `wait_seconds`, else the run's name |
 | `delegation_result` | Wait up to `wait_seconds` (default 25) for the agent's final answer; while it still works, return its latest output |
 | `list_delegations` | List the delegated sandboxes for folders this server allows, with their agent and workspace, and the user's sandboxes allowed with `--allow-sandbox` |
 | `remove_delegation` | Remove a delegated sandbox this server created for a folder it allows; never one of the user's own |
 
 A delegation runs in the background because sbx's gateway drops a tool call
-after about 50 seconds. The agent calls `delegate`, then
+after about 50 seconds. The agent calls `delegate`, which waits up to 30
+seconds; a run that takes longer returns its name, and the agent calls
 `delegation_result` until the answer comes back.
 
 ### delegate
@@ -37,9 +38,10 @@ fails, then tell me what it changed."
 | `agent` | Required, unless `sandbox` is given | Whichever agent should do the work: `omp`, `agy`, `claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`, `kiro` or `opencode`. With `sandbox`, leave it out (the sandbox's own agent runs) or give that same agent |
 | `task` | Required | Always: it's all the other agent sees, so it must be complete |
 | `sandbox` | None: a new `dlg-<agent>-<folder>` sandbox, made as `sbx-tools run` makes it, with your host skills, subagents and MCP servers for that agent (never this server) | The user asked for one of their own sandboxes by name, and allowed it with `--allow-sandbox`. The task runs with that sandbox's agent, config, sign-ins and MCP servers |
-| `workspace` | An empty scratch folder per agent; with `sandbox`, that sandbox's primary workspace | The task needs a project. An absolute host folder inside an `--allow-root` folder, without `:`; with `sandbox`, also mounted in that sandbox at the same path |
+| `workspace` | The caller's own project folder (its sandbox's primary workspace) through the sandbox's own registration `sbx-tools-<sandbox>`; an empty scratch folder per agent through a shared registration; with `sandbox`, that sandbox's primary workspace | The task needs another folder: an absolute host folder inside one of the caller's writable workspaces or an `--allow-root` folder, without `:`; with `sandbox`, also mounted in that sandbox at the same path. `"scratch"` asks for the empty scratch folder |
 | `model` | The agent's default | One model's quota ran out, or the task needs a stronger or cheaper one. A name that agent's `--model` takes: for agy, one from `agy models`; for opencode and docker-agent, `provider/model` |
 | `timeout_minutes` | `20` (1 to 120) | The task is long, such as a full test run or a refactor |
+| `wait_seconds` | `30` (0 to 40) | `0` to return the run's name at once, such as when starting several tasks side by side |
 
 ```json
 {
@@ -77,8 +79,10 @@ agent there keeps every MCP server loaded in that sandbox, which can include
 this server itself (a loop); see
 [the risks](/docs/guides/delegation/#what-a-task-in-your-sandbox-can-reach).
 
-It answers at once: `Started dlg-omp-my-app. Call delegation_result with
-name "dlg-omp-my-app" to get the answer`. The sandbox is named
+When the agent finishes within `wait_seconds`, `delegate` returns its
+answer, as `delegation_result` would. Otherwise it returns `Started
+dlg-omp-my-app. Call delegation_result with name "dlg-omp-my-app" to get
+the answer`. The sandbox is named
 `dlg-<agent>-<folder>` and is reused by the next task for the same agent and
 folder; one task runs in it at a time.
 
@@ -86,10 +90,11 @@ It refuses, with an error the agent can pass on:
 
 | Error | Why | What to do |
 | --- | --- | --- |
-| `... is not a folder inside the allowed folders` | The folder is missing, not a folder, outside every `--allow-root` folder, relative or holds a `:`. The text is the same in every case | Pass an absolute folder inside an allowed one |
+| `... is not a folder inside the allowed folders` | The folder is missing, not a folder, outside the caller's writable workspaces and every `--allow-root` folder, relative or holds a `:`. The text is the same in every case | Pass an absolute folder inside an allowed one |
 | `sandbox dlg-... already exists for another folder` | Two folders map to one sandbox name (such as `My App` and `my_app`) | The user runs `sbx rm dlg-...` on the host |
-| `4 delegated tasks are already running` | One server runs at most 4 tasks at once | Wait for one with `delegation_result` |
-| `this server already has 12 delegated sandboxes` | One server keeps at most 12 sandboxes | Remove one with `remove_delegation` |
+| `... is still working on a task` | That sandbox already runs a task, from this server or another | Wait for it with `delegation_result` |
+| `4 delegated tasks are already running on this host` | The host runs at most 4 delegated tasks at once, across every server | Wait for one with `delegation_result` |
+| `there are already 12 delegated sandboxes on this host` | The host keeps at most 12 delegated sandboxes | Remove one with `remove_delegation`, or the user runs `sbx rm` on one |
 | `this server may not run tasks in existing sandboxes` | `sandbox` was given, and the server was registered without `--allow-sandbox` | The user registers it again with `--allow-sandbox NAME`, or the caller leaves `sandbox` out |
 | `... is not a sandbox this server may use (allowed: ...)` | That name wasn't allowed with `--allow-sandbox` | Use an allowed name, or the user adds the flag for this one |
 | `sandbox ... runs omp, not copilot` | `agent` differs from the agent of the named sandbox | Leave `agent` out, or leave `sandbox` out for a new sandbox |

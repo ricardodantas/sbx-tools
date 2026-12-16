@@ -1324,6 +1324,39 @@ entrypoint, `sbx-launch`, which `sbx exec` doesn't run.
   agy 1.7.0 or later; older ones use `sbx exec -it NAME sbx-launch omp`;
   `SBX_LAUNCH_SYNC=always` forces a config copy from an exec.
 
+### Phase 18: delegation on by default (CLI 1.22.0)
+
+Plan: [delegation-plan.md](delegation-plan.md), Phase 1 (DL1 to DL5);
+probe results in its Phase 0.
+
+- Every sandbox `sbx-tools run` creates gets its own registration of the
+  delegation server, `sbx-tools-<sandbox>` running
+  `sbx-tools mcp --caller <sandbox>` (`delegation_reg.rs`), added before
+  `sbx create` and loaded with `--static-mcp sbx-tools-<sandbox>`. A static
+  set also stops the agent from loading other registrations itself (P1).
+  Skipped for `shell`, `--no-delegate`, `SBX_TOOLS_DELEGATE=0`,
+  `--static-mcp none` and `--static-mcp sbx-tools` (two delegation servers
+  hide each other's tools, P2). On re-attach a sandbox made before gets its
+  registration and `sbx mcp load`, once.
+- `--caller` (hidden): the server reads the caller's workspaces with
+  `sbx inspect` (retrying 10 s while the sandbox is being made), defaults
+  `workspace` to the primary one, allows its writable ones, and takes
+  `"scratch"` for the scratch folder.
+- `sbx-tools mcp refresh` (and so `setup`) removes a sandbox's registration
+  once the sandbox is gone (`sbx mcp rm --force`), and loads a sandbox's
+  registration again after registering it again.
+- Limits are host-wide: `running.json` and `delegations.json` under an
+  `flock` on `state.lock`; 4 running tasks and 12 delegated sandboxes on
+  the host, whichever server started them.
+- `delegate` waits up to `wait_seconds` (default 30, max 40) and returns
+  the answer when the run ends by then; the start happens in order with the
+  other requests (`mcp_common::Reply::Later`), the wait off the main loop.
+  `instructions` and the `delegate` description name trigger phrases and
+  the caller's workspace.
+- Docs: the delegation guide leads with "how it's set up" and moves
+  `sbx mcp add` to "plain sbx and old sandboxes"; CLI and MCP references,
+  README, SKILL.md, site.ts, config-sync.md.
+
 ## Lessons carried over from `sandbox-dev`
 
 `sandbox-dev` was the first attempt: one big image (Homebrew + mise + every

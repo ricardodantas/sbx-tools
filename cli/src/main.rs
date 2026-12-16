@@ -42,7 +42,9 @@ enum Cmd {
     /// claude, omp and agy only), --sync LIST (what to bring: skills, agents, mcp,
     /// rules, or none; default skills,agents,mcp or SBX_TOOLS_SYNC),
     /// --no-sync (same as --sync none), --no-mise (leave the mise kit out),
-    /// --name NAME, --dry-run. Every other flag goes to `sbx create`; plain
+    /// --no-delegate (no delegation server of its own; also
+    /// SBX_TOOLS_DELEGATE=0), --name NAME, --dry-run. Every other flag goes
+    /// to `sbx create`; plain
     /// arguments are workspace paths (PATH[:TARGET][:ro]); arguments after
     /// `--` go to the agent.
     #[command(disable_help_flag = true)]
@@ -167,8 +169,9 @@ struct McpServeArgs {
     #[arg(long)]
     rex: bool,
     /// The sandbox this server serves: set by `sbx-tools run` in each
-    /// sandbox's own registration (sbx-tools-SANDBOX), never by hand.
-    #[arg(long, hide = true, value_name = "SANDBOX")]
+    /// sandbox's own registration (sbx-tools-SANDBOX). Tasks default to
+    /// that sandbox's workspace and may use its writable workspaces.
+    #[arg(long, value_name = "SANDBOX")]
     caller: Option<String>,
 }
 
