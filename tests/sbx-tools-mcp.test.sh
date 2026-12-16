@@ -21,12 +21,14 @@ for a in "\$@"; do printf '[%s]' "\$a"; done >> "$T/argv"
 echo >> "$T/argv"
 # The config copy and MCP merge (\`exec [-i] NAME sh -c ...\`) run here,
 # with \$T/sb/NAME as the sandbox's home and its staging folder mounted.
+# Any other \`exec -i\` is an ACP run: tests/fake-acp-agent answers it.
 if [ "\$1" = exec ]; then
-  shift; [ "\$1" = -i ] && shift
+  shift; i=; [ "\$1" = -i ] && { i=1; shift; }
   if [ "\$2" = sh ] && [ "\$3" = -c ]; then
     n=\$1; shift; mkdir -p "$T/sb/\$n"
     HOME="$T/sb/\$n" SBX_HOST_CONFIG="$T/cache/sbx-tools/\$n/config" exec "\$@"
   fi
+  [ -n "\$i" ] && T="$T" exec "$ROOT/tests/fake-acp-agent" "\$@"
   set -- exec "\$@"
 fi
 [ "\$1" = exec ] && [ -x "$T/exec-hook" ] && exec "$T/exec-hook" "\$@"
@@ -63,7 +65,7 @@ OP_TOKEN=
 mcp() {
   printf '%s\n' "$@" | env -u OP_SERVICE_ACCOUNT_TOKEN ${OP_TOKEN:+OP_SERVICE_ACCOUNT_TOKEN="$OP_TOKEN"} \
     HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" \
-    SBX_OMP_KIT=omp-kit SBX_MISE_KIT=mise-kit \
+    SBX_OMP_KIT=omp-kit SBX_MISE_KIT=mise-kit SBX_CLAUDE_ACP_KIT=claude-acp-kit SBX_CODEX_ACP_KIT=codex-acp-kit \
     "$SCRIPT" mcp --allow-root "$T/roots/allowed" ${MCP_FLAGS[@]+"${MCP_FLAGS[@]}"} 2>>"$T/mcp-err"
 }
 
@@ -91,8 +93,11 @@ with_ws() { jq -cn --arg g "$1" --arg t "$2" --arg w "$3" '{agent:$g,task:$t,wor
 # exec_hook BODY: what the delegated agent does (a sh script body).
 exec_hook() { printf '#!/bin/sh\n%s\n' "$1" > "$T/exec-hook"; chmod +x "$T/exec-hook"; }
 
-# exec_argv: the bracketed argv of the first `sbx exec` a delegation ran.
-exec_argv() { grep '^\[exec\]\[-w\]' "$T/argv" | head -n 1; }
+# exec_argv: the bracketed argv of the first `sbx exec` a delegation ran
+# (`exec -i -w` over ACP, `exec -w` headless; not the config copy).
+exec_argv() { grep -E '^\[exec\](\[-i\])?\[-w\]' "$T/argv" | head -n 1; }
+# prompts: the task text of each session/prompt the fake ACP agent got.
+prompts() { jq -r 'select(.method == "session/prompt") | .params.prompt[0].text' "$T/acp-in"; }
 # scratch AGENT: the scratch workspace the server made for AGENT.
 scratch() { (cd "$T/cache/sbx-tools/delegations/scratch/$1" && pwd -P); }
 
@@ -110,7 +115,7 @@ test_delegate_runs_agent_in_its_own_sandbox() {
   mcp "$init" "$(call 2 delegate "$(with_ws omp 'say hi' "$ws" | jq -c '. + {wait_seconds: 0}')")" "$(result 3 dlg-omp-proj)" > "$T/out"
   assert_eq "$(jq -s -r 'map(select(.id==2))[0].result.content[0].text' "$T/out")" 'Started dlg-omp-proj. Call delegation_result with name "dlg-omp-proj" to get the answer; creating the sandbox the first time takes about a minute.'
   assert_eq "$(jq -s -r 'map(select(.id==3))[0].result.isError' "$T/out")" false
-  assert_contains "$T/out" "ANSWER: exec -w $ws dlg-omp-proj sbx-launch omp -p say hi"
+  assert_contains "$T/out" "ANSWER: exec -w $ws dlg-omp-proj sbx-launch omp acp -- say hi"
   assert_contains "$T/calls" "create --name dlg-omp-proj --static-mcp none --kit mise-kit omp-kit $ws "
   assert_file "$T/cache/sbx-tools/dlg-omp-proj/config/.omp/agent/config.yml"
   assert_eq "$(ls -A "$T/cache/sbx-tools/dlg-omp-proj/auth" | wc -l | tr -d ' ')" 0
@@ -122,7 +127,7 @@ test_delegate_answers_a_fast_task_in_one_call() {
   setup
   ws="$(cd "$T/roots/allowed/proj" && pwd -P)"
   mcp "$init" "$(call 2 delegate "$(with_ws omp 'say hi' "$ws")")" > "$T/out"
-  assert_eq "$(jq -s -r '.[1].result.content[0].text' "$T/out")" "ANSWER: exec -w $ws dlg-omp-proj sbx-launch omp -p say hi"
+  assert_eq "$(jq -s -r '.[1].result.content[0].text' "$T/out")" "ANSWER: say hi"
 }
 
 test_delegate_returns_the_name_when_the_task_takes_longer() {
@@ -145,6 +150,31 @@ test_schema_offers_every_agent() {
 # one argument, untouched (no shell reads it).
 TASK='-x say "hi"; rm -rf / && echo $HOME'
 
+# Agents whose ACP command was checked run it (DL17): `sbx exec -i -w`, the
+# ACP command, and the task only in session/prompt, never on a command line.
+test_acp_agents_get_the_task_over_acp() {
+  setup
+  while IFS='|' read -r agent kit want; do
+    rm -f "$T/argv" "$T/calls" "$T/acp-in"
+    mcp "$init" "$(call 2 delegate "$(jq -cn --arg g "$agent" --arg t "$TASK" '{agent:$g,task:$t}')")" > "$T/out"
+    assert_eq "$(jq -s -r '.[1].result.content[0].text' "$T/out")" "ANSWER: $TASK" "$agent answer"
+    ws="$(scratch "$agent")"
+    assert_eq "$(exec_argv)" "[exec][-i][-w][$ws][dlg-$agent-$agent]$want" "$agent argv"
+    assert_not_contains "$T/argv" "$TASK"
+    assert_eq "$(prompts)" "$TASK" "$agent prompt"
+    assert_eq "$(jq -r 'select(.method == "session/new") | .params.cwd' "$T/acp-in")" "$ws" "$agent cwd"
+    assert_contains "$T/calls" "--kit mise-kit $kit $ws "
+    # A dlg- sandbox approves tool use: the approve-all mode is picked.
+    assert_eq "$(jq -r 'select(.method == "session/set_mode") | .params.modeId' "$T/acp-in")" bypassPermissions
+  done <<ROWS
+omp|omp-kit|[sbx-launch][omp][acp]
+agy|ghcr.io/ricardodantas/sbx-tools/agy:1|[sbx-launch][agy][acp]
+claude|claude-acp-kit|[claude-agent-acp]
+codex|codex-acp-kit|[codex-acp]
+copilot|copilot|[copilot][--acp][--stdio]
+ROWS
+}
+
 test_builtin_agents_run_headless_with_the_task_as_one_argument() {
   setup
   while IFS='|' read -r agent want; do
@@ -158,8 +188,6 @@ test_builtin_agents_run_headless_with_the_task_as_one_argument() {
     assert_contains "$T/calls" "create --name dlg-$agent-$agent --static-mcp none "
     assert_contains "$T/calls" "--kit mise-kit $agent $ws $T/cache/sbx-tools/dlg-$agent-$agent/config:/run/host-config:ro"
   done <<ROWS
-codex|[codex][exec][--dangerously-bypass-approvals-and-sandbox][--skip-git-repo-check][--][$TASK]
-copilot|[copilot][--yolo][--no-ask-user][-s][--prompt=$TASK]
 cursor|[cursor-agent][-p][--force][--trust][--output-format][text][--][$TASK]
 devin|[devin][--permission-mode][dangerous][--respect-workspace-trust=false][-p][--][$TASK]
 docker-agent|[docker-agent][run][default][--exec][--yolo][--last][--][$TASK]
@@ -174,9 +202,137 @@ test_claude_gets_the_sbx_tools_sandbox() {
   ws="$(cd "$T/roots/allowed/proj" && pwd -P)"
   mcp "$init" "$(call 2 delegate "$(with_ws claude "$TASK" "$ws")")" "$(result 3 dlg-claude-proj)" > "$T/out"
   assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
-  assert_eq "$(exec_argv)" "[exec][-w][$ws][dlg-claude-proj][claude][-p][--dangerously-skip-permissions][--][$TASK]"
-  # The way `sbx-tools run claude` makes it: mise kit and staging mounts.
-  assert_contains "$T/calls" "create --name dlg-claude-proj --static-mcp none --skills off --kit mise-kit claude $ws $T/cache/sbx-tools/dlg-claude-proj/config:/run/host-config:ro"
+  assert_eq "$(exec_argv)" "[exec][-i][-w][$ws][dlg-claude-proj][claude-agent-acp]"
+  # The way `sbx-tools run claude-acp` makes it: the template, the mise kit
+  # and staging mounts.
+  assert_contains "$T/calls" "create --name dlg-claude-proj --static-mcp none --skills off --kit mise-kit claude-acp-kit $ws $T/cache/sbx-tools/dlg-claude-proj/config:/run/host-config:ro"
+}
+
+# --- ACP runs (plan Phase 4) ---------------------------------------------
+
+acp_mode() { echo "$1" > "$T/acp-mode"; }
+log_of() { cat "$T/cache/sbx-tools/delegations/$1.log"; }
+
+# The transcript (DL21): the task, tool lines, the answer as text, the stop
+# reason; the raw JSON-RPC beside it.
+test_acp_run_writes_a_transcript_and_a_raw_log() {
+  setup
+  mcp "$init" "$(call 2 delegate '{"agent":"omp","task":"what is 17 x 23"}')" > "$T/out"
+  assert_eq "$(jq -s -r '.[1].result.content[0].text' "$T/out")" "ANSWER: what is 17 x 23"
+  log_of dlg-omp-omp > "$T/log"
+  assert_contains "$T/log" "task: what is 17 x 23"
+  assert_contains "$T/log" "> tool: Read files [completed]"
+  assert_contains "$T/log" "ANSWER: what is 17 x 23"
+  assert_contains "$T/log" "stop: end_turn"
+  raw="$T/cache/sbx-tools/delegations/dlg-omp-omp.acp.jsonl"
+  assert_eq "$(jq -r '.out.method // empty' "$raw" | head -n 4 | tr '\n' ' ')" "initialize session/new session/set_mode session/prompt "
+}
+
+# A full message replaces the chunks before it.
+test_acp_snapshot_replaces_chunks() {
+  setup; acp_mode snapshot
+  mcp "$init" "$(call 2 delegate '{"agent":"copilot","task":"t"}')" > "$T/out"
+  assert_eq "$(jq -s -r '.[1].result.content[0].text' "$T/out")" "ANSWER: t"
+}
+
+# DL18: a permission request is approved in a dlg- sandbox, denied (and
+# listed in the answer) in the user's own sandbox.
+test_acp_permissions_follow_the_sandbox() {
+  setup; acp_mode permission
+  mcp "$init" "$(call 2 delegate '{"agent":"omp","task":"t"}')" > "$T/out"
+  assert_eq "$(cat "$T/acp-perm")" ok
+  assert_eq "$(jq -s -r '.[1].result.content[0].text' "$T/out")" "ANSWER: t"
+  assert_contains "$T/cache/sbx-tools/delegations/dlg-omp-omp.log" "> permission: run \`npm install\` -> allowed"
+  rm -f "$T/acp-perm" "$T/acp-in"
+  user_sandbox my-box omp running "$T/elsewhere/proj"
+  MCP_FLAGS=(--allow-sandbox my-box)
+  mcp "$init" "$(call 2 delegate '{"sandbox":"my-box","task":"t"}')" > "$T/out"
+  assert_eq "$(cat "$T/acp-perm")" no
+  jq -s -r '.[1].result.content[0].text' "$T/out" > "$T/answer"
+  assert_contains "$T/answer" "Denied permission requests"
+  assert_contains "$T/answer" "omp asked to run \`npm install\`; denied"
+  # The user's own sandbox keeps its own mode: no approve-all mode is set.
+  assert_not_contains "$T/acp-in" session/set_mode
+}
+
+# No fs or terminal capability: an agent's request for a host file is
+# refused with "method not found".
+test_acp_file_requests_are_refused() {
+  setup; acp_mode fs
+  mcp "$init" "$(call 2 delegate '{"agent":"omp","task":"t"}')" > "$T/out"
+  assert_eq "$(cat "$T/acp-fs")" -32601
+  assert_eq "$(jq -s -r '.[1].result.isError' "$T/out")" false
+  assert_eq "$(jq -r 'select(.method == "initialize") | .params.clientCapabilities | [.fs.readTextFile, .terminal] | @csv' "$T/acp-in")" "false,false"
+}
+
+test_acp_initialize_error_says_how_to_sign_in() {
+  setup; acp_mode init-error
+  mcp "$init" "$(call 2 delegate '{"agent":"copilot","task":"t"}')" > "$T/out"
+  assert_eq "$(jq -s -r '.[1].result.isError' "$T/out")" true
+  assert_contains "$T/out" "initialize failed: Authentication required"
+  assert_contains "$T/out" "sbx secret set github --command 'gh auth token'"
+}
+
+test_acp_garbage_ends_the_run_with_the_raw_log() {
+  setup; acp_mode garbage
+  mcp "$init" "$(call 2 delegate '{"agent":"agy","task":"t"}')" > "$T/out"
+  assert_eq "$(jq -s -r '.[1].result.isError' "$T/out")" true
+  assert_contains "$T/out" "a line that isn't JSON: Please sign in at https://example.com/device"
+  assert_contains "$T/out" "session/prompt"
+}
+
+# A hang: at the time limit the turn is cancelled, then the exec killed.
+test_acp_hang_is_cancelled_then_killed() {
+  setup; acp_mode hang
+  SBX_TOOLS_TEST_TIMEOUT_SECS=2 mcp "$init" "$(call 2 delegate '{"agent":"omp","task":"t"}')" > "$T/out"
+  assert_eq "$(jq -s -r '.[1].result.isError' "$T/out")" true
+  assert_contains "$T/out" "did not finish within"
+  assert_contains "$T/out" "the turn was cancelled"
+  assert_contains "$T/cache/sbx-tools/delegations/dlg-omp-omp.acp.jsonl" '"method":"session/cancel"'
+}
+
+# An ACP command that isn't there: the run says so and runs headless.
+test_missing_acp_command_falls_back_to_headless() {
+  setup; acp_mode exit
+  mcp "$init" "$(call 2 delegate '{"agent":"omp","task":"t"}')" > "$T/out"
+  assert_contains "$T/out" "ANSWER: exec -w"
+  assert_contains "$T/out" "sbx-launch omp -p t"
+  assert_contains "$T/cache/sbx-tools/delegations/dlg-omp-omp.log" "ACP: sbx-launch omp acp exited before it spoke ACP"
+}
+
+# follow_up (DL17): the next turn goes to the same session, kept open.
+test_follow_up_reaches_the_same_session() {
+  setup
+  # The caller sends the follow-up once the first answer is back.
+  { printf '%s\n' "$init" "$(call 2 delegate '{"agent":"codex","task":"first"}')"; sleep 3
+    printf '%s\n' "$(call 3 delegate '{"follow_up":"dlg-codex-codex","task":"second"}')"; sleep 2; } \
+    | env HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" SBX_MISE_KIT=mise-kit SBX_CODEX_ACP_KIT=codex-acp-kit \
+      "$SCRIPT" mcp --allow-root "$T/roots/allowed" 2>>"$T/mcp-err" > "$T/out"
+  assert_eq "$(jq -s -r 'map(select(.id==2))[0].result.content[0].text' "$T/out")" "ANSWER: first"
+  assert_eq "$(jq -s -r 'map(select(.id==3))[0].result.content[0].text' "$T/out")" \
+    "turn 2 in $(jq -r 'select(.method == "session/prompt") | .params.sessionId' "$T/acp-in" | head -n 1): ANSWER: second"
+  assert_eq "$(grep -c '"method":"initialize"' "$T/acp-in")" 1
+  assert_eq "$(prompts | tr '\n' ' ')" "first second "
+  assert_eq "$(grep -c '^exec -i -w' "$T/calls")" 1
+  assert_contains "$T/cache/sbx-tools/delegations/dlg-codex-codex.log" "--- follow-up ---"
+  # A follow-up of a run that never ran, or that ran headless, is refused.
+  mcp "$init" "$(call 2 delegate '{"follow_up":"dlg-x","task":"t"}')" \
+      "$(call 3 delegate '{"agent":"kiro","task":"t"}')" \
+      "$(call 4 delegate '{"follow_up":"dlg-kiro-kiro","task":"t"}')" > "$T/out"
+  assert_contains "$T/out" "no task for dlg-x in this session"
+  assert_contains "$T/out" "dlg-kiro-kiro has no ACP session to continue"
+}
+
+# A dlg-claude sandbox made from sbx's own claude image (before the
+# templates) has no adapter: the task runs headless and the log says why.
+test_an_old_claude_sandbox_runs_headless() {
+  setup
+  ws="$(cd "$T/roots/allowed/proj" && pwd -P)"
+  mkdir -p "$T/sandboxes"; printf '%s' "$ws" > "$T/sandboxes/dlg-claude-proj"
+  user_sandbox dlg-claude-proj claude running "$ws"
+  mcp "$init" "$(call 2 delegate "$(with_ws claude t "$ws")")" > "$T/out"
+  assert_eq "$(exec_argv)" "[exec][-w][$ws][dlg-claude-proj][claude][-p][--dangerously-skip-permissions][--][t]"
+  assert_contains "$T/cache/sbx-tools/delegations/dlg-claude-proj.log" "sbx rm dlg-claude-proj"
 }
 
 # A delegated codex gets the user's Codex config the way `sbx-tools run
@@ -192,7 +348,7 @@ test_delegated_codex_is_staged_mounted_and_synced() {
   mcp "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" > "$T/out"
   assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
   ws="$(scratch codex)"
-  assert_contains "$T/calls" "create --name dlg-codex-codex --static-mcp none --skills off --kit mise-kit codex $ws $T/cache/sbx-tools/dlg-codex-codex/config:/run/host-config:ro $T/cache/sbx-tools/dlg-codex-codex/auth:/run/host-auth:ro"
+  assert_contains "$T/calls" "create --name dlg-codex-codex --static-mcp none --skills off --kit mise-kit codex-acp-kit $ws $T/cache/sbx-tools/dlg-codex-codex/config:/run/host-config:ro $T/cache/sbx-tools/dlg-codex-codex/auth:/run/host-auth:ro"
   assert_contains "$T/calls" "exec dlg-codex-codex sh -c"
   assert_contains "$T/calls" "exec -i dlg-codex-codex sh -c"
   f="$T/sb/dlg-codex-codex/.codex/config.toml"
@@ -212,7 +368,7 @@ test_builtin_agent_reuses_its_sandbox() {
   mcp "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" > "$T/out"
   assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
   assert_not_contains "$T/calls" "create"
-  assert_contains "$T/calls" "exec -w"
+  assert_contains "$T/calls" "exec -i -w"
 }
 
 # Folders whose names map to the same sandbox name: the task must not run in
@@ -457,7 +613,7 @@ test_rex_makes_its_session_then_reuses_it() {
   # The next run, here from a new server process, finds the session.
   mcp_rex "$init" "$(call 2 delegate '{"agent":"codex","task":"u"}')" "$(result 3 dlg-codex-codex)" > "$T/out"
   case "$(jq -s -r '.[2].result.content[0].text' "$T/out")" in
-    "ANSWER: exec -w $(scratch codex) dlg-codex-codex codex exec "*" u") ;;
+    "ANSWER: u") ;;
     *) fail "second run: $(jq -s -c '.[2]' "$T/out")" ;;
   esac
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/pane.ended" ] && break; sleep 0.5; done
@@ -523,7 +679,7 @@ test_rex_missing_is_logged_and_the_run_answers() {
   printf '%s\n' "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" \
     | PATH="$(path_without_rex)" HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_BIN="$T/sbx" \
       "$SCRIPT" mcp --rex 2>/dev/null > "$T/out"
-  assert_contains "$T/out" "ANSWER: exec -w"
+  assert_contains "$T/out" "ANSWER: t"
   assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
   assert_eq "$(rex_line "$(run_log dlg-codex-codex)")" "rex: not found on PATH"
 }
@@ -537,7 +693,7 @@ test_rex_failure_is_logged_and_the_run_answers() {
     > "$T/rex-hook"
   chmod +x "$T/rex-hook"
   mcp_rex "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" > "$T/out"
-  assert_contains "$T/out" "ANSWER: exec -w"
+  assert_contains "$T/out" "ANSWER: t"
   assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
   assert_eq "$(rex_line "$(run_log dlg-codex-codex)")" \
     "rex: no Rex server is running at /x/rex.sock, and autostart is disabled"
@@ -617,19 +773,22 @@ test_failed_run_says_how_that_agent_signs_in() {
   assert_contains "$T/out" "sbx exec -it dlg-kiro-kiro kiro-cli login --use-device-flow"
 }
 
+# Over ACP the model is the session's model option; headless, `--model`.
 test_delegate_passes_model() {
   setup
   mcp "$init" "$(call 2 delegate '{"agent":"agy","task":"t","model":"claude-sonnet-5-5-low"}')" "$(result 3 dlg-agy-agy)" > "$T/out"
   assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
-  assert_contains "$T/calls" "sbx-launch agy --model claude-sonnet-5-5-low -p t"
+  assert_eq "$(jq -c 'select(.method == "session/set_config_option") | .params | {configId, value}' "$T/acp-in")" \
+    '{"configId":"model","value":"claude-sonnet-5-5-low"}'
+  mcp "$init" "$(call 2 delegate '{"agent":"opencode","task":"t","model":"anthropic/claude-sonnet-5"}')" "$(result 3 dlg-opencode-opencode)" > "$T/out"
+  assert_contains "$T/calls" "opencode run --auto --model anthropic/claude-sonnet-5 -- t"
 }
 
 test_delegate_without_workspace_uses_scratch() {
   setup
   mcp "$init" "$(call 2 delegate '{"agent":"agy","task":"t"}')" "$(result 3 dlg-agy-agy)" > "$T/out"
   assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
-  assert_contains "$T/calls" "--dangerously-skip-permissions"
-  assert_contains "$T/calls" "dlg-agy-agy"
+  assert_eq "$(exec_argv)" "[exec][-i][-w][$(scratch agy)][dlg-agy-agy][sbx-launch][agy][acp]"
 }
 
 # --caller (plan Phase 1, DL2): the caller's read-write workspaces are the
@@ -643,7 +802,7 @@ test_caller_defaults_to_its_own_workspace() {
   MCP_FLAGS=(--caller claude-proj)
   mcp "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-proj)" > "$T/out"
   assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
-  assert_eq "$(exec_argv)" "[exec][-w][$ws][dlg-codex-proj][codex][exec][--dangerously-bypass-approvals-and-sandbox][--skip-git-repo-check][--][t]"
+  assert_eq "$(exec_argv)" "[exec][-i][-w][$ws][dlg-codex-proj][codex-acp]"
   # A folder inside it is allowed; the read-only mount is not a root.
   mcp "$init" "$(call 2 delegate "$(with_ws omp t "$T/proj/sub")")" "$(result 3 dlg-omp-sub)" \
       "$(call 4 delegate "$(with_ws omp t "$T/ref")")" > "$T/out"
@@ -658,14 +817,14 @@ test_caller_scratch_keyword_picks_the_scratch_folder() {
   MCP_FLAGS=(--caller claude-proj)
   mcp "$init" "$(call 2 delegate '{"agent":"agy","task":"t","workspace":"scratch"}')" "$(result 3 dlg-agy-agy)" > "$T/out"
   assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
-  assert_eq "$(exec_argv | cut -d']' -f1-4)" "[exec][-w][$(scratch agy)][dlg-agy-agy"
+  assert_eq "$(exec_argv | cut -d']' -f1-5)" "[exec][-i][-w][$(scratch agy)][dlg-agy-agy"
 }
 
 test_without_caller_scratch_is_still_the_default() {
   setup
   user_sandbox claude-proj claude running "$T/roots/allowed/proj"
   mcp "$init" "$(call 2 delegate '{"agent":"agy","task":"t"}')" "$(result 3 dlg-agy-agy)" > "$T/out"
-  assert_eq "$(exec_argv | cut -d']' -f1-4)" "[exec][-w][$(scratch agy)][dlg-agy-agy"
+  assert_eq "$(exec_argv | cut -d']' -f1-5)" "[exec][-i][-w][$(scratch agy)][dlg-agy-agy"
 }
 
 test_caller_must_be_a_sandbox_name() {
@@ -696,12 +855,14 @@ test_remove_only_own_sandboxes() {
 
 test_result_reports_progress_while_running() {
   setup
-  # A slow agent: the first wait returns progress, a longer one the answer.
-  sed -i.bak 's/  exec) echo "ANSWER: \$\*" ;;/  exec) echo working >\&2; sleep 3; echo "ANSWER: \$*" ;;/' "$T/sbx"
-  mcp "$init" "$(call 2 delegate '{"agent":"agy","task":"t"}')" \
-      "$(call 3 delegation_result '{"name":"dlg-agy-agy","wait_seconds":0}')" "$(result 4 dlg-agy-agy)" > "$T/out"
+  # A slow agent: the first wait returns progress (the transcript so far),
+  # a longer one the answer.
+  exec_hook 'sleep 3; echo "the answer"'
+  mcp "$init" "$(call 2 delegate '{"agent":"agy","task":"t","wait_seconds":0}')" \
+      "$(call 3 delegation_result '{"name":"dlg-agy-agy","wait_seconds":1}')" "$(result 4 dlg-agy-agy)" > "$T/out"
   assert_contains "$T/out" "is still working"
-  assert_eq "$(jq -s -r 'map(select(.id==4))[0].result.content[0].text' "$T/out")" "ANSWER: exec -w $(cd "$T/cache/sbx-tools/delegations/scratch/agy" && pwd -P) dlg-agy-agy sbx-launch agy -p t --dangerously-skip-permissions"
+  assert_contains "$T/out" "task: t"
+  assert_eq "$(jq -s -r 'map(select(.id==4))[0].result.content[0].text' "$T/out")" "the answer"
 }
 
 test_result_for_unknown_run_is_an_error() {
@@ -763,21 +924,30 @@ test_agent_that_differs_from_the_sandbox_is_refused() {
 test_agent_and_workspace_come_from_the_sandbox() {
   setup; : > "$T/calls"
   MCP_FLAGS=(--allow-sandbox my-box)
-  while IFS='|' read -r column st want; do
+  while IFS='|' read -r column st flags want; do
     rm -f "$T/argv" "$T/calls"
     user_sandbox my-box "$column" "$st" "$T/elsewhere/proj" "$T/cache:/run/host-config:ro"
     mcp "$init" "$(call 2 delegate "$(in_box my-box "$(jq -cn --arg t "$TASK" '{task:$t, wait_seconds:0}')")")" \
         "$(result 3 my-box)" > "$T/out"
     assert_eq "$(jq -s -r '.[1].result.isError' "$T/out")" false "$column isError"
     assert_contains "$T/out" "the user's own sandbox; it runs with that sandbox's config, sign-ins and MCP servers"
-    assert_eq "$(jq -s -r '.[2].result.content[0].text' "$T/out" | head -n 1)" "ANSWER: exec -w $T/elsewhere/proj my-box $(echo "$want" | sed 's/^\[//; s/\]\[/ /g; s/\]$//')" "$column answer"
-    assert_eq "$(exec_argv)" "[exec][-w][$T/elsewhere/proj][my-box]$want" "$column argv"
+    if [ "$flags" = "[-i][-w]" ]; then
+      # Over ACP: the task only in the prompt.
+      assert_eq "$(jq -s -r '.[2].result.content[0].text' "$T/out")" "ANSWER: $TASK" "$column answer"
+      assert_not_contains "$T/argv" "$TASK"
+    else
+      # sbx's own claude has no adapter: headless.
+      assert_eq "$(jq -s -r '.[2].result.content[0].text' "$T/out" | head -n 1)" \
+        "ANSWER: exec -w $T/elsewhere/proj my-box $(echo "$want" | sed 's/^\[//; s/\]\[/ /g; s/\]$//')" "$column answer"
+    fi
+    assert_eq "$(exec_argv)" "[exec]${flags}[$T/elsewhere/proj][my-box]$want" "$column argv"
     assert_eq "$(grep -cv '^ls --json$' "$T/calls")" 1 "$column: only ls and exec"
   done <<ROWS
-copilot|stopped|[copilot][--yolo][--no-ask-user][-s][--prompt=$TASK]
-omp|running|[sbx-launch][omp][-p][$TASK]
-ghcr.io/ricardodantas/sbx-tools/omp:1|running|[sbx-launch][omp][-p][$TASK]
-claude|running|[claude][-p][--dangerously-skip-permissions][--][$TASK]
+copilot|stopped|[-i][-w]|[copilot][--acp][--stdio]
+omp|running|[-i][-w]|[sbx-launch][omp][acp]
+ghcr.io/ricardodantas/sbx-tools/omp:1|running|[-i][-w]|[sbx-launch][omp][acp]
+claude-acp|running|[-i][-w]|[claude-agent-acp]
+claude|running|[-w]|[claude][-p][--dangerously-skip-permissions][--][$TASK]
 ROWS
 }
 
@@ -803,7 +973,7 @@ test_given_workspace_must_be_mounted_in_the_sandbox() {
   mcp "$init" "$(call 2 delegate "$(in_box my-box "$(jq -cn --arg w "$ws" '{task:"t",workspace:$w}')")")" \
       "$(result 3 my-box)" > "$T/out"
   assert_eq "$(jq -s -r '.[2].result.isError' "$T/out")" false
-  assert_eq "$(exec_argv)" "[exec][-w][$T/roots/allowed/proj/sub][my-box][copilot][--yolo][--no-ask-user][-s][--prompt=t]"
+  assert_eq "$(exec_argv)" "[exec][-i][-w][$T/roots/allowed/proj/sub][my-box][copilot][--acp][--stdio]"
 
   # Not mounted, or mounted somewhere else in the sandbox: refused.
   for mount in "$T/roots/other" "$T/roots/allowed:/work"; do
@@ -859,7 +1029,7 @@ test_delegate_never_passes_the_servers_op_token() {
   OP_TOKEN="$tok" mcp "$init" "$(call 2 delegate "$(with_ws omp t "$ws")")" "$(result 3 dlg-omp-proj)" > "$T/out"
   assert_contains "$T/calls" "create --name dlg-omp-proj --static-mcp none --kit mise-kit omp-kit $ws "
   OP_TOKEN="$tok" mcp "$init" "$(call 2 delegate '{"agent":"codex","task":"t"}')" "$(result 3 dlg-codex-codex)" >> "$T/out"
-  assert_contains "$T/calls" "create --name dlg-codex-codex --static-mcp none --skills off --kit mise-kit codex "
+  assert_contains "$T/calls" "create --name dlg-codex-codex --static-mcp none --skills off --kit mise-kit codex-acp-kit "
   assert_not_contains "$T/calls" OP_SERVICE_ACCOUNT_TOKEN
   assert_not_contains "$T/mcp-err" OP_SERVICE_ACCOUNT_TOKEN
   ! grep -qF -- DUMMY-TOKEN "$T/calls" "$T/out" "$T/mcp-err" || fail "the token value leaked"

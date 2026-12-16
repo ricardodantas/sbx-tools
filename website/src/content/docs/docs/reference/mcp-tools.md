@@ -42,6 +42,7 @@ fails, then tell me what it changed."
 | `model` | The agent's default | One model's quota ran out, or the task needs a stronger or cheaper one. A name that agent's `--model` takes: for agy, one from `agy models`; for opencode and docker-agent, `provider/model` |
 | `timeout_minutes` | `20` (1 to 120) | The task is long, such as a full test run or a refactor |
 | `wait_seconds` | `30` (0 to 40) | `0` to return the run's name at once, such as when starting several tasks side by side |
+| `follow_up` | None: a new task | The next turn of a finished run, in the same agent session, so the agent keeps its context. Give the run's name and the `task`; agent, sandbox and workspace come from that run. Only for a run that went over ACP; the session stays open 10 minutes, and agents that can load a session (all but kiro) continue it after that within the same server |
 
 ```json
 {
@@ -61,6 +62,13 @@ A question for another vendor's agent, with no project files:
   "task": "Review this SQL migration for locking problems on a large Postgres table: ALTER TABLE orders ADD COLUMN note text DEFAULT '';",
   "model": "gpt-5"
 }
+```
+
+A follow-up, once the first answer is back: the next turn in the same
+session, so the agent remembers the first.
+
+```json
+{ "follow_up": "dlg-omp-my-app", "task": "Now add a test for the bug you fixed." }
 ```
 
 In one of the user's own sandboxes, `omp-sbx`, which the server was
@@ -115,33 +123,56 @@ Ask: "Check on the omp task." Agents usually call it on their own after
 ```
 
 While the agent works it returns `dlg-omp-my-app is still working (42s so
-far). Call delegation_result again.` with the end of its output. When it
-finishes, it returns the agent's answer. If the agent exits with an error
+far). Call delegation_result again.` with the end of its transcript. When
+it finishes, it returns the agent's answer: over ACP, its last message of
+the turn, followed by any denied permission requests. If the agent exits with an error
 (for example it isn't signed in), the answer gives the end of its output
 and how that agent signs in, such as `sbx secret set openai --oauth` for
 codex.
 
 ### What each agent runs
 
-`delegate` runs one of these in the sandbox with `sbx exec`, never through
-a shell; `TASK` is a single argument, and `--model M` goes before the task
-when `model` is set. Every agent gets the sandbox `sbx-tools run` makes,
-with your host skills, subagents and MCP servers for it, and is created
-with `--static-mcp none`.
+Every agent gets the sandbox `sbx-tools run` makes, with your host skills,
+subagents and MCP servers for it, created with `--static-mcp none`; for
+`claude` and `codex` it is made from the `claude-acp` and `codex-acp`
+templates. Then `delegate` runs the agent one of two ways, never through a
+shell:
 
-| `agent` | Command |
-| --- | --- |
-| `omp` | `sbx-launch omp -p TASK` |
-| `agy` | `sbx-launch agy -p TASK --dangerously-skip-permissions` |
-| `claude` | `claude -p --dangerously-skip-permissions -- TASK` |
-| `codex` | `codex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check -- TASK` |
-| `copilot` | `copilot --yolo --no-ask-user -s --prompt=TASK` |
-| `cursor` | `cursor-agent -p --force --trust --output-format text -- TASK` |
-| `devin` | `devin --permission-mode dangerous --respect-workspace-trust=false -p -- TASK` |
-| `docker-agent` | `docker-agent run default --exec --yolo --last -- TASK` |
-| `droid` | `droid exec --skip-permissions-unsafe -- TASK` |
-| `kiro` | `kiro-cli chat --no-interactive --trust-all-tools --trust-workspace -- TASK` |
-| `opencode` | `opencode run --auto -- TASK` |
+- **Over ACP** ([Agent Client Protocol](https://agentclientprotocol.com)),
+  for the agents marked so below: `sbx exec -i -w WORKSPACE SANDBOX
+  <ACP command>`, and the server speaks JSON-RPC to it: `initialize` (no
+  file or terminal access offered), `session/new` in the workspace, the
+  task as `session/prompt`. The task is never on a command line. `model`
+  sets the session's model option. The session stays open 10 minutes for
+  a `follow_up`.
+- **Headless**, for the others, and for a `dlg-claude-*` or `dlg-codex-*`
+  sandbox made from sbx's own image before the templates: the command
+  below, with `TASK` as a single argument and `--model M` before it.
+
+| `agent` | ACP command | Runs | Headless command |
+| --- | --- | --- | --- |
+| `omp` | `sbx-launch omp acp` | ACP | `sbx-launch omp -p TASK` |
+| `agy` | `sbx-launch agy acp` | ACP | `sbx-launch agy -p TASK --dangerously-skip-permissions` |
+| `claude` | `claude-agent-acp` (the `claude-acp` template) | ACP | `claude -p --dangerously-skip-permissions -- TASK` |
+| `codex` | `codex-acp` (the `codex-acp` template) | ACP | `codex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check -- TASK` |
+| `copilot` | `copilot --acp --stdio` | ACP | `copilot --yolo --no-ask-user -s --prompt=TASK` |
+| `cursor` | `cursor-agent acp` | headless | `cursor-agent -p --force --trust --output-format text -- TASK` |
+| `devin` | `devin acp` | headless | `devin --permission-mode dangerous --respect-workspace-trust=false -p -- TASK` |
+| `docker-agent` | `docker-agent serve acp` | headless | `docker-agent run default --exec --yolo --last -- TASK` |
+| `droid` | `droid exec --output-format acp` | headless | `droid exec --skip-permissions-unsafe -- TASK` |
+| `kiro` | `kiro-cli acp --trust-all-tools` | headless | `kiro-cli chat --no-interactive --trust-all-tools --trust-workspace -- TASK` |
+| `opencode` | `opencode acp` | headless | `opencode run --auto -- TASK` |
+
+The six headless ones switch to ACP once a signed-in run passes end to end.
+If an ACP command exits before it says anything (an image without it), the
+run says so in its log and runs the headless command instead.
+
+**Permission requests** an agent sends over ACP are answered by where it
+runs: approved in a `dlg-` sandbox (where tool use is approved anyway, and
+the session is put in the agent's approve-all mode when it has one),
+denied in one of the user's own sandboxes, whose own settings didn't
+approve that tool. Denied requests are listed at the end of the answer:
+`codex asked to run npm install; denied`.
 
 ### list_delegations
 

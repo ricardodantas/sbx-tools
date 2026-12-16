@@ -418,10 +418,18 @@ The agent gets four tools:
 
 | Tool | What it does |
 | --- | --- |
-| `delegate` | Start a task: agent, task, an optional `model`, and a workspace (by default the caller's project folder; `scratch` for an empty one). Waits up to 30 seconds for the answer. With `sandbox`, run it in one of your sandboxes allowed with `--allow-sandbox` |
+| `delegate` | Start a task: agent, task, an optional `model`, and a workspace (by default the caller's project folder; `scratch` for an empty one). Waits up to 30 seconds for the answer. With `sandbox`, run it in one of your sandboxes allowed with `--allow-sandbox`; with `follow_up`, continue a finished run in the same agent session |
 | `delegation_result` | Wait for the agent's final answer; while it is still working, return its latest output |
 | `list_delegations` | List the delegated sandboxes for folders this server allows, with their agent and workspace, and your allowed sandboxes |
 | `remove_delegation` | Remove a delegated sandbox this server created for a folder it allows; never one of yours |
+
+omp, agy, claude, codex and copilot run over
+[ACP](https://agentclientprotocol.com) (claude and codex in this project's
+`claude-acp` and `codex-acp` sandboxes): the server opens a session in the
+sandbox, sends the task as a prompt, and returns the agent's last message;
+the run's log is a readable transcript, and a `follow_up` continues the
+session. The agent gets no access to your files through the server. The
+other agents run their headless command.
 
 By default, `delegate` creates a sandbox of its own for each agent and
 workspace pair (`dlg-<agent>-<folder>`), even when you name a sandbox in

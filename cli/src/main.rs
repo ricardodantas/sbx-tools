@@ -2,6 +2,7 @@
 //! subagents and MCP servers (and the two agents it adds as templates, omp
 //! and agy), and write `sbxenv.yaml` files. See the repo README.
 
+mod acp;
 mod agents;
 mod delegation_reg;
 mod host_mcp;

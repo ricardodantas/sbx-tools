@@ -1385,6 +1385,30 @@ Plan: [delegation-plan.md](delegation-plan.md), Phase 3 (DL19, DL23).
   config-sync.md, the templates, agents, releases and index pages, README,
   SKILL.md, AGENTS.md.
 
+### Phase 20: delegated agents over ACP (CLI 1.24.0)
+
+Plan: [delegation-plan.md](delegation-plan.md), Phase 4 (DL17, DL18, DL20,
+DL21).
+
+- `cli/src/acp.rs`: a hand-written ACP v1 client (JSON-RPC lines over the
+  `sbx exec -i` pipe, threads, no async runtime): `initialize` with no
+  `fs` or `terminal`, `session/new`, `session/load`, `session/prompt`,
+  `session/cancel`; messages assembled by `messageId` (a full message
+  replaces its chunks); permission answers by sandbox (DL18); every other
+  agent request refused; lines over 4 MiB, invalid JSON and non-JSON-RPC
+  end the run.
+- `AGENTS` rows gain an ACP command, `acp_checked` and (claude, codex) a
+  template. omp, agy, claude, codex and copilot run over ACP; dlg-claude
+  and dlg-codex sandboxes come from the `claude-acp` and `codex-acp`
+  templates; an old sbx-image sandbox, or an ACP command that exits before
+  it speaks, runs the headless command.
+- The run log is a transcript, the raw messages go to
+  `<name>.acp.jsonl` (10 MB cap); `delegate` gains `follow_up` (the
+  session is kept 10 minutes, then loaded again where the agent can).
+- End to end with the real sbx: omp, agy, claude and copilot answered and
+  answered a follow-up in the same session; codex's session opened and the
+  prompt reached ChatGPT (usage limit on the test account).
+
 ## Lessons carried over from `sandbox-dev`
 
 `sandbox-dev` was the first attempt: one big image (Homebrew + mise + every

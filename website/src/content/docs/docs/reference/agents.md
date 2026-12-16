@@ -121,6 +121,23 @@ v0.56.0):
 - **cursor, docker-agent and droid** get no gateway entry from sbx: they
   can't ask.
 
+How each agent runs a delegated task (sbx-tools 1.24,
+[how it works](/docs/guides/delegation/#how-a-delegated-agent-runs)):
+
+| `agent` | ACP command | Runs over | Checked end to end |
+| --- | --- | --- | --- |
+| `omp` | `sbx-launch omp acp` | ACP | Answered, and answered a follow-up in the same session |
+| `agy` | `sbx-launch agy acp` | ACP | Answered, and answered a follow-up |
+| `claude` | `claude-agent-acp`, in a `claude-acp` sandbox | ACP | Answered, and answered a follow-up |
+| `codex` | `codex-acp`, in a `codex-acp` sandbox | ACP | Session opened and the prompt reached ChatGPT; the test account's usage limit answered |
+| `copilot` | `copilot --acp --stdio` | ACP | Answered, and answered a follow-up |
+| `cursor` | `cursor-agent acp` | headless | ACP answers `initialize`; not signed in |
+| `devin` | `devin acp` | headless | Not signed in: prints a sign-in prompt instead of ACP |
+| `docker-agent` | `docker-agent serve acp` | headless | ACP session opens; no model provider key |
+| `droid` | `droid exec --output-format acp` | headless | ACP answers `initialize`; not signed in |
+| `kiro` | `kiro-cli acp --trust-all-tools` | headless | ACP answers `initialize`; not signed in |
+| `opencode` | `opencode acp` | headless | ACP session opens; no model provider key |
+
 ## A sandbox made without sbx-tools
 
 `sbx-tools run` mounts your staged config into the sandbox when it creates

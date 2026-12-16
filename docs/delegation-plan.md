@@ -910,7 +910,7 @@ headless command (`acp_checked: false`), or has no live path, or no chat
 
 ### Phase 4: ACP client in the broker (DL17, DL18, DL20, DL21)
 
-- [ ] **4.1** Proposed module `cli/src/acp.rs` (DL20): a line-delimited
+- [x] **4.1** Proposed module `cli/src/acp.rs` (DL20): a line-delimited
   JSON-RPC client over the `sbx exec -i` child's stdin and stdout, on the
   run's background thread. `initialize` with protocol v1 and no `fs` or
   `terminal` capability; `session/new`; `session/prompt`; `session/cancel`;
@@ -923,13 +923,24 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   ids, replacement, repeated chunks), permission answers for each DL18
   case, refusal of `fs/*` and `terminal/*`, cancel on timeout, a dead
   child.
-- [ ] **4.2** `AGENTS` in `cli/src/mcp.rs`: an `acp` command and an
+  **Done.** `acp::Conn` (generic over the child's stdin writer and a
+  channel fed by `spawn_reader`), `Raw` (the capped JSON-lines log) and
+  the transcript writer. Beyond the list: the approve-all mode or
+  copilot's `allow_all` option in a `dlg-` sandbox, `model` through the
+  model config option, else `session/set_model`, else refused, and
+  `session/load` without the replay in the answer or transcript. 11 unit
+  tests (std's `io::pipe` and a scripted agent thread), the cancel grace
+  shortened in tests.
+- [x] **4.2** `AGENTS` in `cli/src/mcp.rs`: an `acp` command and an
   `acp_checked` flag per row (the table under DL17), set from P10. The
   headless `command` and `task` placement stay for rows with
   `acp_checked: false`. Runs with `acp_checked: true` use ACP; the unit
   test that ties `AGENTS` to `init::BUILTIN_AGENTS` also checks every row
   has an `acp` command.
-- [ ] **4.3** claude and codex (DL19): the delegation server creates
+  **Done.** `acp`, `acp_checked` (true for omp, agy, claude, codex,
+  copilot) and `template` (claude, codex); the row test checks each ACP
+  command and that a template is in `stage::TEMPLATES`.
+- [x] **4.3** claude and codex (DL19): the delegation server creates
   `dlg-claude-*` and `dlg-codex-*` sandboxes from the `claude-acp` and
   `codex-acp` templates (`run::prepare` with that template), and their ACP
   command is `claude-agent-acp` or `codex-acp`. An existing `dlg-` sandbox
@@ -938,12 +949,25 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   `agent_of_sandbox` maps the template names and image references to the
   `claude` and `codex` rows, so an `--allow-sandbox` sandbox of either
   template uses ACP too.
-- [ ] **4.4** Transcript (DL21): the run log rendered from updates,
+  **Done.** `prepare_own` makes them with `Agent::template()`;
+  `Agent::carries_acp` reads the agent column (or an image reference);
+  an own `dlg-claude-*`/`dlg-codex-*` whose column is sbx's image runs
+  headless with the `sbx rm` line first in its log. Tests:
+  `test_claude_gets_the_sbx_tools_sandbox`,
+  `test_an_old_claude_sandbox_runs_headless`, the `claude-acp` and
+  `claude` rows of `test_agent_and_workspace_come_from_the_sandbox`.
+- [x] **4.4** Transcript (DL21): the run log rendered from updates,
   `<sandbox>.acp.jsonl` beside it, the Rex pane following the log as
   today. `delegation_result` returns the final message of the turn, plus
   the list of denied permission requests (DL18). `delegate` gets
   `follow_up` (DL17).
-- [ ] **4.5** Tests: `tests/fake-acp-agent` (bash and `jq`, both already
+  **Done.** `Sink::open` appends (a follow-up continues the log after
+  `--- follow-up ---`), the Rex pane code shared by both run kinds
+  (`start_pane`/`end_pane`). A finished turn keeps its connection in
+  `sessions` for 10 minutes (`KEEP_SESSION`; a generation counter so a
+  follow-up's own keep isn't closed early); `follows` holds what a
+  follow-up needs, and one after the process ended uses `session/load`.
+- [x] **4.5** Tests: `tests/fake-acp-agent` (bash and `jq`, both already
   test dependencies), started by the fake `sbx exec`, scripted by an
   environment variable: a normal answer in chunks, a snapshot that
   replaces chunks, a permission request (approved in a `dlg-` sandbox,
@@ -953,19 +977,52 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   checks the exec argv (`-i`, `-w`, the ACP command, the task never on a
   command line), the transcript text, the answer, `follow_up` reaching the
   same session, and a row with `acp_checked: false` still running headless.
-- [ ] **4.6** End to end with the real `sbx`, for each agent whose sign-in
+  **Done.** The script comes from `$T/acp-mode` (a file: the fake sbx is
+  started by the server, whose environment the tests don't set per run),
+  plus an `exit` mode for the headless fallback. New tests:
+  `test_acp_agents_get_the_task_over_acp` (argv, prompt, cwd, approve-all
+  mode, for the five ACP agents), `test_acp_run_writes_a_transcript_and_a_raw_log`,
+  `test_acp_snapshot_replaces_chunks`, `test_acp_permissions_follow_the_sandbox`,
+  `test_acp_file_requests_are_refused`,
+  `test_acp_initialize_error_says_how_to_sign_in`,
+  `test_acp_garbage_ends_the_run_with_the_raw_log`,
+  `test_acp_hang_is_cancelled_then_killed` (a debug build's
+  `SBX_TOOLS_TEST_TIMEOUT_SECS` sets a 2-second limit),
+  `test_missing_acp_command_falls_back_to_headless`,
+  `test_follow_up_reaches_the_same_session`; the headless test keeps the
+  six `acp_checked: false` rows. `sbx-tools-mcp.test.sh`: 63 passed.
+- [x] **4.6** End to end with the real `sbx`, for each agent whose sign-in
   the test host has (at least claude, copilot and omp, as in Phase 10):
   `claude` and `codex` through their templates; the 17 x 23 task answered
   over ACP, the transcript readable, a follow-up answered in the same
   session. Record each in the supported-agents page and flip its
   `acp_checked`.
-- [ ] **4.7** Docs in the same change: the delegation guide ("How a
+  **Done** (sbx v0.56.0, the debug build as a stdio server, claude-acp and
+  codex-acp from the local template folders). "What is 17 x 23?" then
+  "now double it" as a `follow_up`: omp 391 (22 s) / 782 (1 s), claude 391
+  (31 s, a new `dlg-claude-claude` from the template) / 782, copilot 391 /
+  782 (autopilot mode and `allow_all` set), agy 391 (42 s) / 782 (its
+  `auto` mode). codex: `initialize`, `session/new` and the prompt reached
+  ChatGPT through the proxy, and the answer was the account's usage-limit
+  error, returned with the sign-in line. The transcripts read as planned
+  (`> mode: auto`, `task: ...`, the answer, `stop: end_turn`,
+  `--- follow-up ---`). Recorded in `reference/agents.md` ("Delegation"
+  table). `acp_checked` stays true for those five and false for the other
+  six (no sign-ins on the test host).
+- [x] **4.7** Docs in the same change: the delegation guide ("How a
   delegated agent runs": ACP, the transcript, permissions, adapters on
   first use, the headless fallback); `reference/mcp-tools.md` (`follow_up`,
   denied requests in the result); `reference/agents.md` (an ACP column; a
   Rust test compares its paths with the rows, so keep them in step);
   SKILL.md; README; `docs/references.md` (the ACP spec, the registry, the
   two adapters, the Rust SDK). Bump `cli/Cargo.toml` to 1.24.0.
+  **Done.** The guide's "How a delegated agent runs" and a rewritten
+  "Follow a run on the host"; `reference/mcp-tools.md` (`follow_up`, the
+  answer's denied list, a table of ACP and headless commands, permission
+  answers); `reference/agents.md` (an ACP table in "Delegation", outside
+  the two tables the Rust test reads); SKILL.md, README, references.md,
+  `docs/plan.md` Phase 20, `cli/Cargo.toml` 1.24.0. Checks after this
+  item: see the commit's `scripts/test` and `pnpm check` run.
 
 ### Phase 5: the terminal relay (DL6, DL9, DL14, DL15)
 

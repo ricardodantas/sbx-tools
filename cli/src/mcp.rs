@@ -10,6 +10,7 @@
 //! (other than one the user allowed with `--allow-sandbox`), or a path
 //! outside those roots, and host sign-ins are never handed over.
 
+use crate::acp;
 use crate::mcp_common::{self, Handler, Reply, text};
 use crate::run::{self, RunArgs, sandbox_exists, sanitize_name, sbx_bin};
 use anyhow::{Context, Result, anyhow, bail};
@@ -165,6 +166,32 @@ struct Server {
     done: Condvar,
     /// The `sbx exec` of each running task, killed when the server exits.
     children: Mutex<HashMap<String, Arc<Mutex<Child>>>>,
+    /// ACP sessions kept open after a turn, for a follow-up (DL17).
+    sessions: Mutex<HashMap<String, Kept>>,
+    /// What a follow-up of each finished ACP run needs.
+    follows: Mutex<HashMap<String, Follow>>,
+    kept_gen: std::sync::atomic::AtomicU64,
+}
+
+/// How long an ACP session stays open after a turn (DL17).
+const KEEP_SESSION: Duration = Duration::from_secs(600);
+
+/// An ACP connection kept after a turn, and its `sbx exec`.
+struct Kept {
+    conn: acp::Conn,
+    child: Arc<Mutex<Child>>,
+    generation: u64,
+}
+
+/// A finished ACP run that a `delegate` with `follow_up` can continue.
+#[derive(Clone)]
+struct Follow {
+    agent: &'static str,
+    target: Target,
+    session: String,
+    /// The agent can `session/load` the session once its process ended.
+    load: bool,
+    user_agent: Option<&'static str>,
 }
 
 /// A delegation this server process started: `result` is None while the
@@ -215,6 +242,15 @@ enum Task {
 /// docs/plan.md, Phase 10.
 struct Agent {
     name: &'static str,
+    /// Its ACP command (docs/delegation-plan.md, DL17): what runs after
+    /// `sbx exec -i -w WS NAME`, speaking JSON-RPC on stdin and stdout.
+    acp: &'static [&'static str],
+    /// The ACP command was checked end to end with a signed-in agent (P10,
+    /// Phase 4.6): runs use it. Until then the headless command runs.
+    acp_checked: bool,
+    /// The template whose sandboxes carry the ACP command, when sbx's own
+    /// image of this agent doesn't (claude and codex, DL19).
+    template: Option<&'static str>,
     /// The binary and its non-interactive, auto-approve flags.
     command: &'static [&'static str],
     task: Task,
@@ -230,6 +266,9 @@ struct Agent {
 const AGENTS: [Agent; 11] = [
     Agent {
         name: "omp",
+        acp: &["sbx-launch", "omp", "acp"],
+        acp_checked: true,
+        template: None,
         command: &["sbx-launch", "omp"],
         task: Task::After(&["-p"]),
         after: &[],
@@ -237,6 +276,9 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "agy",
+        acp: &["sbx-launch", "agy", "acp"],
+        acp_checked: true,
+        template: None,
         command: &["sbx-launch", "agy"],
         task: Task::After(&["-p"]),
         after: &["--dangerously-skip-permissions"],
@@ -244,6 +286,9 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "claude",
+        acp: &["claude-agent-acp"],
+        acp_checked: true,
+        template: Some("claude-acp"),
         command: &["claude", "-p", "--dangerously-skip-permissions"],
         task: Task::After(&["--"]),
         after: &[],
@@ -251,6 +296,9 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "codex",
+        acp: &["codex-acp"],
+        acp_checked: true,
+        template: Some("codex-acp"),
         command: &[
             "codex",
             "exec",
@@ -264,6 +312,9 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "copilot",
+        acp: &["copilot", "--acp", "--stdio"],
+        acp_checked: true,
+        template: None,
         command: &["copilot", "--yolo", "--no-ask-user", "-s"],
         task: Task::Joined("--prompt="),
         after: &[],
@@ -271,6 +322,9 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "cursor",
+        acp: &["cursor-agent", "acp"],
+        acp_checked: false,
+        template: None,
         command: &[
             "cursor-agent",
             "-p",
@@ -285,6 +339,9 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "devin",
+        acp: &["devin", "acp"],
+        acp_checked: false,
+        template: None,
         command: &[
             "devin",
             "--permission-mode",
@@ -297,6 +354,9 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "docker-agent",
+        acp: &["docker-agent", "serve", "acp"],
+        acp_checked: false,
+        template: None,
         // `default` is docker-agent's built-in coding agent; the first
         // positional is the agent file, so a task needs one named.
         command: &[
@@ -313,6 +373,9 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "droid",
+        acp: &["droid", "exec", "--output-format", "acp"],
+        acp_checked: false,
+        template: None,
         command: &["droid", "exec", "--skip-permissions-unsafe"],
         task: Task::After(&["--"]),
         after: &[],
@@ -320,6 +383,9 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "kiro",
+        acp: &["kiro-cli", "acp", "--trust-all-tools"],
+        acp_checked: false,
+        template: None,
         command: &[
             "kiro-cli",
             "chat",
@@ -334,6 +400,9 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "opencode",
+        acp: &["opencode", "acp"],
+        acp_checked: false,
+        template: None,
         command: &["opencode", "run", "--auto"],
         task: Task::After(&["--"]),
         after: &[],
@@ -380,6 +449,23 @@ impl Agent {
 
     fn sign_in(&self, sandbox: &str) -> String {
         self.sign_in.replace("{sandbox}", sandbox)
+    }
+
+    /// The template (or sbx agent) a sandbox the server makes for this
+    /// agent starts from.
+    fn template(&self) -> &'static str {
+        self.template.unwrap_or(self.name)
+    }
+
+    /// Whether a sandbox whose `sbx ls` agent column is `column` has this
+    /// agent's ACP command: any sandbox of the agent, except that claude
+    /// and codex need their template (sbx's own images have no adapter).
+    fn carries_acp(&self, column: &str) -> bool {
+        let Some(t) = self.template else {
+            return true;
+        };
+        let image = column.rsplit('/').next().unwrap_or_default();
+        column == t || image.split(['@', ':']).next() == Some(t)
     }
 }
 
@@ -623,9 +709,10 @@ fn tools(allowed: &[String], caller: Option<&str>) -> Value {
                     "task": {"type": "string", "description": "The full instructions; the agent sees nothing else from this conversation"},
                     "sandbox": {"type": "string", "description": sandbox_help(allowed)},
                     "workspace": {"type": "string", "description": workspace},
-                    "model": {"type": "string", "description": "Model for this task, passed to the agent's --model: a name that agent knows (for agy, from `agy models`; for opencode and docker-agent, provider/model such as anthropic/claude-sonnet-5). Omit to use the agent's default."},
+                    "model": {"type": "string", "description": "Model for this task: a name that agent knows (for agy, from `agy models`; for opencode and docker-agent, provider/model such as anthropic/claude-sonnet-5). Over ACP it sets the session's model; headless, the agent's --model. Omit to use the agent's default."},
                     "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MIN, "description": "Give up after this long (default 20)"},
-                    "wait_seconds": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECS, "description": "How long this call waits for the answer before it returns the run's name (default 30)"}
+                    "wait_seconds": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECS, "description": "How long this call waits for the answer before it returns the run's name (default 30)"},
+                    "follow_up": {"type": "string", "description": "The name of a finished run (as delegate returned it) to send this task to as the next turn of the same agent session, so the agent keeps what it learned. Agent, sandbox and workspace come from that run; leave them out. The session stays open 10 minutes after a turn (longer for agents that can load a session again)."}
                 },
                 "required": ["task"]
             }
@@ -785,6 +872,9 @@ impl Server {
             runs: Mutex::new(HashMap::new()),
             done: Condvar::new(),
             children: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(HashMap::new()),
+            follows: Mutex::new(HashMap::new()),
+            kept_gen: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -990,7 +1080,8 @@ impl Server {
     /// Check a `delegate` call and start its run.
     fn start_delegate(self: &Arc<Self>, args: &Value) -> Result<Started> {
         let asked_sandbox = args["sandbox"].as_str().filter(|s| !s.is_empty());
-        if asked_sandbox.is_none() {
+        let follow_up = args["follow_up"].as_str().filter(|s| !s.is_empty());
+        if asked_sandbox.is_none() && follow_up.is_none() {
             agent_spec(args["agent"].as_str().unwrap_or_default())?;
         }
         let task = args["task"]
@@ -1007,6 +1098,9 @@ impl Server {
             .as_u64()
             .unwrap_or(DEFAULT_TIMEOUT_MIN)
             .clamp(1, MAX_TIMEOUT_MIN);
+        if let Some(run) = follow_up {
+            return self.start_follow_up(run, task, minutes);
+        }
         if let Some(sandbox) = asked_sandbox {
             // Never falls back to a new sandbox: a refusal here is final.
             return self.delegate_to_user_sandbox(sandbox, args, task, model, minutes);
@@ -1044,7 +1138,7 @@ impl Server {
                 return Err(e);
             }
         }
-        self.spawn_run(agent, task, model, Target::Own(ws), &name, minutes)?;
+        self.spawn_run(agent, task, model, Target::Own(ws), &name, minutes, false)?;
         let message = text(
             format!(
                 "Started {name}. Call delegation_result with name \"{name}\" to get the answer; \
@@ -1116,7 +1210,11 @@ impl Server {
                     .with_context(|| {
                         format!("sbx doesn't say which workspace sandbox {name} has, so the task did not start")
                     })?;
-                Target::User { dir, checked: None }
+                Target::User {
+                    dir,
+                    checked: None,
+                    column: info.agent.clone(),
+                }
             }
             Some(asked) => {
                 if self.all_roots().is_empty() {
@@ -1139,6 +1237,7 @@ impl Server {
                 Target::User {
                     dir,
                     checked: Some(ws),
+                    column: info.agent.clone(),
                 }
             }
         };
@@ -1146,7 +1245,7 @@ impl Server {
             let _host = HostLock::take(&self.state_file)?;
             self.claim(&mut self.runs.lock().unwrap(), name, Some(spec.name))?;
         }
-        self.spawn_run(spec.name, task, model, target, name, minutes)?;
+        self.spawn_run(spec.name, task, model, target, name, minutes, false)?;
         let message = text(
             format!(
                 "Started a task with {agent} in {name}, the user's own sandbox; it runs with that sandbox's \
@@ -1161,7 +1260,44 @@ impl Server {
         })
     }
 
+    /// `delegate` with `follow_up`: the next turn of a finished ACP run, in
+    /// its session (kept open, or loaded again where the agent can).
+    fn start_follow_up(self: &Arc<Self>, run: &str, task: String, minutes: u64) -> Result<Started> {
+        let follow = self.follows.lock().unwrap().get(run).cloned().with_context(|| {
+            if self.runs.lock().unwrap().contains_key(run) {
+                format!(
+                    "{run} has no ACP session to continue (its last task ran headless or failed); start a new task with delegate"
+                )
+            } else {
+                format!("no task for {run} in this session; start one with delegate")
+            }
+        })?;
+        if !follow.load && !self.sessions.lock().unwrap().contains_key(run) {
+            bail!(
+                "the session of {run} ended and {} can't load it again; start a new task with delegate",
+                follow.agent
+            );
+        }
+        {
+            let _host = HostLock::take(&self.state_file)?;
+            self.claim(&mut self.runs.lock().unwrap(), run, follow.user_agent)?;
+        }
+        self.spawn_run(follow.agent, task, None, follow.target, run, minutes, true)?;
+        let message = text(
+            format!(
+                "Sent the follow-up to {run}, in the same {} session. Call delegation_result with name \"{run}\" to get the answer.",
+                follow.agent
+            ),
+            false,
+        );
+        Ok(Started {
+            name: run.to_string(),
+            message,
+        })
+    }
+
     /// Run `execute` on its own thread; its result lands in `runs`.
+    #[allow(clippy::too_many_arguments)]
     fn spawn_run(
         self: &Arc<Self>,
         agent: &'static str,
@@ -1170,11 +1306,20 @@ impl Server {
         target: Target,
         name: &str,
         minutes: u64,
+        follow_up: bool,
     ) -> Result<()> {
         let (server, run) = (self.clone(), name.to_string());
         let started = std::thread::Builder::new().spawn(move || {
             let result = server
-                .execute(agent, &task, model.as_deref(), &target, &run, minutes)
+                .execute(
+                    agent,
+                    &task,
+                    model.as_deref(),
+                    &target,
+                    &run,
+                    minutes,
+                    follow_up,
+                )
                 .unwrap_or_else(|e| text(format!("{e:#}"), true));
             if let Some(r) = server.runs.lock().unwrap().get_mut(&run) {
                 r.result = Some(result);
@@ -1270,32 +1415,87 @@ impl Server {
     }
 
     /// Get the sandbox ready (one of this server's: create or reuse it) and
-    /// run the task in it. Blocks.
+    /// run the task in it, over ACP when the agent and the sandbox allow it,
+    /// else with the headless command. Blocks.
+    #[allow(clippy::too_many_arguments)]
     fn execute(
-        &self,
-        agent: &str,
+        self: &Arc<Self>,
+        agent: &'static str,
         task: &str,
         model: Option<&str>,
         target: &Target,
         name: &str,
         minutes: u64,
+        follow_up: bool,
     ) -> Result<Value> {
         let spec = agent_spec(agent)?;
-        let dir: std::ffi::OsString = match target {
+        let (dir, approve, carries): (String, acp::Approve, bool) = match target {
             Target::Own(ws) => {
-                self.prepare_own(spec, name, ws)?;
-                ws.as_os_str().to_owned()
+                if !follow_up {
+                    self.prepare_own(spec, name, ws)?;
+                }
+                // A dlg-claude or dlg-codex sandbox made before the
+                // templates existed runs sbx's own image, with no adapter.
+                let carries = spec.template.is_none()
+                    || sandbox_info(name)
+                        .ok()
+                        .flatten()
+                        .is_none_or(|i| spec.carries_acp(&i.agent));
+                (ws.display().to_string(), acp::Approve::Allow, carries)
             }
-            Target::User { dir, checked } => {
+            Target::User {
+                dir,
+                checked,
+                column,
+            } => {
                 if let Some(ws) = checked
                     && !self.still_allowed(ws)
                 {
                     return Err(changed(ws));
                 }
-                dir.into()
+                (dir.clone(), acp::Approve::Deny, spec.carries_acp(column))
             }
         };
 
+        let mut note = None;
+        if spec.acp_checked && carries {
+            match self.run_acp(
+                spec, task, model, &dir, name, minutes, approve, target, follow_up,
+            ) {
+                Ok(v) => return Ok(v),
+                Err(AcpRun::Done(v)) => return Ok(v),
+                Err(AcpRun::Fallback(why)) => {
+                    note = Some(format!(
+                        "ACP: {why}; running {agent}'s headless command instead"
+                    ));
+                }
+            }
+        } else if spec.acp_checked && matches!(target, Target::Own(_)) {
+            note = Some(format!(
+                "{name} runs sbx's own {agent} image, which has no ACP adapter, so the task runs headless; \
+                 `sbx rm {name}` to have the next task make it from the {} template",
+                spec.template()
+            ));
+        }
+        if follow_up {
+            bail!("{name} has no ACP session to continue; start a new task with delegate");
+        }
+        self.run_headless(spec, task, model, &dir, name, minutes, note.as_deref())
+    }
+
+    /// The task with the agent's headless command, its stdout the answer.
+    #[allow(clippy::too_many_arguments)]
+    fn run_headless(
+        &self,
+        spec: &'static Agent,
+        task: &str,
+        model: Option<&str>,
+        dir: &str,
+        name: &str,
+        minutes: u64,
+        note: Option<&str>,
+    ) -> Result<Value> {
+        let agent = spec.name;
         let log = state_dir()?.join(format!("{name}.log"));
         let mut cmd = Command::new(sbx_bin());
         cmd.args(["exec", "-w"])
@@ -1308,9 +1508,10 @@ impl Server {
         let out = self.run_with_timeout(
             name,
             cmd,
-            Duration::from_secs(minutes * 60),
+            time_limit(minutes),
             &log,
             view.transpose()?.as_deref(),
+            note,
         )?;
         let mut answer = out.stdout.trim().to_string();
         if out.cut || answer.len() > MAX_OUTPUT {
@@ -1348,6 +1549,236 @@ impl Server {
         })
     }
 
+    /// The task over ACP (DL17): `sbx exec -i` runs the agent's ACP
+    /// command, or a follow-up reuses the session kept from the last turn
+    /// (or loads it again). The transcript goes to the run's log, the raw
+    /// messages to `<name>.acp.jsonl`.
+    #[allow(clippy::too_many_arguments)]
+    fn run_acp(
+        self: &Arc<Self>,
+        spec: &'static Agent,
+        task: &str,
+        model: Option<&str>,
+        dir: &str,
+        name: &str,
+        minutes: u64,
+        approve: acp::Approve,
+        target: &Target,
+        follow_up: bool,
+    ) -> Result<Value, AcpRun> {
+        let fail = |e: anyhow::Error| AcpRun::Done(text(format!("{e:#}"), true));
+        let state = state_dir().map_err(fail)?;
+        let log = state.join(format!("{name}.log"));
+        let raw_path = state.join(format!("{name}.acp.jsonl"));
+        let view = self.rex.then(|| state.join(format!("{name}.rex.log")));
+        let sink =
+            Arc::new(Sink::open(&log, view.as_deref(), !follow_up).map_err(|e| fail(e.into()))?);
+        let pane = self.start_pane(name, view.as_deref(), &sink);
+        let deadline = Instant::now() + time_limit(minutes);
+        let out_sink = sink.clone();
+        let out: Box<dyn FnMut(&str) + Send> = Box::new(move |s: &str| out_sink.text(s));
+
+        let kept = follow_up
+            .then(|| self.sessions.lock().unwrap().remove(name))
+            .flatten();
+        let (mut conn, child, fresh) = match kept {
+            Some(k) => {
+                let mut conn = k.conn;
+                conn.set_out(out);
+                conn.note("--- follow-up ---");
+                (conn, k.child, false)
+            }
+            None => {
+                let raw = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(follow_up)
+                    .write(true)
+                    .truncate(!follow_up)
+                    .open(&raw_path)
+                    .ok();
+                let mut cmd = Command::new(sbx_bin());
+                cmd.args(["exec", "-i", "-w", dir, name]).args(spec.acp);
+                let mut child = cmd
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| fail(anyhow!("cannot run sbx exec: {e}")))?;
+                let stdin = child.stdin.take().expect("piped stdin");
+                let stdout = child.stdout.take().expect("piped stdout");
+                let stderr = child.stderr.take().expect("piped stderr");
+                let (tx, rx) = std::sync::mpsc::channel();
+                acp::spawn_reader(stdout, tx);
+                drop(pump(stderr, sink.clone(), false));
+                let child = Arc::new(Mutex::new(child));
+                let conn = acp::Conn::new(
+                    Box::new(stdin),
+                    rx,
+                    acp::Raw::new(raw),
+                    spec.name,
+                    approve,
+                    out,
+                );
+                (conn, child, true)
+            }
+        };
+        self.children
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), child.clone());
+
+        let started = (|| -> Result<acp::TurnResult, acp::Error> {
+            if fresh {
+                conn.initialize(deadline)?;
+                let earlier = follow_up
+                    .then(|| {
+                        self.follows
+                            .lock()
+                            .unwrap()
+                            .get(name)
+                            .map(|f| f.session.clone())
+                    })
+                    .flatten();
+                match earlier {
+                    Some(id) => conn.load(&id, dir, deadline)?,
+                    None => conn.new_session(dir, model, deadline)?,
+                }
+            }
+            conn.prompt(task, deadline)
+        })();
+
+        let result = match started {
+            Ok(turn) => {
+                let session = conn.session.clone().unwrap_or_default();
+                self.follows.lock().unwrap().insert(
+                    name.to_string(),
+                    Follow {
+                        agent: spec.name,
+                        target: target.clone(),
+                        session,
+                        load: conn.load_session,
+                        user_agent: match target {
+                            Target::User { .. } => Some(spec.name),
+                            Target::Own(_) => None,
+                        },
+                    },
+                );
+                self.keep(name, conn, child);
+                let mut answer = turn.answer;
+                if answer.len() > MAX_OUTPUT {
+                    let mut start = answer.len() - MAX_OUTPUT;
+                    while !answer.is_char_boundary(start) {
+                        start += 1;
+                    }
+                    answer = format!(
+                        "[cut; this is the end of the answer, the full transcript is on the host in {}]\n{}",
+                        log.display(),
+                        &answer[start..]
+                    );
+                }
+                if !turn.denied.is_empty() {
+                    answer.push_str(&format!(
+                        "\n\nDenied permission requests (the sandbox's own settings didn't approve them):\n- {}",
+                        turn.denied.join("\n- ")
+                    ));
+                }
+                if turn.stop != "end_turn" {
+                    answer.push_str(&format!("\n\n(stop reason: {})", turn.stop));
+                }
+                Ok(text(answer, false))
+            }
+            Err(e) => {
+                drop(conn);
+                close_child(&child);
+                self.children.lock().unwrap().remove(name);
+                let agent = spec.name;
+                match e {
+                    acp::Error::Gone { quiet: true }
+                        if fresh && !follow_up && exited_nonzero(&child) =>
+                    {
+                        Err(AcpRun::Fallback(format!(
+                            "{} exited before it spoke ACP ({})",
+                            spec.acp.join(" "),
+                            one_line_tail(&log)
+                        )))
+                    }
+                    acp::Error::Timeout => Ok(text(
+                        format!(
+                            "{agent} did not finish within {minutes} minutes (sandbox {name}); the turn was cancelled. \
+                             The end of the transcript:\n{}",
+                            log_tail(&log, 4000)
+                        ),
+                        true,
+                    )),
+                    acp::Error::Protocol(why) => Ok(text(
+                        format!(
+                            "{agent} in sandbox {name} sent {why}, which isn't ACP, so the run ended. The end of the raw log ({}):\n{}\n\
+                             If it needs a sign-in, the user can {}.",
+                            raw_path.display(),
+                            log_tail(&raw_path, 2000),
+                            spec.sign_in(name)
+                        ),
+                        true,
+                    )),
+                    acp::Error::Refused(why) => Ok(text(why, true)),
+                    other => Ok(text(
+                        format!(
+                            "{agent} failed in sandbox {name}: {}. The end of its transcript:\n{}\n\
+                             If it needs a sign-in, the user can {}.",
+                            other.to_string().trim_end_matches('.'),
+                            log_tail(&log, 4000),
+                            spec.sign_in(name)
+                        ),
+                        true,
+                    )),
+                }
+            }
+        };
+        self.end_pane(pane, view.as_deref());
+        result
+    }
+
+    /// Keep an ACP session open for `KEEP_SESSION` after a turn; then close
+    /// it, unless a follow-up took it.
+    fn keep(self: &Arc<Self>, name: &str, conn: acp::Conn, child: Arc<Mutex<Child>>) {
+        let generation = self
+            .kept_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.sessions.lock().unwrap().insert(
+            name.to_string(),
+            Kept {
+                conn,
+                child,
+                generation,
+            },
+        );
+        let server = Arc::downgrade(self);
+        let name = name.to_string();
+        let _ = std::thread::Builder::new().spawn(move || {
+            std::thread::sleep(KEEP_SESSION);
+            let Some(server) = server.upgrade() else {
+                return;
+            };
+            let mut sessions = server.sessions.lock().unwrap();
+            if sessions
+                .get(&name)
+                .is_some_and(|k| k.generation == generation)
+                && let Some(k) = sessions.remove(&name)
+            {
+                drop(sessions);
+                drop(k.conn);
+                close_child(&k.child);
+                let mut children = server.children.lock().unwrap();
+                if children
+                    .get(&name)
+                    .is_some_and(|c| Arc::ptr_eq(c, &k.child))
+                {
+                    children.remove(&name);
+                }
+            }
+        });
+    }
+
     /// Create this server's sandbox `name` for `ws`, or check that the one
     /// there is for `ws` and reuse it.
     fn prepare_own(&self, spec: &Agent, name: &str, ws: &Path) -> Result<()> {
@@ -1367,7 +1798,7 @@ impl Server {
             checked_workspace: Some(ws.to_path_buf()),
             ..Default::default()
         };
-        run::prepare(spec.name, &r).map_err(|e| {
+        run::prepare(spec.template(), &r).map_err(|e| {
             // Don't tell the caller which folder the other sandbox has.
             if e.downcast_ref::<run::OtherWorkspace>().is_some() {
                 other_folder(name)
@@ -1375,7 +1806,7 @@ impl Server {
                 e
             }
         })?;
-        run::sync_into(name, spec.name, &r)
+        run::sync_into(name, spec.template(), &r)
     }
 
     fn list(&self) -> Result<Value> {
@@ -1452,6 +1883,53 @@ impl Server {
     /// Run `cmd`, writing its stdout and stderr to `log` (and, made safe for
     /// a terminal, to `view`, which a Rex pane follows), and kill it after
     /// `timeout`. Only the end of its stdout is kept in memory.
+    /// Best effort, beside the run so it never waits on rex: a host pane
+    /// that follows `view` and stops when the run ends. Why none opened
+    /// goes to the log, in one line.
+    fn start_pane(
+        &self,
+        name: &str,
+        view: Option<&Path>,
+        sink: &Arc<Sink>,
+    ) -> Option<(std::sync::mpsc::Receiver<()>, Instant)> {
+        let view = view?;
+        let done = view.with_extension("done");
+        let _ = std::fs::remove_file(&done);
+        let pane = RexPane {
+            name: name.to_string(),
+            view: view.to_path_buf(),
+            done,
+        };
+        let sink = sink.clone();
+        let (finished, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if let Err(failure) = pane.open() {
+                let mut log = sink.log.lock().unwrap_or_else(PoisonError::into_inner);
+                let _ = writeln!(log, "rex: {}", failure.note());
+            }
+            drop(finished);
+        });
+        Some((rx, Instant::now()))
+    }
+
+    /// The run is over: tell the pane. A run that ends while rex is still
+    /// at work waits for it, but at most REX_WAIT after the pane was asked
+    /// for, so a long run never waits: the pane opens before it is told the
+    /// run is done, and the log has the `rex:` line by the time the answer
+    /// is read.
+    fn end_pane(
+        &self,
+        attempt: Option<(std::sync::mpsc::Receiver<()>, Instant)>,
+        view: Option<&Path>,
+    ) {
+        if let Some((rx, started)) = attempt {
+            let _ = rx.recv_timeout(REX_WAIT.saturating_sub(started.elapsed()));
+        }
+        if let Some(view) = view {
+            let _ = std::fs::write(view.with_extension("done"), "");
+        }
+    }
+
     fn run_with_timeout(
         &self,
         name: &str,
@@ -1459,34 +1937,16 @@ impl Server {
         timeout: Duration,
         log: &Path,
         view: Option<&Path>,
+        note: Option<&str>,
     ) -> Result<RunOutput> {
         let sink = Arc::new(Sink {
             log: Mutex::new(std::fs::File::create(log)?),
             view: view.map(std::fs::File::create).transpose()?.map(Mutex::new),
         });
-        let done = view.map(|v| v.with_extension("done"));
-        let mut pane_attempt = None;
-        if let (Some(view), Some(done)) = (view, &done) {
-            let _ = std::fs::remove_file(done);
-            // Best effort, beside the run so it never waits on rex: a host
-            // pane that follows the view and stops when the run ends. Why
-            // none opened goes to the log, in one line.
-            let pane = RexPane {
-                name: name.to_string(),
-                view: view.to_path_buf(),
-                done: done.clone(),
-            };
-            let sink = sink.clone();
-            let (finished, rx) = std::sync::mpsc::channel::<()>();
-            std::thread::spawn(move || {
-                if let Err(failure) = pane.open() {
-                    let mut log = sink.log.lock().unwrap_or_else(PoisonError::into_inner);
-                    let _ = writeln!(log, "rex: {}", failure.note());
-                }
-                drop(finished);
-            });
-            pane_attempt = Some((rx, Instant::now()));
+        if let Some(note) = note {
+            sink.text(&format!("{}\n", printable_line(note)));
         }
+        let pane_attempt = self.start_pane(name, view, &sink);
         let mut child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1520,22 +1980,66 @@ impl Server {
         self.children.lock().unwrap().remove(name);
         let tail = readers.0.join().unwrap_or_default();
         let _ = readers.1.join();
-        // A run that ends while rex is still at work waits for it, but at
-        // most REX_WAIT after the pane was asked for, so a long run never
-        // waits: the pane opens before it is told the run is done, and the
-        // log has the `rex:` line by the time the answer is read.
-        if let Some((rx, started)) = pane_attempt {
-            let _ = rx.recv_timeout(REX_WAIT.saturating_sub(started.elapsed()));
-        }
-        if let Some(done) = done {
-            let _ = std::fs::write(done, "");
-        }
+        self.end_pane(pane_attempt, view);
         Ok(RunOutput {
             code,
             stdout: String::from_utf8_lossy(&tail.buf).into_owned(),
             cut: tail.cut,
         })
     }
+}
+
+/// A task's time limit. A debug build (the one the shell tests run) takes
+/// `SBX_TOOLS_TEST_TIMEOUT_SECS` instead, so a test can time a run out in
+/// seconds.
+fn time_limit(minutes: u64) -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(secs) = std::env::var("SBX_TOOLS_TEST_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return Duration::from_secs(secs);
+    }
+    Duration::from_secs(minutes * 60)
+}
+
+/// How an ACP run that didn't answer ended: with this result, or with an
+/// ACP command that isn't there (exited before it said anything), which
+/// runs the headless command instead (plan, edge cases).
+enum AcpRun {
+    Done(Value),
+    Fallback(String),
+}
+
+/// End an agent's `sbx exec`: its stdin is closed already; some agents
+/// (omp, cursor) keep running after that, so kill it after a short grace.
+fn close_child(child: &Arc<Mutex<Child>>) {
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        let mut c = child.lock().unwrap();
+        if !matches!(c.try_wait(), Ok(None)) {
+            return;
+        }
+        if Instant::now() > until {
+            let _ = c.kill();
+            let _ = c.wait();
+            return;
+        }
+        drop(c);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether the agent's `sbx exec` failed (it has exited by now, or soon).
+fn exited_nonzero(child: &Arc<Mutex<Child>>) -> bool {
+    matches!(child.lock().unwrap().wait(), Ok(s) if !s.success())
+}
+
+/// The last line of a log, short.
+fn one_line_tail(log: &Path) -> String {
+    let tail = log_tail(log, 600);
+    let last = tail.lines().last().unwrap_or("no output").trim();
+    last.chars().take(200).collect()
 }
 
 /// The error for a workspace that changed between the check and the run.
@@ -1547,6 +2051,7 @@ fn changed(ws: &Path) -> anyhow::Error {
 }
 
 /// Where a delegated task runs.
+#[derive(Clone)]
 enum Target {
     /// A sandbox this server creates or reuses for this host folder.
     Own(PathBuf),
@@ -1556,6 +2061,8 @@ enum Target {
     User {
         dir: String,
         checked: Option<PathBuf>,
+        /// Its `sbx ls` agent column.
+        column: String,
     },
 }
 
@@ -1780,6 +2287,35 @@ struct Sink {
     view: Option<Mutex<std::fs::File>>,
 }
 
+impl Sink {
+    /// The log and view of an ACP run, appended to (a follow-up continues
+    /// the transcript), emptied first when `fresh`.
+    fn open(log: &Path, view: Option<&Path>, fresh: bool) -> std::io::Result<Sink> {
+        let open = |p: &Path| -> std::io::Result<std::fs::File> {
+            if fresh {
+                std::fs::File::create(p)?;
+            }
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+        };
+        Ok(Sink {
+            log: Mutex::new(open(log)?),
+            view: view.map(open).transpose()?.map(Mutex::new),
+        })
+    }
+
+    /// Transcript text, already free of control characters: the same to
+    /// the log and the view.
+    fn text(&self, s: &str) {
+        let _ = self.log.lock().unwrap().write_all(s.as_bytes());
+        if let Some(view) = &self.view {
+            let _ = view.lock().unwrap().write_all(s.as_bytes());
+        }
+    }
+}
+
 /// Bytes kept of a run's stdout: enough for the answer, plus a margin.
 const KEEP: usize = MAX_OUTPUT + 4096;
 
@@ -1882,6 +2418,11 @@ impl TerminalSafe {
             "\u{FFFD}".into()
         }
     }
+}
+
+/// One line of text, with no control characters.
+fn printable_line(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
 }
 
 fn keep_printable(s: &str, out: &mut String) {
@@ -2423,6 +2964,26 @@ mod tests {
         want.sort_unstable();
         names.sort_unstable();
         assert_eq!(names, want);
+        // Every row has an ACP command (DL17); claude and codex take it
+        // from their templates, which are in `stage::TEMPLATES`.
+        for a in &AGENTS {
+            assert!(!a.acp.is_empty(), "{} has no ACP command", a.name);
+            if let Some(t) = a.template {
+                assert!(crate::stage::TEMPLATES.contains(&t), "{t}");
+                assert_eq!(acp_agent(t), a.name);
+            }
+        }
+    }
+
+    #[test]
+    fn claude_and_codex_need_their_template_for_acp() {
+        let claude = agent_spec("claude").unwrap();
+        assert!(claude.carries_acp("claude-acp"));
+        assert!(claude.carries_acp("ghcr.io/ricardodantas/sbx-tools/claude-acp:1"));
+        assert!(!claude.carries_acp("claude"));
+        assert!(agent_spec("omp").unwrap().carries_acp("omp"));
+        assert_eq!(claude.template(), "claude-acp");
+        assert_eq!(agent_spec("copilot").unwrap().template(), "copilot");
     }
 
     #[test]

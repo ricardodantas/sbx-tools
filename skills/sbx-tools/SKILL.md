@@ -185,10 +185,18 @@ Inside the calling sandbox, the MCP tools:
    included. Never
    name the sandbox you are running in. `remove_delegation` never removes
    it.
+   **Follow-ups**: `delegate` {follow_up: <run name>, task} sends the next
+   turn to the same agent session (omp, agy, claude, codex and copilot run
+   over ACP, so they keep their context; the session stays open 10
+   minutes). Leave agent, sandbox and workspace out. A run that went
+   headless (cursor, devin, docker-agent, droid, kiro, opencode) can't be
+   followed up: start a new task. In one of the user's own sandboxes,
+   permission requests its config didn't approve are denied and listed at
+   the end of the answer; tell the user.
 2. `delegation_result` {name, wait_seconds ≤ 40}: poll until the answer
-   comes back. "still working" means call it again. sbx's gateway drops
-   calls that take longer than about 50 seconds, which is why `delegate`
-   waits at most 40 seconds.
+   comes back. "still working" means call it again (it shows the end of
+   the run's transcript). sbx's gateway drops calls that take longer than
+   about 50 seconds, which is why `delegate` waits at most 40 seconds.
 3. `list_delegations`, `remove_delegation` {name}: list or delete the
    delegated sandboxes for folders this server allows (the list also shows
    the user's allowed sandboxes, which can't be removed).

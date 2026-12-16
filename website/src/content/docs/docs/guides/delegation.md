@@ -424,17 +424,61 @@ which are listed but never removed. The host keeps at most 12 delegated
 sandboxes, so remove the ones you're done with. All four tools are in the
 [MCP tools reference](/docs/reference/mcp-tools/#delegation-mcp).
 
+## How a delegated agent runs
+
+omp, agy, claude, codex and copilot run over
+[ACP](https://agentclientprotocol.com), the Agent Client Protocol: the
+server starts the agent's ACP command in the sandbox
+(`sbx exec -i`) and talks to it as an editor would. It opens a session in
+the workspace and sends the task as a prompt; the agent streams its
+messages, tool calls and plan back. The answer is the agent's last message
+of the turn. claude and codex speak ACP through adapters, so their
+sandboxes are made from this project's `claude-acp` and `codex-acp`
+templates instead of sbx's images. The other agents (cursor, devin,
+docker-agent, droid, kiro, opencode) run their headless command until a
+signed-in ACP run of theirs passes; the
+[MCP tools reference](/docs/reference/mcp-tools/#what-each-agent-runs)
+lists both commands.
+
+- **The agent can't reach your files.** The server offers the agent no
+  file or terminal access over ACP; the agent uses its own tools inside
+  the sandbox. A request for a host file gets "method not found".
+- **Permission requests** follow the sandbox. In a `dlg-` sandbox tool use
+  is approved: the server picks "allow once", and puts the session in the
+  agent's approve-all mode when it has one (claude's `bypassPermissions`,
+  codex's full access, copilot's autopilot, agy's `auto`). In a sandbox of
+  yours allowed with `--allow-sandbox`, a request means your settings
+  there didn't approve that tool, so the server denies it and lists it at
+  the end of the answer ("copilot asked to run `npm install`; denied").
+- **Follow-ups.** The session stays open 10 minutes after a turn. Ask
+  "now have it add a test", and your agent sends a `delegate` with
+  `follow_up` set to the run's name: the same agent continues in the same
+  session, with what it learned. After 10 minutes, agents that can load a
+  session again (all but kiro) still continue it, as long as the server
+  that ran the first turn runs.
+- **Older sandboxes.** A `dlg-claude-*` or `dlg-codex-*` sandbox made from
+  sbx's own image before the templates has no adapter: the task runs
+  headless, and the log says to `sbx rm` it so the next task makes it from
+  the template.
+- **An ACP command that isn't there** (an older image): the run says so in
+  its log and runs the headless command instead.
+
 ## Follow a run on the host
 
-Each run writes its output to a log on the host, named after the
-sandbox:
+Each run writes a transcript to a log on the host, named after the
+sandbox: the task, the agent's messages, one line per tool call
+(`> tool: Run tests [completed]`), the plan, permission requests and their
+answers, and the stop reason. A follow-up continues the same log.
 
 ```console
 $ tail -f ~/.cache/sbx-tools/delegations/dlg-omp-myproject.log
 ```
 
+The raw ACP messages go beside it, in `dlg-omp-myproject.acp.jsonl` (up to
+10 MB), for debugging. A headless run's log holds its output instead.
+
 The answer returned to the caller keeps the last 100,000 characters of the
-output, where agents put their final answer; the log keeps everything.
+answer; the log keeps everything.
 
 With `--rex`, the pane shows the output with terminal control sequences
 removed, so a delegated agent can't change your terminal (titles,
