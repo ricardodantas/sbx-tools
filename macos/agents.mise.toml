@@ -1,0 +1,28 @@
+# Agents and tools for sbx-tools macOS VMs (`sbx run macos`). Provisioning
+# copies this file to ~/.config/mise/conf.d/sbx-agents.toml in the base VM;
+# every VM made from it starts with it, and you can edit it there.
+#
+# Every tool is `lazy`: mise only creates a small shim, and installs the tool
+# the first time one of its commands runs, into this VM's own
+# ~/.local/share/mise (nothing is shared between VMs). `mise upgrade` moves
+# them to newer releases.
+#
+# Tools with an explicit backend (github:) need `lazy_bins`; registry tools
+# name their commands themselves (oh-my-pi's is `omp`). asc's release file
+# is `asc_<version>_macOS_arm64`, so `bin` names the command.
+#
+# Not here, because mise has no entry for them: kiro, devin and droid.
+[tools]
+claude = { version = "latest", lazy = true }
+codex = { version = "latest", lazy = true }
+copilot = { version = "latest", lazy = true }
+cursor-agent = { version = "latest", lazy = true }
+opencode = { version = "latest", lazy = true }
+agy = { version = "latest", lazy = true }
+oh-my-pi = { version = "latest", lazy = true }
+"github:docker/docker-agent" = { version = "latest", lazy = true, lazy_bins = ["docker-agent"] }
+"github:rorkai/App-Store-Connect-CLI" = { version = "latest", lazy = true, lazy_bins = ["asc"], bin = "asc" }
+# MCP servers started with npx or uvx need these.
+node = { version = "lts", lazy = true }
+python = { version = "latest", lazy = true }
+uv = { version = "latest", lazy = true }

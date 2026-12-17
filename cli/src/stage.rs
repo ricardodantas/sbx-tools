@@ -646,7 +646,16 @@ pub fn stage_with(
     with_credentials: bool,
     parts: Parts,
 ) -> Result<Totals> {
-    let agents = agents::agents_for(template)?;
+    stage_rows(&agents::agents_for(template)?, out, with_credentials, parts)
+}
+
+/// `stage_with` for the rows `agents` (a macOS VM gets every agent's).
+pub fn stage_rows(
+    agents: &[&Agent],
+    out: &Path,
+    with_credentials: bool,
+    parts: Parts,
+) -> Result<Totals> {
     let home = home()?;
     let name = out
         .file_name()
@@ -654,7 +663,7 @@ pub fn stage_with(
     let parent = checked_parent(parent_of(out))?;
     let out = parent.join(name);
     let tmp = new_temp_dir(&parent, &name.to_string_lossy())?;
-    let staged = fill(&tmp, &agents, &home, with_credentials, parts)
+    let staged = fill(&tmp, agents, &home, with_credentials, parts)
         .and_then(|totals| move_into(&tmp, &out).map(|()| totals));
     if staged.is_err() {
         let _ = fs::remove_dir_all(&tmp);
@@ -803,9 +812,14 @@ fn move_into(tmp: &Path, out: &Path) -> Result<()> {
 /// Stage host sign-ins into `out` (emptied first). A dry run runs no host
 /// program (`omp auth export`).
 pub fn stage_credentials(template: &str, out: &Path, dry_run: bool) -> Result<()> {
+    stage_credentials_rows(&agents::agents_for(template)?, out, dry_run)
+}
+
+/// `stage_credentials` for the rows `agents`; omp's sign-ins are exported
+/// when the omp row is among them.
+pub fn stage_credentials_rows(agents: &[&Agent], out: &Path, dry_run: bool) -> Result<()> {
     let home = home()?;
     empty_private_dir(out)?;
-    let agents = agents::agents_for(template)?;
     for rel in agents.iter().flat_map(|a| a.credential_files()) {
         let src = home.join(rel);
         if !src.is_file() {
@@ -824,7 +838,7 @@ pub fn stage_credentials(template: &str, out: &Path, dry_run: bool) -> Result<()
             write_private(&out.join(staged_mcp_file(agent.name)), &bytes)?;
         }
     }
-    if template == "omp" {
+    if agents.iter().any(|a| a.name == "omp") {
         if dry_run {
             crate::log("dry run: not running omp auth export");
             return Ok(());

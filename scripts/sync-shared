@@ -13,7 +13,8 @@
 #   - shared/policy/<a>.txt ...    -> the block in <t>.yaml between
 #       "# --- begin shared/policy: a b c ---" and "# --- end shared ---",
 #       one "- host:port" line per entry, indented like the begin line.
-# And shared/bin/sbx-config-sync -> cli/src/sbx-config-sync.sh (embedded).
+# And shared/bin/sbx-config-sync -> cli/src/sbx-config-sync.sh, and
+# macos/provision.sh and macos/agents.mise.toml -> cli/src/macos/ (embedded).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -76,11 +77,15 @@ for dir in templates/*/; do
 done
 # The CLI embeds the sync script (include_str!) to run it in sbx's own
 # agents' sandboxes; the copy keeps the crate self-contained for publishing.
-src=shared/bin/sbx-config-sync dst=cli/src/sbx-config-sync.sh
-if [ "$check" = 1 ]; then
-  cmp -s "$src" "$dst" || { echo "out of date: $dst" >&2; status=1; }
-else
-  cp -p "$src" "$dst"
-fi
+for pair in shared/bin/sbx-config-sync:cli/src/sbx-config-sync.sh \
+            macos/provision.sh:cli/src/macos/provision.sh \
+            macos/agents.mise.toml:cli/src/macos/agents.mise.toml; do
+  src="${pair%%:*}" dst="${pair#*:}"
+  if [ "$check" = 1 ]; then
+    cmp -s "$src" "$dst" || { echo "out of date: $dst" >&2; status=1; }
+  else
+    cp -p "$src" "$dst"
+  fi
+done
 [ "$check" = 0 ] || [ "$status" = 0 ] || echo "run scripts/sync-shared to update" >&2
 exit "$status"

@@ -1456,6 +1456,44 @@ Plan: [delegation-plan.md](delegation-plan.md), Phase 8 (DL11).
   the log pane or `sbx-tools run`, nothing that types into or reads a pane.
 - End to end with Rex for Mac: claude opened in a tab, asked, answered.
 
+### Phase 24: `sbx run macos` (CLI 1.28.0)
+
+Plan: [macos-vm-plan.md](macos-vm-plan.md), Phases 0 and 1 (MV1 to MV7).
+
+- Phase 0's fourteen probes ran on an Apple Silicon Mac with Tart 2.43.0
+  and Softnet 0.26.0; their results are next to each box in the plan. The
+  ones that shaped the code: one mount tag per share (P3), `tart exec`
+  hangs while a VM boots (P1), Tart's own two-VM message (P5), Softnet's
+  `@host` port rules (P7), and the App Store Connect key swap working for
+  `asc`, `notarytool` and `xcodebuild` with no pinning (P8).
+- `cli/src/macos/`: `sbx-tools run macos` pulls the pinned
+  `macos-tahoe-xcode:27.2` image once, builds and provisions
+  `sbx-tools-macos-golden` (`macos/provision.sh`), clones it per folder
+  and attaches with `tart exec -i -t` into a login zsh at the workspace's
+  host path. The `sbx` shell function routes `run macos`. Only VMs in
+  `~/.cache/sbx-tools/macos/vms.json` are touched.
+- Found on the real Mac: `tart stop` dropped provisioning's last writes,
+  so the auto-login password never reached the disk and every clone
+  booted to a locked account. The guest now syncs before every stop.
+
+### Phase 25: tools and config in macOS VMs (CLI 1.29.0)
+
+Plan: [macos-vm-plan.md](macos-vm-plan.md), Phase 2 (MV8 to MV10).
+
+- `macos/agents.mise.toml`: every agent the VM can install, lazily, plus
+  `asc`; Homebrew's mise in the image is removed so one mise owns the
+  shims (P13).
+- The VM gets every installable agent's staged config through a read-only
+  share, copied by the same `sbx-config-sync` and MCP merge as sbx's own
+  agents (`run::Guest::Tart`); a digest skips unchanged syncs.
+
+### Phase 26: managing macOS VMs (CLI 1.30.0)
+
+Plan: [macos-vm-plan.md](macos-vm-plan.md), Phase 3 (MV3).
+
+- `sbx-tools macos ls|stop|rm|update`; the "macOS VMs" guide, the CLI
+  reference, README and SKILL.md.
+
 ## Lessons carried over from `sandbox-dev`
 
 `sandbox-dev` was the first attempt: one big image (Homebrew + mise + every

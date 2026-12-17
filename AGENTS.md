@@ -57,6 +57,13 @@ Before changing something, read the design doc for the part you touch:
   user and the agent are quiet; its socket stays on the host, never in a
   folder `sbx-tools run` mounts. `tests/sbx-tools-chat.test.sh` runs it
   with pipes (`SBX_TOOLS_CHAT_TEST=1`)
+- macOS VMs (`cli/src/macos/`, `macos/provision.sh` and
+  `macos/agents.mise.toml`, copied into the CLI by `scripts/sync-shared`):
+  [docs/macos-vm-plan.md](docs/macos-vm-plan.md). Tart, not sbx: only VMs
+  in the state file (`~/.cache/sbx-tools/macos/vms.json`) are ever
+  stopped or removed. Probes and real checks name their VMs `sbx-probe-*`
+  and delete them afterwards. `tests/sbx-tools-macos.test.sh` runs the CLI
+  against a fake `tart`
 - API keys and secrets for agents: sbx custom secrets
   (`sbx secret set-custom`), which keep each key on the host and give the
   sandbox a placeholder: [docs/secrets.md](docs/secrets.md), plan D13 and
@@ -185,5 +192,5 @@ Leave tags, GHCR pushes, the tap and crates.io to the workflows.
 - `website.yml`: builds the site on pull requests and pushes that change
   `website/` or a file its checks read (`README.md`, `install.sh`,
   `sbxenv.yaml`, `cli/src/main.rs`, `run.rs`, `mcp.rs`, `init.rs`,
-  `stage.rs`, `agents.rs`), and
+  `stage.rs`, `agents.rs`, `macos/mod.rs`), and
   deploys it to GitHub Pages from `main`. It releases nothing else.

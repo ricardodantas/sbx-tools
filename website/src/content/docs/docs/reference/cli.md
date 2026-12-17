@@ -10,6 +10,8 @@ and an example. Run every command on the host, not inside a sandbox.
 | Command | What it does |
 | --- | --- |
 | [`run`](#sbx-tools-run) | Start or re-attach to a sandbox with your host config |
+| [`run macos`](#sbx-tools-run-macos) | Open a shell in a macOS VM (Apple silicon, Tart) |
+| [`macos`](#sbx-tools-macos) | List, stop, remove and update the macOS VMs `run macos` made |
 | [`setup`](#sbx-tools-setup) | One-time setup of your shell and `sbx`; safe to re-run |
 | [`shell-init`](#sbx-tools-shell-init) | Print the shell function behind `sbx run` |
 | [`init`](#sbx-tools-init) | Write a project's `sbxenv.yaml` |
@@ -43,7 +45,9 @@ reasons below applies.
 | `SBX_TOOLS_DELEGATE` | Unset: every new sandbox can [delegate](/docs/guides/delegation/) | `0` turns delegation off for every `run`, like `--no-delegate` |
 | `SBX_TOOLS_CHAT` | Unset: a chat of omp, agy, claude, codex or copilot can take questions from other agents ([how](/docs/guides/delegation/#follow-it-in-a-chat)) | `0` starts `sbx run` as before for every `run`, like `--no-chat` |
 | `SBX_TOOLS_LIVE` | Unset | `1` does what `--live` does, for every `run` |
-| `XDG_CACHE_HOME` | `$HOME/.cache` | You keep caches elsewhere. Staged config goes to `$XDG_CACHE_HOME/sbx-tools/<sandbox>/`, delegation state to `$XDG_CACHE_HOME/sbx-tools/delegations/` |
+| `XDG_CACHE_HOME` | `$HOME/.cache` | You keep caches elsewhere. Staged config goes to `$XDG_CACHE_HOME/sbx-tools/<sandbox>/`, delegation state to `$XDG_CACHE_HOME/sbx-tools/delegations/`, the macOS VM list to `$XDG_CACHE_HOME/sbx-tools/macos/` |
+| `TART_BIN` | `tart` | `run macos` and `macos` should call another Tart binary |
+| `SBX_MACOS_IMAGE` | Cirrus Labs' `macos-tahoe-xcode:27.2`, pinned by digest | You build your own image (Cirrus Labs' Packer templates) or want another Xcode. A new value rebuilds the base VM |
 
 A new image only reaches a new sandbox, so give a pinned run its own name:
 
@@ -157,6 +161,82 @@ config and `--with-credentials` sign-ins out of another project's sandbox.
 ignored with a warning; `sbx rm` it and run again to change them. See
 [Running agents](/docs/guides/running-agents/).
 
+## sbx-tools run macos
+
+```console
+$ sbx-tools run macos [--name NAME] [--sync LIST] [--no-sync] [--with-credentials] [--dry-run] [PATH[:TARGET][:ro]...]
+```
+
+Opens a login zsh in a macOS VM, in your project, on a Mac with Apple
+silicon and [Tart](https://tart.run). The first run pulls the pinned
+Xcode image (about 70 GB, once) and sets up a base VM; each folder then
+gets its own copy, `sbx-macos-<folder>`, which keeps running after you
+leave the shell. Run it again in the same folder to attach. Agents and
+`asc` install themselves the first time you type their names. After
+[`setup`](#sbx-tools-setup), `sbx run macos` calls it for you. The
+[macOS VMs](/docs/guides/macos-vms/) guide covers what you need and how it
+differs from a sandbox.
+
+```console
+$ cd my-app
+$ sbx-tools run macos                       # makes sbx-macos-my-app, or attaches to it
+$ sbx-tools run macos --sync skills,mcp     # only your skills and MCP servers
+$ sbx-tools run macos . ../shared:ro        # the project, plus a read-only folder
+```
+
+| Flag | Default | Use it when |
+| --- | --- | --- |
+| `--name NAME` | `sbx-macos-<folder>` | You want two VMs for one folder, or another folder of that name has one |
+| `--sync LIST` | `skills,agents,mcp`, or `SBX_TOOLS_SYNC` | As for [`run`](#sbx-tools-run), for every agent the VM installs |
+| `--no-sync` | Off | Same as `--sync none` |
+| `--with-credentials` | Off | Your claude, omp and agy sign-ins and MCP secrets should go into the VM |
+| `--dry-run` | Off | To see the `tart` commands first; it still stages your config |
+
+Plain arguments are workspaces, as for `run`: each is mounted at its host
+path unless `TARGET` names another absolute path. A VM keeps the
+workspaces it was made with. Any other flag is an error: `run macos` has
+no `sbx create` to pass it to. With two macOS VMs running, it stops before
+making anything; [`macos stop`](#sbx-tools-macos-stop) one first.
+
+## sbx-tools macos
+
+```console
+$ sbx-tools macos ls
+$ sbx-tools macos stop NAME
+$ sbx-tools macos rm NAME...
+$ sbx-tools macos update [--dry-run]
+```
+
+Each command touches only VMs sbx-tools made, listed in
+`~/.cache/sbx-tools/macos/vms.json`; a Tart VM you made yourself is left
+alone, whatever its name.
+
+### sbx-tools macos ls
+
+Lists the VMs with their status (`running`, `stopped`, or `missing` when
+Tart no longer has it), main workspace and image. `(older base)` marks a
+VM made from a base VM that has since been rebuilt.
+
+### sbx-tools macos stop
+
+Stops a VM after flushing its disk. `sbx run macos` in its folder starts
+it again.
+
+### sbx-tools macos rm
+
+Stops and deletes VMs, with their staged config in
+`~/.cache/sbx-tools/<name>/`. The base VM and the pulled image stay.
+
+### sbx-tools macos update
+
+Rebuilds the base VM when the pinned image (or `SBX_MACOS_IMAGE`) or the
+setup changed, as the next `run macos` would. Existing VMs keep their
+base.
+
+| Flag | Default | Use it when |
+| --- | --- | --- |
+| `--dry-run` | Off | To see the `tart` commands first |
+
 ## sbx-tools setup
 
 ```console
@@ -232,15 +312,15 @@ opening a new terminal. It works in bash and zsh. It prints:
 # other sbx command is unchanged.
 sbx() {
   case "${1-} ${2-}" in
-    "run omp"|"run agy"|"run claude"|"run codex"|"run copilot"|"run cursor"|"run devin"|"run docker-agent"|"run droid"|"run kiro"|"run opencode") shift; command sbx-tools run "$@" ;;
+    "run omp"|"run agy"|"run claude-acp"|"run codex-acp"|"run claude"|"run codex"|"run copilot"|"run cursor"|"run devin"|"run docker-agent"|"run droid"|"run kiro"|"run opencode"|"run macos") shift; command sbx-tools run "$@" ;;
     *) command sbx "$@" ;;
   esac
 }
 ```
 
-Every agent but `shell` goes through sbx-tools. `command sbx ...` skips
-the function and calls `sbx` itself, so `command sbx run codex` is sbx's
-own command.
+Every agent but `shell` goes through sbx-tools, and so does `run macos`.
+`command sbx ...` skips the function and calls `sbx` itself, so `command
+sbx run codex` is sbx's own command.
 
 ## sbx-tools init
 

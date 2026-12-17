@@ -10,6 +10,7 @@ mod delegation_reg;
 mod host_mcp;
 mod init;
 mod live;
+mod macos;
 mod mcp;
 mod mcp_common;
 mod mcp_refresh;
@@ -145,6 +146,34 @@ enum Cmd {
         #[command(flatten)]
         serve: McpServeArgs,
     },
+    /// Manage the macOS VMs `sbx run macos` makes (Apple silicon, with
+    /// Tart). Only VMs sbx-tools made are listed, stopped or removed.
+    Macos {
+        #[command(subcommand)]
+        action: MacosAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum MacosAction {
+    /// List the macOS VMs sbx-tools made
+    Ls,
+    /// Stop a macOS VM sbx-tools made
+    Stop {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Stop and delete macOS VMs sbx-tools made, with their staged config
+    Rm {
+        #[arg(value_name = "NAME", required = true)]
+        names: Vec<String>,
+    },
+    /// Rebuild the base VM when the pinned image or provisioning changed
+    Update {
+        /// Say what would run, run nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -197,6 +226,7 @@ fn shell_init() -> String {
         .iter()
         .filter(|a| a.none_reason.is_none())
         .map(|a| format!("\"run {}\"", a.name))
+        .chain(["\"run macos\"".to_string()])
         .collect();
     format!(
         "# sbx-tools: `sbx run AGENT` starts AGENT with your host config (skills,\n\
@@ -226,10 +256,20 @@ fn real_main() -> Result<()> {
     if argv.get(1).map(String::as_str) == Some("run")
         && let Some(template) = argv.get(2).filter(|t| !t.starts_with('-'))
     {
+        if template == "macos" {
+            return macos::cmd_run(&argv[3..]);
+        }
         return run::cmd_run(template, &argv[3..]);
     }
     match Cli::parse().command {
+        Cmd::Run { template, args } if template == "macos" => macos::cmd_run(&args),
         Cmd::Run { template, args } => run::cmd_run(&template, &args),
+        Cmd::Macos { action } => match action {
+            MacosAction::Ls => macos::ls(),
+            MacosAction::Stop { name } => macos::stop_vm(&name),
+            MacosAction::Rm { names } => macos::rm(&names),
+            MacosAction::Update { dry_run } => macos::update(dry_run),
+        },
         Cmd::Stage { template, dir } => stage::stage(&template, &dir),
         Cmd::AllowMcpHosts {
             dir,
@@ -301,7 +341,7 @@ mod tests {
             ),
             "{f}"
         );
-        assert!(f.contains("\"run opencode\")"), "{f}");
+        assert!(f.contains("\"run opencode\"|\"run macos\")"), "{f}");
         assert!(!f.contains("run shell"), "{f}");
     }
 }

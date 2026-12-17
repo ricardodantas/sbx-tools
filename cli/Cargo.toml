@@ -1,6 +1,6 @@
 [package]
 name = "sbx-tools"
-version = "1.27.0"
+version = "1.30.0"
 description = "Toolkit for AI coding agents in Docker Sandboxes: your config and MCP servers, ready toolchains, extra agents and agent-to-agent delegation"
 license = "Apache-2.0"
 repository = "https://github.com/ricardodantas/sbx-tools"
@@ -21,6 +21,7 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 dialoguer = { version = "0.12.1", default-features = false }
 libc = "0.2.191"
+ring = "0.17"
 serde_json = "1.0.157"
 toml_edit = "0.25.21"
 

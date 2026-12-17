@@ -121,7 +121,7 @@ fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn cache_dir() -> Result<PathBuf> {
+pub fn cache_dir() -> Result<PathBuf> {
     let base = match std::env::var_os("XDG_CACHE_HOME") {
         Some(d) if !d.is_empty() => PathBuf::from(d),
         _ => stage::home()?.join(".cache"),
@@ -360,6 +360,38 @@ printf '%s\n' "$3" > "$n.sbx-tmp" && mv -f "$n.sbx-tmp" "$n"
 /// The largest MCP file the merge reads from a sandbox (as `read_config`).
 const MAX_MCP_FILE: usize = 16 << 20;
 
+/// Where the sync and MCP scripts run: an sbx sandbox (`sbx exec`, the
+/// staging folder at /run/host-config), or a macOS VM (`tart exec`, the
+/// staging folder mounted at `config`).
+#[derive(Clone, Debug)]
+pub enum Guest {
+    Sandbox,
+    Tart { config: String },
+}
+
+impl Guest {
+    fn bin(&self) -> String {
+        match self {
+            Guest::Sandbox => sbx_bin(),
+            Guest::Tart { .. } => crate::macos::tart_bin(),
+        }
+    }
+
+    /// `BIN exec [-i] NAME`, ready for the command to run there.
+    pub fn exec(&self, name: &str, interactive: bool) -> Command {
+        let mut cmd = Command::new(self.bin());
+        cmd.arg("exec");
+        if interactive {
+            cmd.arg("-i");
+        }
+        cmd.arg(name);
+        if let Guest::Tart { config } = self {
+            cmd.args(["/usr/bin/env", &format!("SBX_HOST_CONFIG={config}")]);
+        }
+        cmd
+    }
+}
+
 /// The one-line note for a sandbox made without the staging mount.
 fn not_ours(name: &str, template: &str) -> String {
     format!(
@@ -397,13 +429,7 @@ pub fn sync_into(name: &str, template: &str, r: &RunArgs) -> Result<()> {
         }
         return Ok(());
     }
-    let copied = Command::new(sbx_bin())
-        .args(["exec", name, "sh", "-c", SYNC_SCRIPT])
-        .stdin(Stdio::null())
-        .stdout(std::io::stderr())
-        .status()
-        .with_context(|| format!("cannot run {}", sbx_bin()))?;
-    match copied.code() {
+    match copy_config(name, &Guest::Sandbox)? {
         Some(0) => {}
         Some(3) => {
             crate::log(&not_ours(name, template));
@@ -412,11 +438,24 @@ pub fn sync_into(name: &str, template: &str, r: &RunArgs) -> Result<()> {
         _ => crate::log(&format!("could not copy your config into {name}")),
     }
     if let Some(mcp) = mcp
-        && let Err(e) = merge_mcp(name, agent, mcp, r.with_credentials)
+        && let Err(e) = merge_mcp(name, agent, mcp, r.with_credentials, &Guest::Sandbox)
     {
         crate::log(&format!("could not add your MCP servers to {name}: {e:#}"));
     }
     Ok(())
+}
+
+/// Run the sync script in `name`; its exit code (0 done, 3 no staging
+/// folder).
+pub fn copy_config(name: &str, guest: &Guest) -> Result<Option<i32>> {
+    let copied = guest
+        .exec(name, false)
+        .args(["sh", "-c", SYNC_SCRIPT])
+        .stdin(Stdio::null())
+        .stdout(std::io::stderr())
+        .status()
+        .with_context(|| format!("cannot run {}", guest.bin()))?;
+    Ok(copied.code())
 }
 
 /// The staged servers of `agent` for sandbox `name`: the credentials
@@ -446,7 +485,13 @@ fn staged_servers(
 
 /// Read the agent's MCP file from sandbox `name`, merge the staged servers
 /// in (host_mcp::merge) and write it back, with the names it manages now.
-fn merge_mcp(name: &str, agent: &Agent, mcp: &Mcp, with_credentials: bool) -> Result<()> {
+pub fn merge_mcp(
+    name: &str,
+    agent: &Agent,
+    mcp: &Mcp,
+    with_credentials: bool,
+    guest: &Guest,
+) -> Result<()> {
     let mut staged = staged_servers(name, agent, with_credentials)?;
     // The old claude merge kept its names here.
     let legacy = if agent.name == "claude" {
@@ -454,13 +499,14 @@ fn merge_mcp(name: &str, agent: &Agent, mcp: &Mcp, with_credentials: bool) -> Re
     } else {
         ""
     };
-    let out = Command::new(sbx_bin())
-        .args(["exec", name, "sh", "-c", MCP_READ, "sh"])
+    let out = guest
+        .exec(name, false)
+        .args(["sh", "-c", MCP_READ, "sh"])
         .args([mcp.file, agent.name, legacy])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .with_context(|| format!("cannot run {}", sbx_bin()))?;
+        .with_context(|| format!("cannot run {}", guest.bin()))?;
     match out.status.code() {
         Some(0) => {}
         Some(3) => bail!("it has no staging folder (sbx rm {name}, then run again)"),
@@ -495,8 +541,9 @@ fn merge_mcp(name: &str, agent: &Agent, mcp: &Mcp, with_credentials: bool) -> Re
             mcp.file
         ));
     }
-    let mut write = Command::new(sbx_bin())
-        .args(["exec", "-i", name, "sh", "-c", MCP_WRITE, "sh"])
+    let mut write = guest
+        .exec(name, true)
+        .args(["sh", "-c", MCP_WRITE, "sh"])
         .args([mcp.file, agent.name])
         .arg(serde_json::to_string(&merged.names)?)
         .arg(if merged.changed { "write" } else { "keep" })
@@ -504,7 +551,7 @@ fn merge_mcp(name: &str, agent: &Agent, mcp: &Mcp, with_credentials: bool) -> Re
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .with_context(|| format!("cannot run {}", sbx_bin()))?;
+        .with_context(|| format!("cannot run {}", guest.bin()))?;
     if let Some(mut stdin) = write.stdin.take() {
         use std::io::Write;
         if merged.changed {

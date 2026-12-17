@@ -1,6 +1,6 @@
 ---
 name: sbx-tools
-description: Run any Docker Sandboxes agent (claude, codex, copilot, opencode and the rest, or the omp and agy templates) with the user's skills, subagents and MCP servers, using sbx-tools. Use when the user wants to start or re-attach to an `sbx run <agent>` sandbox, bring their skills, subagents or MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or let an agent in a sandbox use API keys it never sees (sbx custom secrets, `sbx secret set-custom`).
+description: Run any Docker Sandboxes agent (claude, codex, copilot, opencode and the rest, or the omp and agy templates) with the user's skills, subagents and MCP servers, using sbx-tools. Use when the user wants to start or re-attach to an `sbx run <agent>` sandbox, bring their skills, subagents or MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or let an agent in a sandbox use API keys it never sees (sbx custom secrets, `sbx secret set-custom`), or open a macOS VM with Xcode for Apple-platform work (`sbx run macos`, `sbx-tools macos`).
 ---
 
 # sbx-tools
@@ -86,6 +86,29 @@ https://sbxtools.dev/docs/reference/agents/.
   pass `--name NAME`, or `sbx rm` the old sandbox.
 - `--with-credentials` copies the host's agent sign-ins into the sandbox.
   Pass it only when the user asks for it.
+
+## macOS VMs
+
+sbx sandboxes are Linux. For Xcode, simulators, `xcodebuild`,
+`notarytool` or `asc`, on a Mac with Apple silicon: `sbx run macos` (or
+`sbx-tools run macos`) in the project folder opens a login zsh in a macOS
+VM (Tart), with the project mounted at its host path. It needs `tart` and
+`softnet` (setuid root) installed; sbx-tools says how when one is
+missing. The first run pulls the Xcode image (about 70 GB, once) and
+builds a base VM; each folder then gets `sbx-macos-<folder>`, which keeps
+running after the shell ends. Agents (claude, codex, copilot,
+cursor-agent, opencode, agy, omp, docker-agent) and `asc` install on
+first use inside it; kiro, devin and droid aren't available there.
+
+- Options: `--name NAME`, `--sync LIST`, `--no-sync`,
+  `--with-credentials`, `--dry-run`, and workspaces as
+  `PATH[:TARGET][:ro]`. No other flag: there is no `sbx create`.
+- At most two macOS VMs run at once; with two up, `run macos` names them
+  and stops. Stop one with `sbx-tools macos stop NAME`.
+- `sbx-tools macos ls`, `stop NAME`, `rm NAME...` and `update` (rebuild
+  the base VM) touch only VMs sbx-tools made. Never `tart delete` a VM
+  for the user.
+- The VM can reach any internet host, not the LAN or other VMs.
 
 ## Credentials
 
