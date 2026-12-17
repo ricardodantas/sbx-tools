@@ -174,6 +174,34 @@ enum MacosAction {
         #[arg(long)]
         dry_run: bool,
     },
+    /// The hosts macOS VMs may reach through their proxy
+    Policy {
+        #[command(subcommand)]
+        action: PolicyAction,
+    },
+    /// A VM's egress proxy (started by `run macos`)
+    #[command(hide = true)]
+    Proxy {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum PolicyAction {
+    /// List the hosts in force: sbx-tools' defaults and your own
+    Ls,
+    /// Let every macOS VM reach HOST[:PORT] (443 by default; *.example.com
+    /// for every name under it)
+    Allow {
+        #[arg(value_name = "HOST", required = true)]
+        hosts: Vec<String>,
+    },
+    /// Take HOST[:PORT] out, one of yours or a default
+    Rm {
+        #[arg(value_name = "HOST", required = true)]
+        hosts: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -269,6 +297,12 @@ fn real_main() -> Result<()> {
             MacosAction::Stop { name } => macos::stop_vm(&name),
             MacosAction::Rm { names } => macos::rm(&names),
             MacosAction::Update { dry_run } => macos::update(dry_run),
+            MacosAction::Policy { action } => match action {
+                PolicyAction::Ls => macos::policy_ls(),
+                PolicyAction::Allow { hosts } => macos::policy_allow(&hosts),
+                PolicyAction::Rm { hosts } => macos::policy_rm(&hosts),
+            },
+            MacosAction::Proxy { name } => macos::serve_proxy(&name),
         },
         Cmd::Stage { template, dir } => stage::stage(&template, &dir),
         Cmd::AllowMcpHosts {

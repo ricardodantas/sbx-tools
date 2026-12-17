@@ -8,6 +8,12 @@
 //! shared at the host's path and the staged host config shared read-only.
 //! Only VMs recorded in the state file are ever stopped or removed.
 
+mod policy;
+mod proxy;
+
+pub use policy::{allow as policy_allow, ls as policy_ls, rm as policy_rm};
+pub use proxy::serve as serve_proxy;
+
 use crate::agents::{self, Agent, Parts};
 use crate::run::{self, Guest};
 use crate::stage;
@@ -45,7 +51,7 @@ const GUEST_CONFIG: &str = "/private/var/sbx-tools/host-config";
 const GUEST_AUTH: &str = "/private/var/sbx-tools/host-auth";
 
 /// How long a booting VM may take before its guest agent answers.
-const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
+const BOOT_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub fn tart_bin() -> String {
     std::env::var("TART_BIN").unwrap_or_else(|_| "tart".into())
@@ -748,7 +754,7 @@ fn all_shares(workspaces: &[Share], config: &Path, auth: &Path) -> Vec<Share> {
 const GUEST_SETUP: &str = r#"main() {
   set -u
   log() { printf 'sbx-tools: %s\n' "$*" >&2; }
-  name="$1" env_file="$2" with_credentials="$3"; shift 3
+  name="$1" env_file="$2" with_credentials="$3" proxy="$4"; shift 4
   mkdir -p "$HOME/.sbx-tools" && chmod 700 "$HOME/.sbx-tools"
   while [ $# -ge 3 ]; do
     tag="$1" dir="$2" ro="$3"; shift 3
@@ -765,6 +771,16 @@ const GUEST_SETUP: &str = r#"main() {
   host="$(printf '%s' "$name" | tr -c 'A-Za-z0-9-' '-')"
   if [ "$(scutil --get LocalHostName 2>/dev/null)" != "$host" ]; then
     for k in ComputerName HostName LocalHostName; do sudo scutil --set "$k" "$host"; done
+  fi
+  # The system proxy, for Xcode and everything else that asks macOS for it
+  # (the gateway's address changes on every boot).
+  if [ -n "$proxy" ]; then
+    hp="${proxy#http://}" ph="${hp%:*}" pp="${hp##*:}"
+    networksetup -listallnetworkservices | sed 1d | grep -v '^\*' | while IFS= read -r svc; do
+      sudo networksetup -setwebproxy "$svc" "$ph" "$pp" off
+      sudo networksetup -setsecurewebproxy "$svc" "$ph" "$pp" off
+      sudo networksetup -setproxybypassdomains "$svc" localhost 127.0.0.1 '*.local'
+    done
   fi
   umask 077
   printf '%s' "$env_file" > "$HOME/.sbx-tools/env.zsh.new" && mv -f "$HOME/.sbx-tools/env.zsh.new" "$HOME/.sbx-tools/env.zsh"
@@ -783,12 +799,27 @@ const GUEST_SETUP: &str = r#"main() {
 main "$@" </dev/null
 "#;
 
-/// The per-VM environment `~/.sbx-tools/env.zsh` (read by every zsh).
-fn env_zsh(name: &str) -> String {
-    format!("export SBX_TOOLS_VM={}\n", shell_quote(name))
+/// The per-VM environment `~/.sbx-tools/env.zsh` (read by every zsh): the
+/// VM's name, and the proxy for tools that read the variables.
+fn env_zsh(name: &str, proxy: Option<&str>) -> String {
+    let mut env = format!("export SBX_TOOLS_VM={}\n", shell_quote(name));
+    if let Some(p) = proxy {
+        let p = shell_quote(p);
+        for var in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            env.push_str(&format!("export {var}={p}\n"));
+        }
+        env.push_str("export NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1\n");
+    }
+    env
 }
 
-fn guest_setup(name: &str, shares: &[Share], with_credentials: bool, dry_run: bool) -> Result<()> {
+fn guest_setup(
+    name: &str,
+    shares: &[Share],
+    with_credentials: bool,
+    proxy: Option<&str>,
+    dry_run: bool,
+) -> Result<()> {
     let mut args = vec![
         "exec".to_string(),
         "-i".into(),
@@ -797,8 +828,9 @@ fn guest_setup(name: &str, shares: &[Share], with_credentials: bool, dry_run: bo
         "-s".into(),
         "--".into(),
         name.into(),
-        env_zsh(name),
+        env_zsh(name, proxy),
         if with_credentials { "1" } else { "0" }.into(),
+        proxy.unwrap_or("").into(),
     ];
     for s in shares {
         args.extend([
@@ -1064,22 +1096,40 @@ pub fn cmd_run(args: &[String]) -> Result<()> {
     let shares = all_shares(&workspaces, &config, &auth);
     let log = vm_log(&name)?;
     if !running_now {
-        let mut child = boot(&name, &shares, &net_args(), &log, r.dry_run)?;
+        let mut child = boot(&name, &shares, &proxy::net_args(), &log, r.dry_run)?;
         if !r.dry_run {
             wait_ready(&name, child.as_mut(), &log)?;
             // The VM keeps running when this process execs into the shell.
             std::mem::forget(child);
+            update_state(|s| {
+                s["vms"][&name]["net"] = json!(NET);
+                Ok(())
+            })?;
         }
     } else if !r.dry_run {
         wait_ready(&name, None, &log)?;
+        if read_state()?["vms"][&name]["net"] != NET {
+            crate::log(&format!(
+                "{name} was started with open internet access by an older sbx-tools; for the \
+                 network policy, restart it: sbx-tools macos stop {name}, then run again"
+            ));
+        }
     }
-    guest_setup(&name, &shares, r.with_credentials, r.dry_run)?;
+    let proxy_url = if r.dry_run {
+        println!("+ '<sbx-tools>' 'macos' 'proxy' '{name}'");
+        None
+    } else {
+        let gw = proxy::ensure(&name)?;
+        Some(format!("http://{gw}:{}", proxy::port()))
+    };
+    guest_setup(&name, &shares, r.with_credentials, proxy_url.as_deref(), r.dry_run)?;
     let digest = staging_digest(&[&config, &auth], parts, r.with_credentials);
     sync_config(&name, parts, r.with_credentials, &digest, r.dry_run)?;
 
     crate::log(&format!(
-        "network: open internet access (Softnet keeps {name} off your LAN and other VMs; \
-         there is no domain allowlist yet)"
+        "network: only the hosts in the policy, through {} (sbx-tools macos policy ls; \
+         allow one with sbx-tools macos policy allow HOST)",
+        proxy_url.as_deref().unwrap_or("the VM's proxy")
     ));
     let dir = &workspaces[0].guest;
     let script = format!("cd {} && exec /bin/zsh -l", shell_quote(dir));
@@ -1103,10 +1153,9 @@ pub fn cmd_run(args: &[String]) -> Result<()> {
     Err(err).with_context(|| format!("cannot run {}", tart_bin()))
 }
 
-/// The Softnet arguments VMs boot with (MV15).
-fn net_args() -> Vec<String> {
-    vec!["--net-softnet".into()]
-}
+/// How VMs boot now: Softnet's default deny with the proxy (MV16). A VM
+/// started by an older sbx-tools had open internet access.
+const NET: &str = "policy";
 
 /// The workspace shares recorded for a VM.
 fn shares_of(rec: &Value) -> Result<Vec<Share>> {

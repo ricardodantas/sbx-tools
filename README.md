@@ -560,8 +560,9 @@ $ sbx-tools macos rm sbx-macos-my-app
 
 It needs Tart and Softnet (setuid root) installed, and about 78 GB of disk
 for the Xcode image, pulled once; each project's VM is a copy-on-write
-clone of a base VM. macOS allows two macOS VMs at once. The VM can reach
-the internet but not your LAN or other VMs. Details, and what differs from
+clone of a base VM. macOS allows two macOS VMs at once. The VM reaches
+only the hosts in its network policy, through a proxy on your Mac
+(`sbx-tools macos policy allow HOST` adds one). Details, and what differs from
 a sandbox: [macOS VMs](https://sbxtools.dev/docs/guides/macos-vms/); the
 design: [docs/macos-vm-plan.md](docs/macos-vm-plan.md).
 

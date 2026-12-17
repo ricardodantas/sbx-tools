@@ -1494,6 +1494,15 @@ Plan: [macos-vm-plan.md](macos-vm-plan.md), Phase 3 (MV3).
 - `sbx-tools macos ls|stop|rm|update`; the "macOS VMs" guide, the CLI
   reference, README and SKILL.md.
 
+### Phase 27: macOS VMs behind a proxy (CLI 1.31.0)
+
+Plan: [macos-vm-plan.md](macos-vm-plan.md), Phase 4 (MV16).
+
+- VMs boot with Softnet's default deny; the only host service they reach
+  is their own proxy, `sbx-tools macos proxy NAME`, on their gateway,
+  which lets through the hosts in the policy (`sbx-tools macos policy
+  ls|allow|rm`). One proxy per VM, since each VM has its own gateway.
+
 ## Lessons carried over from `sandbox-dev`
 
 `sandbox-dev` was the first attempt: one big image (Homebrew + mise + every

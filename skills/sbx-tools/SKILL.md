@@ -108,7 +108,10 @@ first use inside it; kiro, devin and droid aren't available there.
 - `sbx-tools macos ls`, `stop NAME`, `rm NAME...` and `update` (rebuild
   the base VM) touch only VMs sbx-tools made. Never `tart delete` a VM
   for the user.
-- The VM can reach any internet host, not the LAN or other VMs.
+- The VM reaches only hosts in the network policy, through a proxy on the
+  host. A 403 from the proxy names the host: the user runs
+  `sbx-tools macos policy allow HOST` on the host (`policy ls` lists the
+  hosts, `policy rm HOST` takes one out).
 
 ## Credentials
 

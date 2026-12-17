@@ -551,16 +551,52 @@ for Xcode, and this plan goes back to the owner before Phase 5.
 
 ### Phase 4: the host proxy and default-deny network (MV16)
 
-- [ ] `sbx-tools macos proxy`: started on demand by `run macos`, one per
+- [x] `sbx-tools macos proxy`: started on demand by `run macos`, one per
   host, listening only on the bridge gateway address; CONNECT tunnels by
   host name against the policy; logs host, method and status only.
-- [ ] VMs start with `--net-softnet-block=0.0.0.0/0`; provisioning sets
+  **Done, one per VM instead of one per host:** each VM has its own bridge
+  and gateway, new on every boot (P7), so `run macos` starts
+  `sbx-tools macos proxy NAME` (hidden, `cli/src/macos/proxy.rs`, std
+  threads only) bound to that VM's gateway, port 3128, answering only
+  that VM's address; it ends when the VM stops or its gateway goes. It
+  tunnels `CONNECT`, forwards plain HTTP (OCSP and CRLs are HTTP), answers
+  403 with the `policy allow` command for anything else, and logs time,
+  method, host, port and verdict to `~/.cache/sbx-tools/macos/NAME.proxy.log`.
+- [x] VMs start with `--net-softnet-block=0.0.0.0/0`; provisioning sets
   the guest's system proxy and the proxy variables.
-- [ ] `sbx-tools macos policy ls|allow|rm`; defaults from `shared/policy/`
+  **Done** with `--net-softnet-allow=out proto tcp @host port 3128,out
+  proto udp @host port 53` (P7: nothing else on the host answers). The
+  system proxy (`networksetup`, every enabled service, bypassing
+  `localhost` and `*.local`) and `HTTP(S)_PROXY`/`NO_PROXY` in
+  `~/.sbx-tools/env.zsh` are set on every attach, not at provisioning: the
+  gateway changes on every boot. The base VM is still provisioned with
+  open access (sbx-tools' own script, downloading mise). A VM booted by an
+  older sbx-tools is named on attach with how to restart it.
+- [x] `sbx-tools macos policy ls|allow|rm`; defaults from `shared/policy/`
   plus mise's and Apple's download hosts.
-- [ ] Check: a host not on the list fails from the guest (with and
+  **Done:** `macos/policy.txt` (Apple, mise and GitHub releases with the
+  sigstore TUF host mise's attestation check needs, npm, PyPI, Homebrew,
+  the agents' own services) plus `shared/policy/*.txt`, both embedded by
+  `scripts/sync-shared`; the user's changes in
+  `~/.config/sbx-tools/macos/policy.txt` (`HOST[:PORT]` adds,
+  `-HOST[:PORT]` takes a default out), read on every connection. Fake Tart
+  tests: allow/rm of own and default rules; a VM's proxy refusing then
+  allowing a host, refusing `CONNECT example.com`, never logging an
+  `Authorization` value, and ending with its VM.
+- [x] Check: a host not on the list fails from the guest (with and
   without the proxy variables); `mise` installs and `xcodebuild` builds
   still work.
+  **Result** (VM `sbx-macos-my-app`, restarted under the policy): without
+  the proxy variables `curl https://example.com` and even
+  `https://github.com` time out (Softnet drops them); with them,
+  example.com gets the proxy's 403 and github.com 200; URLSession (system
+  proxy) loses the connection to example.org and gets 200 from
+  github.com. `mise x yq@4.55.1` installed through the proxy in 5 s, and
+  `xcodebuild build` of a package depending on `apple/swift-argument-parser`
+  fetched it from GitHub and succeeded. Boot time depends on the host: 17
+  to 23 s on an idle Mac (P1), 1 to 2.5 minutes with a load average near
+  50, where the guest agent's user half started about a minute after the
+  login session; the boot timeout is now 10 minutes.
 
 ### Phase 5: App Store Connect key swap (MV11 to MV13)
 

@@ -14,7 +14,9 @@
 #       "# --- begin shared/policy: a b c ---" and "# --- end shared ---",
 #       one "- host:port" line per entry, indented like the begin line.
 # And shared/bin/sbx-config-sync -> cli/src/sbx-config-sync.sh, and
-# macos/provision.sh and macos/agents.mise.toml -> cli/src/macos/ (embedded).
+# macos/provision.sh, macos/agents.mise.toml and macos/policy.txt ->
+# cli/src/macos/, with shared/policy/*.txt joined into
+# cli/src/macos/shared-policy.txt (all embedded).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -79,7 +81,8 @@ done
 # agents' sandboxes; the copy keeps the crate self-contained for publishing.
 for pair in shared/bin/sbx-config-sync:cli/src/sbx-config-sync.sh \
             macos/provision.sh:cli/src/macos/provision.sh \
-            macos/agents.mise.toml:cli/src/macos/agents.mise.toml; do
+            macos/agents.mise.toml:cli/src/macos/agents.mise.toml \
+            macos/policy.txt:cli/src/macos/policy.txt; do
   src="${pair%%:*}" dst="${pair#*:}"
   if [ "$check" = 1 ]; then
     cmp -s "$src" "$dst" || { echo "out of date: $dst" >&2; status=1; }
@@ -87,5 +90,12 @@ for pair in shared/bin/sbx-config-sync:cli/src/sbx-config-sync.sh \
     cp -p "$src" "$dst"
   fi
 done
+joined="$(for f in shared/policy/*.txt; do echo "# --- $f"; cat "$f"; done)"
+dst=cli/src/macos/shared-policy.txt
+if [ "$check" = 1 ]; then
+  [ "$joined" = "$(cat "$dst" 2>/dev/null)" ] || { echo "out of date: $dst" >&2; status=1; }
+else
+  printf '%s\n' "$joined" > "$dst"
+fi
 [ "$check" = 0 ] || [ "$status" = 0 ] || echo "run scripts/sync-shared to update" >&2
 exit "$status"

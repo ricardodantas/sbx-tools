@@ -11,7 +11,7 @@ and an example. Run every command on the host, not inside a sandbox.
 | --- | --- |
 | [`run`](#sbx-tools-run) | Start or re-attach to a sandbox with your host config |
 | [`run macos`](#sbx-tools-run-macos) | Open a shell in a macOS VM (Apple silicon, Tart) |
-| [`macos`](#sbx-tools-macos) | List, stop, remove and update the macOS VMs `run macos` made |
+| [`macos`](#sbx-tools-macos) | List, stop, remove and update the macOS VMs `run macos` made, and set their network policy |
 | [`setup`](#sbx-tools-setup) | One-time setup of your shell and `sbx`; safe to re-run |
 | [`shell-init`](#sbx-tools-shell-init) | Print the shell function behind `sbx run` |
 | [`init`](#sbx-tools-init) | Write a project's `sbxenv.yaml` |
@@ -205,6 +205,7 @@ $ sbx-tools macos ls
 $ sbx-tools macos stop NAME
 $ sbx-tools macos rm NAME...
 $ sbx-tools macos update [--dry-run]
+$ sbx-tools macos policy ls|allow|rm [HOST...]
 ```
 
 Each command touches only VMs sbx-tools made, listed in
@@ -236,6 +237,24 @@ base.
 | Flag | Default | Use it when |
 | --- | --- | --- |
 | `--dry-run` | Off | To see the `tart` commands first |
+
+### sbx-tools macos policy
+
+```console
+$ sbx-tools macos policy ls
+$ sbx-tools macos policy allow api.example.com '*.example.org' ocsp.example.net:80
+$ sbx-tools macos policy rm api.example.com
+```
+
+The hosts every macOS VM may reach, through its proxy. `ls` prints each
+rule with `default` (sbx-tools' list: Apple's developer and download
+hosts, mise and GitHub releases, package registries, the model providers
+and the agents' own services) or `added` (yours). `allow` takes
+`HOST[:PORT]` (port 443 when left out; `*.example.com` for every name
+under `example.com`); `rm` takes one of yours out, or a default (listed as
+`removed (a default)` until you `allow` it again). Your changes are in
+`~/.config/sbx-tools/macos/policy.txt` and apply at once to every running
+VM. A request to any other host gets a 403 that names the `allow` command.
 
 ## sbx-tools setup
 

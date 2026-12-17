@@ -50,7 +50,7 @@ installs itself the first time.
 | Workspace | Mounted at its host path | Mounted at its host path (`PATH[:TARGET][:ro]` as for `run`) |
 | Tools | Kits (mise, omp, agy) | Xcode 27.2, Homebrew, and mise: agents install on first use |
 | Your config | Skills, subagents, MCP servers, scrubbed | The same, for every agent the VM installs |
-| Network | sbx's proxy, by domain | Open internet; your LAN, other VMs and the host are off limits |
+| Network | sbx's proxy, by domain | A proxy on your Mac, by domain; your LAN, other VMs and the rest of the host are off limits |
 | API keys | [Custom secrets](/docs/guides/secrets/) | Not yet |
 | How many | As many as your machine runs | **Two** macOS VMs at once (Apple's licence) |
 | Manage | `sbx ls`, `sbx stop`, `sbx rm` | `sbx-tools macos ls`, `stop`, `rm` |
@@ -58,10 +58,11 @@ installs itself the first time.
 The VM is a full virtual machine, so it separates the agent from your
 host as well as a sandbox does: only the workspace is shared read-write;
 no keychain, `~/.ssh`, `~/Library` or agent home folder of yours goes in.
-What it doesn't have yet is sbx's proxy: **the VM can reach any host on
-the internet**, and a prompt-injected agent can send what it can read (the
-workspace, your synced config) anywhere. sbx-tools makes no security
-promise for these VMs, as for sbx.
+Its network is closed but for one door: a proxy sbx-tools runs on your
+Mac for that VM, which lets through only the hosts in the [network
+policy](#network). A prompt-injected agent can still use everything the
+policy allows (the workspace, your synced config, allowed hosts).
+sbx-tools makes no security promise for these VMs, as for sbx.
 
 ## How it works
 
@@ -88,6 +89,37 @@ sync](/docs/guides/config-sync/)), shared into the VM read-only and
 copied into its home. `--sync`, `--no-sync` and `--with-credentials` work
 as for `run`. The copy is skipped when nothing changed since the last
 one; the first one takes a while for a large skills collection.
+
+## Network
+
+Each VM starts with Softnet's default deny: it can't reach the internet,
+your LAN, other VMs, or any service on your Mac but two: DNS, and a proxy
+sbx-tools starts for that VM (`sbx-tools macos proxy`, on the VM's own
+gateway address, port 3128). The VM's system proxy and its
+`HTTPS_PROXY`/`HTTP_PROXY` variables point there, so Xcode, Swift
+packages, mise, git, curl and the agents go through it. The proxy lets a
+request through only to a host in the policy, and logs host, method and
+verdict (`~/.cache/sbx-tools/macos/NAME.proxy.log`), never headers or
+bodies.
+
+```console
+admin@sbx-macos-my-app my-app % curl -s https://example.com
+sbx-tools: example.com:443 is not in this VM's network policy. On the host: sbx-tools macos policy allow example.com
+```
+
+The default policy has Apple's developer and download hosts, GitHub and
+its release downloads, mise, npm and PyPI, Homebrew, the model providers
+the agents use and the agents' own services. Add a host on your Mac; it
+applies at once to every VM:
+
+```console
+$ sbx-tools macos policy allow api.example.com
+$ sbx-tools macos policy ls
+```
+
+DNS lookups still go out, a known and small leak. A VM started by
+sbx-tools before 1.31.0 has open internet access until you stop it and
+run `sbx run macos` again.
 
 ## Two VMs at most
 

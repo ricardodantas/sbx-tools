@@ -27,6 +27,7 @@ case "\$cmd" in
     done
     printf ']\n' ;;
   get) printf '{"OS":"%s"}\n' "\$(cat "\$d/os/\$1" 2>/dev/null || echo darwin)" ;;
+  ip) echo 127.0.0.1 ;;
   clone)
     case "\$1" in ghcr.io/*) ;; *) [ -e "\$d/vms/\$1" ] || { echo "no VM \$1" >&2; exit 1; } ;; esac
     touch "\$d/vms/\$2" ;;
@@ -62,10 +63,17 @@ fake_home() {
   echo '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$H/.claude.json"
 }
 
+# The VM's proxy listens on 127.0.0.1 (the fake VM's address and gateway)
+# on a free port.
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+mac_env() {
+  env SBX_TOOLS_PLATFORM=macos-aarch64 SBX_TOOLS_SKIP_SOFTNET_CHECK=1 \
+    SBX_TOOLS_TEST_GATEWAY=127.0.0.1 SBX_TOOLS_PROXY_PORT="$PROXY_PORT" \
+    TART_BIN="$T/tart" HOME="$T/home" XDG_CACHE_HOME="$T/cache" XDG_CONFIG_HOME="$T/config" "$@"
+}
 mac() {
-  (cd "$T/ws/My Project" && env SBX_TOOLS_PLATFORM=macos-aarch64 SBX_TOOLS_SKIP_SOFTNET_CHECK=1 \
-    TART_BIN="$T/tart" HOME="$T/home" XDG_CACHE_HOME="$T/cache" SBX_TOOLS_SYNC= \
-    "$SCRIPT" "$@" < /dev/null)
+  [ -n "${PROXY_PORT:-}" ] || PROXY_PORT="$(free_port)"
+  (cd "$T/ws/My Project" && SBX_TOOLS_SYNC= mac_env "$SCRIPT" "$@" < /dev/null)
 }
 
 ws() { (cd "$T/ws/My Project" && pwd -P); }
@@ -102,7 +110,7 @@ test_first_run_builds_the_base_vm_then_clones_and_attaches() {
   # Host config reached the VM's home, MCP servers merged into ~/.claude.json.
   assert_file "$T/vm/sbx-macos-my-project/.claude/skills/demo/SKILL.md"
   assert_contains "$T/vm/sbx-macos-my-project/.claude.json" '"docs"'
-  assert_contains "$T/out" "network: open internet access"
+  assert_contains "$T/out" "network: only the hosts in the policy"
   # The provisioning script went in with its inputs.
   jq -e '.golden.image | startswith("ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:")' "$T/cache/sbx-tools/macos/vms.json" > /dev/null || fail "golden not recorded"
   jq -e --arg w "$w" '.vms["sbx-macos-my-project"].workspace == $w' "$T/cache/sbx-tools/macos/vms.json" > /dev/null || fail "VM not recorded"
@@ -136,8 +144,7 @@ test_a_second_folder_gets_its_own_vm_from_the_base() {
   "$T/tart" stop sbx-macos-my-project
   mkdir -p "$T/ws/Other"
   : > "$T/tart-calls"
-  (cd "$T/ws/Other" && env SBX_TOOLS_PLATFORM=macos-aarch64 SBX_TOOLS_SKIP_SOFTNET_CHECK=1 \
-    TART_BIN="$T/tart" HOME="$T/home" XDG_CACHE_HOME="$T/cache" "$SCRIPT" run macos < /dev/null > /dev/null 2>&1) || fail "run failed"
+  (cd "$T/ws/Other" && mac_env "$SCRIPT" run macos < /dev/null > /dev/null 2>&1) || fail "run failed"
   assert_not_contains "$T/tart-calls" "ghcr.io"
   assert_contains "$T/tart-calls" "clone sbx-tools-macos-golden sbx-macos-other"
 }
@@ -173,8 +180,7 @@ test_refuses_a_vm_made_for_another_folder() {
   fake_tart; fake_home
   mac run macos > /dev/null 2>&1 || fail "first run failed"
   mkdir -p "$T/ws2/My Project"
-  out="$(cd "$T/ws2/My Project" && env SBX_TOOLS_PLATFORM=macos-aarch64 SBX_TOOLS_SKIP_SOFTNET_CHECK=1 \
-    TART_BIN="$T/tart" HOME="$T/home" XDG_CACHE_HOME="$T/cache" "$SCRIPT" run macos < /dev/null 2>&1)" && fail "reused"
+  out="$(cd "$T/ws2/My Project" && mac_env "$SCRIPT" run macos < /dev/null 2>&1)" && fail "reused"
   [[ "$out" == *"already exists for another folder"*"--name"* ]] || fail "$out"
 }
 
@@ -247,8 +253,65 @@ test_with_credentials_stages_sign_ins_for_the_vm() {
   assert_file "$T/cache/sbx-tools/sbx-macos-my-project/auth/.gemini/antigravity-cli/antigravity-oauth-token"
   # The guest setup is told to copy them.
   # (its second argument, the env file, ends in a newline)
-  grep -q "^ 1 sbx-ws0 " "$T/tart-calls" \
+  grep -q "^ 1 http://127.0.0.1:[0-9]* sbx-ws0 " "$T/tart-calls" \
     || fail "guest setup not told to copy sign-ins"
+}
+
+test_the_vm_reaches_only_policy_hosts_through_its_proxy() {
+  fake_tart; fake_home
+  mac run macos > "$T/out" 2>&1 || { cat "$T/out"; fail "run failed"; }
+  assert_contains "$T/tart-calls" "--net-softnet-block=0.0.0.0/0 --net-softnet-allow=out proto tcp @host port $PROXY_PORT,out proto udp @host port 53"
+  # The guest is told where the proxy is.
+  assert_contains "$T/tart-calls" "export HTTPS_PROXY='http://127.0.0.1:$PROXY_PORT'"
+  assert_contains "$T/out" "network: only the hosts in the policy, through http://127.0.0.1:$PROXY_PORT"
+  p="http://127.0.0.1:$PROXY_PORT"
+  web="$(free_port)"
+  mkdir -p "$T/www" && echo hello > "$T/www/index.html"
+  (cd "$T/www" && exec python3 -m http.server "$web" --bind 127.0.0.1 > /dev/null 2>&1) &
+  srv=$!
+  sleep 0.5
+  code="$(curl -s -o "$T/body" -w '%{http_code}' -x "$p" -H 'Authorization: Bearer s3cret' "http://127.0.0.1:$web/")"
+  assert_eq "$code" 403
+  assert_contains "$T/body" "sbx-tools macos policy allow 127.0.0.1:$web"
+  mac macos policy allow "127.0.0.1:$web" 2>/dev/null || fail "allow failed"
+  code="$(curl -s -o "$T/body" -w '%{http_code}' -x "$p" -H 'Authorization: Bearer s3cret' "http://127.0.0.1:$web/")"
+  kill "$srv"
+  assert_eq "$code" 200
+  assert_contains "$T/body" hello
+  # HTTPS to a host outside the policy is refused at CONNECT.
+  code="$(curl -s -o /dev/null -w '%{http_connect}' -x "$p" https://example.com/ || true)"
+  assert_eq "$code" 403
+  log="$T/cache/sbx-tools/macos/sbx-macos-my-project.proxy.log"
+  assert_contains "$log" "CONNECT example.com:443 deny"
+  assert_contains "$log" "GET 127.0.0.1:$web allow"
+  assert_not_contains "$log" "s3cret"
+  # The proxy ends with its VM.
+  mac macos stop sbx-macos-my-project 2>/dev/null
+  for _ in $(seq 1 80); do curl -s -o /dev/null -m 1 -x "$p" "http://127.0.0.1:$web/" || break; sleep 0.1; done
+  curl -s -o /dev/null -m 1 -x "$p" "http://127.0.0.1:$web/" && fail "proxy still up"
+  true
+}
+
+test_policy_allow_and_rm() {
+  fake_tart; fake_home
+  mac macos policy ls > "$T/ls" 2>&1 || fail "ls failed"
+  assert_contains "$T/ls" "*.apple.com:443  default"
+  assert_contains "$T/ls" "api.anthropic.com:443  default"
+  mac macos policy allow api.example.com '*.example.org:8443' 2>/dev/null || fail "allow failed"
+  mac macos policy rm '*.apple.com' 2>/dev/null || fail "rm of a default failed"
+  mac macos policy ls > "$T/ls" 2>&1
+  assert_contains "$T/ls" "api.example.com:443  added"
+  assert_contains "$T/ls" "*.example.org:8443  added"
+  assert_contains "$T/ls" "*.apple.com:443  removed (a default)"
+  mac macos policy rm api.example.com 2>/dev/null || fail "rm failed"
+  mac macos policy allow '*.apple.com' 2>/dev/null || fail "allow back failed"
+  mac macos policy ls > "$T/ls" 2>&1
+  assert_not_contains "$T/ls" "api.example.com"
+  assert_contains "$T/ls" "*.apple.com:443  default"
+  out="$(mac macos policy rm nothing.example.net 2>&1)" && fail "removed a host it doesn't have"
+  [[ "$out" == *"not in the policy"* ]] || fail "$out"
+  out="$(mac macos policy allow 'http://x.com' 2>&1)" && fail "took a URL"
+  true
 }
 
 test_rejects_sbx_create_flags() {
