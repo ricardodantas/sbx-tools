@@ -272,14 +272,15 @@ test_the_vm_reaches_only_policy_hosts_through_its_proxy() {
   web="$(free_port)"
   mkdir -p "$T/www" && echo hello > "$T/www/index.html"
   (cd "$T/www" && exec python3 -m http.server "$web" --bind 127.0.0.1 > /dev/null 2>&1) &
-  srv=$!
   sleep 0.5
   code="$(curl -s -o "$T/body" -w '%{http_code}' -x "$p" -H 'Authorization: Bearer s3cret' "http://127.0.0.1:$web/")"
   assert_eq "$code" 403
   assert_contains "$T/body" "sbx-tools macos policy allow 127.0.0.1:$web"
   mac macos policy allow "127.0.0.1:$web" 2>/dev/null || fail "allow failed"
   code="$(curl -s -o "$T/body" -w '%{http_code}' -x "$p" -H 'Authorization: Bearer s3cret' "http://127.0.0.1:$web/")"
-  kill "$srv"
+  # By its command line: $! can be a launcher (a mise shim) that leaves
+  # the server running.
+  pkill -f "http.server $web --bind 127.0.0.1"
   assert_eq "$code" 200
   assert_contains "$T/body" hello
   # HTTPS to a host outside the policy is refused at CONNECT.
