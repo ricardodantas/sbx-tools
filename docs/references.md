@@ -72,6 +72,22 @@ sbx 0.56 sandboxes.
   <https://opencode.ai/docs/agents/>, MCP
   <https://opencode.ai/docs/mcp-servers/>
 
+## Agent Client Protocol (delegation)
+
+- The protocol (JSON-RPC over stdio, `initialize`, sessions, prompts,
+  `session/update`, permission requests): <https://agentclientprotocol.com>
+- The agent registry (each agent's ACP command):
+  <https://agentclientprotocol.com/get-started/registry>
+- claude-agent-acp (the `claude-acp` template's adapter; release
+  archives, no checksum file): <https://github.com/agentclientprotocol/claude-agent-acp>
+- codex-acp (built from source in the `codex-acp` template):
+  <https://github.com/agentclientprotocol/codex-acp>
+- Codex CLI releases (`codex-package-<arch>-unknown-linux-musl.tar.gz`,
+  `codex-package_SHA256SUMS`): <https://github.com/openai/codex/releases>
+- The Rust SDK (`agent-client-protocol`), the alternative to the
+  hand-written client in `cli/src/acp.rs`:
+  <https://crates.io/crates/agent-client-protocol>
+
 ## Tools
 
 - mise system installs for Docker images (`mise install --system`):

@@ -5,7 +5,7 @@ description: Every agent sbx-tools runs, and where it finds your skills, subagen
 
 `sbx-tools run AGENT`, and `sbx run AGENT` after
 [setup](/docs/install/#what-setup-does), takes any agent sbx ships and the
-two templates this project adds. Every agent but `shell` starts with your
+four templates this project adds. Every agent but `shell` starts with your
 own host config for that agent: its skills, subagents and MCP servers by
 default, its rules file with `--sync rules`. An agent gets its own config,
 never another agent's: Codex gets what is in `~/.codex` and
@@ -37,6 +37,8 @@ listed twice.
 | `shell` | sbx | none: a plain shell has no agent config | none | none | none |
 | `omp` | sbx-tools template | `~/.omp/agent/skills`, `~/.agents/skills` | `~/.omp/agent/agents` | `~/.omp/agent/mcp.json`, `mcpServers` (JSON) | always copied, with the rest of its config |
 | `agy` | sbx-tools template | `~/.gemini/skills`, `~/.gemini/config/skills`, `~/.agents/skills` | `~/.gemini/config/agents` | `~/.gemini/config/mcp_config.json`, `mcpServers` (JSON); `~/.gemini/antigravity/mcp_config.json`, `mcpServers` (JSON) | always copied, with the rest of its config |
+| `claude-acp` | sbx-tools image: Claude Code with its ACP adapter, copied in as for `claude` | `~/.claude/skills` | `~/.claude/agents` | `~/.claude.json`, `mcpServers` (JSON) | `~/.claude/CLAUDE.md`, as the side file `~/.claude/rules/sbx-tools-host.md` (not checked) |
+| `codex-acp` | sbx-tools image: Codex with its ACP adapter, copied in as for `codex` | `~/.agents/skills`, `~/.codex/skills` | `~/.codex/agents` | `~/.codex/config.toml`, `mcp_servers` (TOML) | `~/.codex/AGENTS.md`, as a marked block in `~/.codex/AGENTS.md` (not checked) |
 
 How far each path was checked:
 
@@ -57,6 +59,11 @@ How far each path was checked:
 - **omp and agy** are this project's templates. Their launcher has copied
   these folders since the first release; `~/.agents/skills` is new in
   1.20.
+- **claude-acp and codex-acp** are this project's images of Claude Code
+  and Codex with their [ACP](https://agentclientprotocol.com) adapters,
+  which delegation drives. They read the same paths as sbx's `claude` and
+  `codex`, and `sbx-tools run` copies the config in the same way; checked
+  with a real `sbx-tools run claude-acp` and `codex-acp` (1.23).
 
 The omp template also gets agy's config, since it ships both agents. omp
 and agy copy more than this table shows (models, hooks, commands,
@@ -79,6 +86,8 @@ every file.
 | `shell` | Not changed | No | `sbx run shell` stays plain sbx; `sbx-tools run shell` adds the mise kit and the token |
 | `omp` | Not used | Yes: omp's and agy's sign-ins | |
 | `agy` | Not used | Yes: agy's sign-ins | |
+| `claude-acp` | Made with `--skills off` when skills sync | Yes: your MCP servers with their headers | Signs in through sbx's `anthropic` binding, as sbx's claude does |
+| `codex-acp` | Made with `--skills off` when skills sync | No | Signs in through sbx's `openai` binding; sbx asks once to approve it for this image |
 
 **sbx's skills store** (`sbx skills import`) is one set of skills for every
 sandbox. For claude, codex, cursor and opencode, sbx mounts it read-only
@@ -89,9 +98,49 @@ over the agent's skills folder, so nothing else can be copied there. When
 with a log line. A sandbox made before sbx-tools 1.20 keeps the read-only
 mount: `sbx rm` it once to get your skills in.
 
-**`--with-credentials`** works for claude, omp and agy. For every other
+**`--with-credentials`** works for claude, claude-acp, omp and agy. For every other
 agent it is refused: sign in inside the sandbox, or store a key in `sbx`
 ([sign-in per agent](/docs/guides/delegation/#agents-that-do-the-task)).
+
+## Delegation
+
+Every sandbox `sbx-tools run` makes, for every agent but `shell`, gets its
+own [delegation server](/docs/guides/delegation/#how-its-set-up). Which
+agents were tested asking for a task through it (sbx-tools 1.22, sbx
+v0.56.0):
+
+- **claude:** end to end. A new `sbx-tools run claude` listed `delegate`;
+  asked in its chat to "ask omp to list the files", and headless
+  (`claude -p`) to ask copilot, it got the files of its own project folder
+  back.
+- **omp:** end to end, in a sandbox made with `--no-delegate` that got the
+  server on re-attach. Headless (`omp -p`), it asked claude and got its
+  project folder's files back.
+- **agy, codex, copilot, devin, kiro and opencode** load sbx's MCP gateway,
+  so they should get the tools; not tested as the asking agent yet.
+- **cursor, docker-agent and droid** get no gateway entry from sbx: they
+  can't ask.
+
+How each agent runs a delegated task (sbx-tools 1.24,
+[how it works](/docs/guides/delegation/#how-a-delegated-agent-runs)), and
+whether its chat takes questions from other agents (1.25,
+[Follow it in a chat](/docs/guides/delegation/#follow-it-in-a-chat)), and
+its live path with `--live` (1.26,
+[Live paths](/docs/guides/delegation/#live-paths-with---live)):
+
+| `agent` | ACP command | Runs over | Checked end to end | Chat | Live path (`--live`) |
+| --- | --- | --- | --- | --- | --- |
+| `omp` | `sbx-launch omp acp` | ACP | Answered, and answered a follow-up in the same session | Yes: a typed question arrives as one message, and omp answered with `answer_delegation` 5 times out of 5 | None: typed |
+| `agy` | `sbx-launch agy acp` | ACP | Answered, and answered a follow-up | Yes, as omp; agy asks before it calls an MCP tool even in auto mode, so pick "always allow" for `answer_delegation` | None: typed |
+| `claude` | `claude-agent-acp`, in a `claude-acp` sandbox | ACP | Answered, and answered a follow-up | Yes: asked copilot's chat and got its answer; answered copilot's question in its own chat | `claude --resume` into the background session the chat attaches to: answered, in sbx's image and in `claude-acp` |
+| `codex` | `codex-acp`, in a `codex-acp` sandbox | ACP | Session opened and the prompt reached ChatGPT; the test account's usage limit answered | Yes: a typed question arrives as one message; answering not checked (usage limit) | `codex queue` on the open thread: the question showed in the chat, in sbx's image and in `codex-acp`; answering not checked (usage limit) |
+| `copilot` | `copilot --acp --stdio` | ACP | Answered, and answered a follow-up | Yes: answered claude's questions in its chat and asked claude's chat; a question waited while the user typed, and arrived after they cleared the prompt | None: typed |
+| `cursor` | `cursor-agent acp` | headless | ACP answers `initialize`; not signed in | No: starts as before | None |
+| `devin` | `devin acp` | headless | Not signed in: prints a sign-in prompt instead of ACP | No: starts as before | None |
+| `docker-agent` | `docker-agent serve acp` | headless | ACP session opens; no model provider key | No: starts as before | None |
+| `droid` | `droid exec --output-format acp` | headless | ACP answers `initialize`; not signed in | No: starts as before | None |
+| `kiro` | `kiro-cli acp --trust-all-tools` | headless | ACP answers `initialize`; not signed in | No: starts as before | None |
+| `opencode` | `opencode acp` | headless | ACP session opens; no model provider key | Only with `--live` | `opencode run --session` on the newest session: the question showed in the chat; no model provider key to answer |
 
 ## A sandbox made without sbx-tools
 

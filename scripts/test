@@ -23,7 +23,7 @@ step() {
 shell_files() {
   local f
   while IFS= read -r f; do
-    head -n 1 "$f" | grep -qE '^#!.*\b(ba)?sh\b' && echo "$f"
+    grep -qE '^#!.*\b(ba)?sh\b' < <(head -n 1 "$f") && echo "$f"
   done < <(git ls-files --cached --others --exclude-standard -- install.sh scripts shared kits templates tests 2>/dev/null \
            || find install.sh scripts shared kits templates tests -type f)
 }
@@ -34,7 +34,7 @@ lint_shell() {
     case "$f" in
       templates/*/bin/*) continue ;;   # copies of shared/bin, checked there
     esac
-    if head -n 1 "$f" | grep -q 'bin/sh'; then shellcheck -s sh "$f" || rc=1
+    if grep -q 'bin/sh' < <(head -n 1 "$f"); then shellcheck -s sh "$f" || rc=1
     else shellcheck -x "$f" || rc=1; fi
   done < <(shell_files)
   return "$rc"

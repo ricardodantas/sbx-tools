@@ -1,0 +1,93 @@
+name: ACP watch
+
+# Keeps the claude-acp and codex-acp templates on every upstream release:
+# one pull request per new version, oldest first, merged by auto-merge once
+# CI passes (docs/delegation-plan.md DL23, docs/release-workflow.md). The
+# logic is scripts/acp-watch, tested by tests/acp-watch.test.sh.
+#
+# Polled, since GitHub can't subscribe to another repo's releases. A push
+# that changes a template (a bump merged) runs it again, so the next
+# version's PR opens right away. Needs the GitHub App (repo variable
+# ACP_WATCH_CLIENT_ID, secret ACP_WATCH_APP_KEY): pull requests made with
+# GITHUB_TOKEN would start no CI, and their merges no release. The repo
+# variable ACP_WATCH_PAUSED=1 pauses it.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Say what would change, open nothing
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - templates/claude-acp/**
+      - templates/codex-acp/**
+
+permissions: {}
+
+concurrency:
+  group: acp-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    if: vars.ACP_WATCH_CLIENT_ID != '' && vars.ACP_WATCH_PAUSED != '1'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      # One at a time: codex and codex-acp bump the same image, and the
+      # second must see the first's open PR.
+      max-parallel: 1
+      matrix:
+        source: [claude-agent-acp, codex, codex-acp]
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.ACP_WATCH_CLIENT_ID }}
+          private-key: ${{ secrets.ACP_WATCH_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+      - name: Check ${{ matrix.source }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SOURCE: ${{ matrix.source }}
+          ACP_WATCH_DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+        run: |
+          set -euo pipefail
+          git config user.name "sbx-tools acp-watch"
+          git config user.email "acp-watch@users.noreply.github.com"
+          scripts/acp-watch check "$SOURCE"
+
+  # One issue, "acp-watch failing", opened or commented on when a run
+  # fails and closed by the next good one.
+  report:
+    needs: watch
+    if: always() && vars.ACP_WATCH_CLIENT_ID != '' && vars.ACP_WATCH_PAUSED != '1'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.ACP_WATCH_CLIENT_ID }}
+          private-key: ${{ secrets.ACP_WATCH_APP_KEY }}
+          permission-issues: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RESULT: ${{ needs.watch.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: scripts/acp-watch report "$RESULT" "$RUN_URL"

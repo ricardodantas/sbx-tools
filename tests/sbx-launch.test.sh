@@ -16,9 +16,80 @@ setup() {
 # launch [ARGS...]: run sbx-launch with the test dirs.
 launch() {
   env -u ANTHROPIC_API_KEY -u ANTHROPIC_OAUTH_TOKEN -u SBX_CRED_ANTHROPIC_MODE -u SBX_LAUNCHED \
+    -u OPENAI_API_KEY -u SBX_CRED_OPENAI_MODE \
     SBX_LAUNCH_RUN="$T/run" SBX_BOOT_ID_FILE="$T/boot_id" HOME="$T/home" PATH="$T/bin:$PATH" SBX_AUTH_DIR="$T/store" SBX_HOST_AUTH="$T/hostauth" \
     SBX_AUTH_FILES="$T/auth-files" SBX_CONFIG_SYNC=fake-sync SBX_AGENT_ENV="$T/agent.env" SBX_AUTH_INTERVAL=1 SBX_ANTHROPIC_PROBE="${PROBE:-off}" \
+    SBX_OPENAI_PROBE="${OPENAI_PROBE:-off}" \
     "$SCRIPT" "$@"
+}
+
+# fake_agent NAME: an agent binary that does nothing, so sbx-launch sets
+# that agent up (the claude-acp and codex-acp templates).
+fake_agent() {
+  printf '#!/bin/sh\n' > "$T/bin/$1"; chmod +x "$T/bin/$1"
+}
+
+# The claude-acp template: a bound subscription becomes a credentials file
+# of the proxy's placeholders; first-run screens are skipped, the start
+# folder trusted, tools approved, and sbx's MCP gateway added.
+test_claude_gets_the_subscription_placeholder_and_gateway() {
+  setup; fake_agent claude
+  printf 'SBX_CRED_ANTHROPIC_MODE=oauth\n' > "$T/agent.env"
+  mkdir -p "$T/ws"
+  (cd "$T/ws" && MCP_GATEWAY_URL=http://gw/mcp launch true)
+  assert_eq "$(jq -r .claudeAiOauth.accessToken "$T/home/.claude/.credentials.json")" sk-ant-oat01-proxy-managed
+  assert_eq "$(stat -c %a "$T/home/.claude/.credentials.json" 2>/dev/null || stat -f %Lp "$T/home/.claude/.credentials.json")" 600
+  assert_eq "$(jq -r .hasCompletedOnboarding "$T/home/.claude.json")" true
+  assert_eq "$(jq -r --arg p "$(cd "$T/ws" && pwd)" '.projects[$p].hasTrustDialogAccepted' "$T/home/.claude.json")" true
+  assert_eq "$(jq -r '.mcpServers["sbx-gateway"].url' "$T/home/.claude.json")" http://gw/mcp
+  assert_eq "$(jq -r .permissions.defaultMode "$T/home/.claude/settings.json")" bypassPermissions
+}
+
+# An API key binding (agent.env's ANTHROPIC_API_KEY) or a sign-in of the
+# sandbox's own writes no placeholder file.
+test_claude_keeps_an_api_key_or_its_own_sign_in() {
+  setup; fake_agent claude
+  printf 'ANTHROPIC_API_KEY=proxy-managed\nSBX_CRED_ANTHROPIC_MODE=apikey\n' > "$T/agent.env"
+  launch sh -c 'echo "$ANTHROPIC_API_KEY" > "$0/seen"' "$T"
+  assert_eq "$(cat "$T/seen")" proxy-managed
+  assert_no_file "$T/home/.claude/.credentials.json"
+  printf 'SBX_CRED_ANTHROPIC_MODE=oauth\n' > "$T/agent.env"
+  mkdir -p "$T/store/.claude"; echo '{"claudeAiOauth":{"accessToken":"mine"}}' > "$T/store/.claude/.credentials.json"
+  launch true
+  [ ! -f "$T/home/.claude/.credentials.json" ] || assert_not_contains "$T/home/.claude/.credentials.json" proxy-managed
+}
+
+# The codex-acp template: a ChatGPT binding goes through the proxy's model
+# provider; the file stays valid TOML (keys before tables) and a second
+# start adds nothing.
+test_codex_gets_the_proxy_provider_trust_and_gateway() {
+  setup; fake_agent codex
+  printf 'SBX_CRED_OPENAI_MODE=oauth\n' > "$T/agent.env"
+  mkdir -p "$T/ws" "$T/home/.codex"
+  printf '[mcp_servers.ctx]\nurl = "https://x"\n' > "$T/home/.codex/config.toml"
+  (cd "$T/ws" && MCP_GATEWAY_URL=http://gw/mcp launch true)
+  (cd "$T/ws" && MCP_GATEWAY_URL=http://gw/mcp launch true)
+  cfg="$T/home/.codex/config.toml"
+  python3 - "$cfg" "$(cd "$T/ws" && pwd)" > "$T/parsed" <<'PY'
+import sys, tomllib
+c = tomllib.load(open(sys.argv[1], "rb"))
+print(c["model_provider"], c["approval_policy"], c["sandbox_mode"],
+      c["model_providers"]["sandboxd"]["experimental_bearer_token"],
+      c["projects"][sys.argv[2]]["trust_level"],
+      c["mcp_servers"]["sbx-gateway"]["url"], c["mcp_servers"]["ctx"]["url"])
+PY
+  assert_eq "$(cat "$T/parsed")" "sandboxd never danger-full-access oai-oat01-proxy-managed trusted http://gw/mcp https://x"
+  assert_eq "$(grep -c 'sbx-gateway' "$cfg")" 1
+  assert_eq "$(grep -c '^model_provider' "$cfg")" 1
+}
+
+# An OpenAI API key binding: codex reads OPENAI_API_KEY, no provider.
+test_codex_api_key_binding_uses_the_placeholder_key() {
+  setup; fake_agent codex
+  printf 'SBX_CRED_OPENAI_MODE=apikey\n' > "$T/agent.env"
+  launch sh -c 'echo "$OPENAI_API_KEY" > "$0/seen"' "$T"
+  assert_eq "$(cat "$T/seen")" proxy-managed
+  assert_not_contains "$T/home/.codex/config.toml" model_provider
 }
 
 fake_omp() {

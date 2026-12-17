@@ -51,7 +51,7 @@ expect("README.md", install.setupCommand, "setup command");
 // (b) the curl line is install.sh's own usage line
 const curl = install.routes.find((r) => r.id === "curl");
 expect("install.sh", `#   ${curl.base}`, "usage line for the curl route");
-// (c) the six index commands and the two delegation commands
+// (c) the six index commands and the delegation command
 for (const row of commandIndex.rows) expect("README.md", commandText(row), "command index row");
 for (const cmd of delegation.commands) expect("README.md", commandText(cmd), "delegation command");
 // (d) every MCP tool, as the server declares it

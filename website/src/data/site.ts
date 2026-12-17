@@ -151,16 +151,16 @@ export const secrets = {
 
 export const delegation = {
   heading: "Agents hand work to agents.",
-  intro: "One sandbox starts omp, agy, claude, codex or any other sbx agent in another and gets the answer back.",
+  intro: "Every sandbox sbx-tools makes can hand a task to omp, agy, claude, codex or any other sbx agent in a sandbox of its own and get the answer back. Nothing to set up: just ask.",
   commands: [
-    { base: "sbx mcp add sbx-tools --command sbx-tools", arg: "--args mcp,--allow-root,$HOME/dev" },
-    { base: "sbx run omp", arg: "--static-mcp sbx-tools" },
+    { base: "sbx run claude", arg: "# then: ask codex to review the changes here" },
   ],
   tools: [
     { name: "delegate", what: "Starts a task" },
     { name: "delegation_result", what: "Waits for the answer" },
     { name: "list_delegations", what: "Lists its sandboxes" },
     { name: "remove_delegation", what: "Removes one" },
+    { name: "answer_delegation", what: "Answers a question asked in your chat" },
   ],
 } as const satisfies { commands: readonly Command[]; tools: readonly { name: string; what: string }[] } & Record<string, unknown>;
 

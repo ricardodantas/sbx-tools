@@ -1,13 +1,14 @@
 # Releases and CI
 
-Four workflows, all in `.github/workflows/`:
+Five workflows, all in `.github/workflows/`:
 
 | Workflow | Runs on | Does |
 | --- | --- | --- |
-| [`ci.yml`](../.github/workflows/ci.yml) | pull requests that change `kits/`, `templates/` or `shared/` | checks, image builds, size budgets |
+| [`ci.yml`](../.github/workflows/ci.yml) | every pull request | checks, image builds, size budgets, the ACP smoke test; `ci-ok` sums them up |
 | [`release.yml`](../.github/workflows/release.yml) | push to `main` that changes `kits/` or `templates/` | releases each changed image with the next minor version |
 | [`cli-release.yml`](../.github/workflows/cli-release.yml) | push to `main` that changes `cli/` | tests the CLI; releases it when `cli/Cargo.toml` has a new version |
 | [`website.yml`](../.github/workflows/website.yml) | pull requests and pushes to `main` that change `website/`, `README.md`, `install.sh`, `sbxenv.yaml`, `cli/src/main.rs`, `run.rs`, `mcp.rs`, `init.rs`, `stage.rs` or `agents.rs` | builds and checks https://sbxtools.dev; deploys it to GitHub Pages from `main` |
+| [`acp-watch.yml`](../.github/workflows/acp-watch.yml) | hourly, by hand, and pushes to `main` that change `templates/claude-acp/` or `templates/codex-acp/` | opens one pull request per new upstream release of claude-agent-acp, Codex and codex-acp |
 
 Tags, GHCR pushes, the Homebrew tap and crates.io are written only by these
 workflows.
@@ -15,7 +16,9 @@ workflows.
 ## Images (`release.yml`)
 
 A push to `main` releases every image whose folder changed in that push:
-`kits/mise/` → `mise`, `templates/omp/` → `omp`, `templates/agy/` → `agy`.
+`kits/mise/` → `mise`, `templates/omp/` → `omp`, `templates/agy/` → `agy`,
+`templates/claude-acp/` → `claude-acp`, `templates/codex-acp/` →
+`codex-acp`.
 A `shared/` change reaches the templates through `scripts/sync-shared`, so it
 releases them too. The version is picked for you, always a **minor** bump
 from the image's newest `X.Y.Z` tag: `1.0.0` for the first release, then
@@ -23,7 +26,7 @@ from the image's newest `X.Y.Z` tag: `1.0.0` for the first release, then
 say), run it by hand; it bumps the same way:
 
 ```console
-$ gh workflow run release.yml -f image=omp     # or mise, agy, all
+$ gh workflow run release.yml -f image=omp     # or mise, agy, claude-acp, codex-acp, all
 ```
 
 ### What gets published
@@ -56,7 +59,10 @@ was an image release (no assets) it fell back to a stale version list.
 
 Written by the workflow: the image reference, digest and `sbx run` command,
 the compressed size per platform, and the commits since the image's previous
-tag that touched its folder or `shared/`.
+tag that touched its folder or `shared/`. For `claude-acp` and `codex-acp`,
+also the upstream versions inside: the adapter and Claude Agent SDK pins
+and `claude --version` from the built image, or the Codex pin with
+`codex --version` and the codex-acp tag and commit.
 
 Build args use the descriptor's arg names (`version`); the Dockerfile
 `buildArg` name (`KIT_VERSION`) is ignored. `scripts/image-size` reads the
@@ -145,14 +151,63 @@ answers 404 for (1.18.0, minutes after its release).
 
 ## CI (`ci.yml`)
 
-Runs on pull requests that change a kit, a template or `shared/`:
+Runs on every pull request. A first job, `changes`, reads the diff:
 
-- `scripts/test --no-sbx`: shellcheck, actionlint, the shared-copy check, the
+- `checks` (any change outside `docs/`, `website/` and Markdown files):
+  `scripts/test --no-sbx`: shellcheck, actionlint, the shared-copy check, the
   CLI checks and the shell tests. `sbx kit validate` needs a logged-in `sbx`,
   so it stays a local step (`scripts/test` without the flag).
-- Builds each image for both platforms into a throwaway local registry, which
-  also makes the kit frontend check each descriptor, then runs the size
-  check.
+- `build`, one job per changed image (every image when `shared/`,
+  `scripts/image-size` or `ci.yml` changed): builds it for both platforms
+  into a throwaway local registry, which also makes the kit frontend check
+  each descriptor, then runs the size check. For `claude-acp` and
+  `codex-acp` a smoke test runs the agent and its adapter with `--version`
+  on both platforms, with no network.
+- `ci-ok` always runs and fails when any job above failed or was
+  cancelled; a job skipped for want of changes passes. It is the check to
+  require on `main`: a required check that never reports (a path-filtered
+  workflow on a docs-only PR) would block the PR forever.
+
+## ACP watch (`acp-watch.yml`)
+
+Keeps `claude-acp` and `codex-acp` on every upstream release, one pull
+request per version ([delegation plan](delegation-plan.md), DL23). The
+logic is [`scripts/acp-watch`](../scripts/acp-watch), tested by
+`tests/acp-watch.test.sh`.
+
+| Source | Watches | Pins in |
+| --- | --- | --- |
+| `claude-agent-acp` | stable releases of `agentclientprotocol/claude-agent-acp` | `claude-acp.yaml`: `adapter_version`, both archive digests, `agent_sdk_version` (from upstream `package.json`) |
+| `codex` | stable `rust-v*` releases of `openai/codex` | `codex-acp.yaml`: `codex_version` and both package digests |
+| `codex-acp` | `v*` tags of `agentclientprotocol/codex-acp` | `codex-acp.yaml`: `adapter_version` and the tag's commit |
+
+Each run (hourly, by hand with an optional dry run, and after a bump
+merges) takes, per source, the oldest stable version newer than the pin
+that has no branch or PR yet. Drafts, prereleases and odd tags are skipped.
+It downloads the release assets, checks each against the release's
+`sha256` digest (never runs them), writes the new pins and opens the PR
+`acp-watch/<source>-<version>` with auto-merge on. While a bump PR for the
+same image is open it opens nothing else, so a burst of releases becomes
+one PR after another, each released before the next. Release assets that
+aren't attached yet are tried again next hour, and fail the run after 24
+hours. A digest or commit that doesn't look right fails the run
+before any file is written.
+
+- **Token.** A GitHub App installed on this repo only, with contents,
+  pull requests and issues write: the repo variable `ACP_WATCH_CLIENT_ID`
+  (the App's client ID) and the secret `ACP_WATCH_APP_KEY` (its private
+  key). PRs made with `GITHUB_TOKEN` would start no CI, and their merges no
+  release. Without the variable the workflow does nothing.
+- **Auto-merge.** The PR merges once `ci-ok` passes (build, size budget,
+  smoke test), so the repo needs auto-merge allowed and `ci-ok` required on
+  `main`. The merge is the App's push, which starts `release.yml`.
+- **Skip a version:** close its PR without merging; the next run opens the
+  next version.
+- **Pause:** set the repo variable `ACP_WATCH_PAUSED=1` (or disable the
+  workflow). **Roll back:** revert the bump commit; that releases the
+  previous adapter as the next image version.
+- **Failures** open (or comment on) one issue, "acp-watch failing"; the
+  next good run closes it.
 
 ## Website (`website.yml`)
 

@@ -98,7 +98,8 @@ sandbox. Other ways to install are [below](#install).
 | [`mise`](docs/kits/mise.md) | kit (mixin) | Adds [mise](https://mise.jdx.dev) and a small baked toolchain (node, pnpm, bun, python, uv, go, gh, ripgrep, fd, fzf, just) to any sandbox. Writes a `.mise.toml` into projects that have none, and installs what the project asks for. Extra tools install on first use into a cache shared across sandboxes. |
 | [`omp`](docs/templates/omp.md) | template (workload) | Runs [Oh My Pi](https://github.com/can1357/oh-my-pi) as the agent, with `agy` installed too. Brings in your host omp and agy config (MCP servers, skills, agents, settings), and uses the Claude subscription or Anthropic key stored in `sbx`. |
 | [`agy`](docs/templates/agy.md) | template (workload) | Runs the Google Antigravity CLI as the agent, with your host agy config brought in the same way. |
-| `sbx-tools` | CLI | Starts any sbx agent, and the `omp` and `agy` templates, with your host config ([supported agents](#supported-agents)), sets up your shell and `sbx` in one step, writes `sbxenv.yaml` files, and runs a host-side MCP server that lets agents hand tasks to each other. |
+| [`claude-acp`](docs/templates/claude-acp.md), [`codex-acp`](docs/templates/codex-acp.md) | templates (workload) | Claude Code and Codex with their ACP adapters, which delegation drives; kept on every upstream release by a watcher workflow. |
+| `sbx-tools` | CLI | Starts any sbx agent, and this project's templates, with your host config ([supported agents](#supported-agents)), sets up your shell and `sbx` in one step, writes `sbxenv.yaml` files, and runs a host-side MCP server that lets agents hand tasks to each other. |
 
 Here a *template* is a **workload kit** (it decides which agent starts) and a
 *kit* is a **mixin** (an overlay you add with `--kit`). Neither is
@@ -214,7 +215,8 @@ instead:
 3. **Keep MCP registrations current.** After an upgrade, the delegation
    server that `sbx` starts by a full path to an old version, such as
    mise's folder for that version, is registered again to run the new one,
-   with the same arguments; nothing else is touched. `--no-mcp-refresh`
+   with the same arguments, and a sandbox's own delegation registration
+   whose sandbox is gone is removed; nothing else is touched. `--no-mcp-refresh`
    skips this step. By
    hand: `sbx-tools mcp refresh` (`--dry-run` to preview).
 
@@ -257,8 +259,9 @@ command for any agent.
 - **sbx's own agents:** `claude`, `codex`, `copilot`, `cursor`, `devin`,
   `docker-agent`, `droid`, `kiro`, `opencode`, and `shell` (no agent, so
   nothing to bring).
-- **Templates from this repo:** `omp` (Oh My Pi, with agy installed too)
-  and `agy` (Google Antigravity).
+- **Templates from this repo:** `omp` (Oh My Pi, with agy installed too),
+  `agy` (Google Antigravity), and `claude-acp` and `codex-acp` (Claude Code
+  and Codex with their ACP adapters, for delegation).
 
 Where each one keeps its skills, subagents, MCP servers and rules, and
 which take `--with-credentials`:
@@ -267,7 +270,7 @@ which take `--with-credentials`:
 | Option | Effect |
 | --- | --- |
 | `--name NAME` | Use this sandbox name instead of `<agent>-<folder>` |
-| `--with-credentials` | Also hand over your host sign-ins (claude, omp and agy) |
+| `--with-credentials` | Also hand over your host sign-ins (claude, claude-acp, omp and agy) |
 | `--sync LIST` | Copy only these parts: `skills`, `agents`, `mcp`, `rules` (default `skills,agents,mcp`, or `SBX_TOOLS_SYNC`) |
 | `--no-sync` | Don't copy your host config |
 | `--no-mise` | Leave out the mise kit |
@@ -368,9 +371,22 @@ before the agent attaches, and `sbx env run` has no host step there. Use
 
 ### Hand tasks between sandboxes
 
-`sbx-tools mcp` is an MCP server that runs on the host. Register it with
-`sbx` once, and an agent in one sandbox can hand a task to another coding
-agent in another sandbox and get the answer back:
+An agent in a sandbox can hand a task to another coding agent in a sandbox
+of its own and get the answer back. Nothing to set up: every sandbox
+`sbx-tools run` (and so `sbx run AGENT`) makes can do it. Ask "ask codex
+to review the changes here" or "get a second opinion from claude"; the
+other agent works in the same project folder.
+
+```console
+$ sbx run claude # then: ask codex to review the changes here
+```
+
+`sbx-tools run` registers the delegation server, `sbx-tools mcp`, for each
+sandbox it makes (`sbx-tools-<sandbox>`, loaded with `--static-mcp`), and
+`sbx-tools setup` removes the registration once the sandbox is gone. Turn
+it off with `--no-delegate` or `SBX_TOOLS_DELEGATE=0`. For a sandbox made
+with plain sbx, or to give delegated agents more folders, register one
+shared server yourself:
 
 ```console
 $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
@@ -393,25 +409,53 @@ Which agents:
   omp asking. sbx adds the gateway to the MCP file of claude, codex,
   copilot, devin, kiro and opencode (see Docker's
   [MCP gateway docs](https://docs.docker.com/ai/sandboxes/mcp-gateway/));
-  not tested as the asking agent with sbx-tools yet. cursor, docker-agent
+  tested end to end with claude asking; the others not tested as the
+  asking agent yet. cursor, docker-agent
   and droid get none: load the server and check that the agent lists
   `delegate` among its tools.
 
-The agent gets four tools:
+The agent gets these tools (`answer_delegation` only on a sandbox's own
+server, the one `sbx-tools run` registers):
 
 | Tool | What it does |
 | --- | --- |
-| `delegate` | Start a task: agent, task, an optional `model`, and a workspace inside an `--allow-root` folder or an empty scratch folder. With `sandbox`, run it in one of your sandboxes allowed with `--allow-sandbox` |
+| `delegate` | Start a task: agent, task, an optional `model`, and a workspace (by default the caller's project folder; `scratch` for an empty one). Waits up to 30 seconds for the answer. With `sandbox`, run it in one of your sandboxes allowed with `--allow-sandbox`; with `follow_up`, continue a finished run in the same agent session |
 | `delegation_result` | Wait for the agent's final answer; while it is still working, return its latest output |
 | `list_delegations` | List the delegated sandboxes for folders this server allows, with their agent and workspace, and your allowed sandboxes |
 | `remove_delegation` | Remove a delegated sandbox this server created for a folder it allows; never one of yours |
+| `answer_delegation` | Answer a question another agent typed into this chat |
+
+**Follow it in a chat.** With `sbx run codex` open in a second terminal on
+the same project, "ask codex to ..." in claude shows up in that codex chat
+as a new message; codex answers there with `answer_delegation` and claude
+gets the answer. `sbx-tools run` runs `sbx run` on a pseudo-terminal it
+owns, so this works in any terminal on macOS and Linux, for omp, agy,
+claude, codex and copilot. It types only while you and the agent are
+quiet, only printable text, one question at a time; `--no-chat` (or
+`SBX_TOOLS_CHAT=0`) turns it off, and `--ask NAME` lets an agent ask a chat
+on another project. `--live` (claude, codex, opencode) hands the question
+to the agent's own way in (`claude --resume`, `codex queue`,
+`opencode run --session`) instead of typing it. On a Mac with Rex,
+`sbx run claude --rex` lets claude open a missing chat for you in a Rex
+tab (`mode: "chat"`); the server only ever opens tabs there, never types
+into or reads one. With no chat open, the task runs in a sandbox of its
+own, as below.
+
+omp, agy, claude, codex and copilot run over
+[ACP](https://agentclientprotocol.com) (claude and codex in this project's
+`claude-acp` and `codex-acp` sandboxes): the server opens a session in the
+sandbox, sends the task as a prompt, and returns the agent's last message;
+the run's log is a readable transcript, and a `follow_up` continues the
+session. The agent gets no access to your files through the server. The
+other agents run their headless command.
 
 By default, `delegate` creates a sandbox of its own for each agent and
 workspace pair (`dlg-<agent>-<folder>`), even when you name a sandbox in
 your prompt. It has no MCP servers, so it can't delegate further. A sandbox
 is only reused for the folder it was made for. The tools never run a host
-command and only touch sandboxes for folders the server allows. One server
-runs at most 4 tasks at once and keeps at most 12 sandboxes. Add `--rex` to
+command and only touch sandboxes for folders the server allows. The host
+runs at most 4 delegated tasks at once and keeps at most 12 delegated
+sandboxes. Add `--rex` to
 watch each run in a Rex pane: a tab named for the sandbox in a Rex session
 of its own, `sbx-tools`, opened without taking focus. That works with Rex
 for Mac. On Linux, Rex is only a server, so the pane shows only in a Rex app
@@ -435,7 +479,7 @@ The task runs with that sandbox's agent (from `sbx ls`), workspace, config,
 sign-ins and MCP servers; `sbx exec` starts it if it is stopped. The
 server never creates, stops or removes it. Because the sandbox keeps its
 MCP servers, the task can reach them, including `sbx-tools` itself (a
-loop). The server can't tell which sandbox calls it, so don't
+loop). The shared server can't tell which sandbox calls it, so don't
 allow the sandbox you delegate from.
 
 **Check the registration.** `sbx mcp ls` lists `sbx-tools` as `ready`, and

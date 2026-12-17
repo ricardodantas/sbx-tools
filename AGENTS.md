@@ -6,14 +6,17 @@ two workload templates, `omp` and `agy`, published to GHCR) and the
 
 ## Status and source of truth
 
-Built: the `mise` kit, the `omp` and `agy` templates, the `sbx-tools` CLI
+Built: the `mise` kit, the `omp`, `agy`, `claude-acp` and `codex-acp`
+templates, the `sbx-tools` CLI
 (`cli/`), CI and automatic releases. [docs/plan.md](docs/plan.md) holds the
 decisions (D1 to D13) and each phase's result; the code wins over any doc.
 Before changing something, read the design doc for the part you touch:
 
 - a kit or template: [docs/kits/mise.md](docs/kits/mise.md),
   [docs/templates/omp.md](docs/templates/omp.md),
-  [docs/templates/agy.md](docs/templates/agy.md)
+  [docs/templates/agy.md](docs/templates/agy.md),
+  [docs/templates/claude-acp.md](docs/templates/claude-acp.md),
+  [docs/templates/codex-acp.md](docs/templates/codex-acp.md)
 - anything that moves host config or credentials into a sandbox (allowlist
   in `cli/src/agents.rs`, `stage.rs`, `host_mcp.rs`, `shared/bin/`):
   [docs/config-sync.md](docs/config-sync.md). `agents::AGENTS` has one row
@@ -46,6 +49,14 @@ Before changing something, read the design doc for the part you touch:
   `--allow-sandbox` is only ever run in (`sbx exec`): never created,
   stopped or removed, and never written to the state file of sandboxes the
   server made
+- the terminal relay (`cli/src/chat.rs`: `sbx-tools run` owns the
+  pseudo-terminal of `sbx run`, so another agent's question can be typed
+  into an open chat) and the ask records (`cli/src/asks.rs`,
+  `answer_delegation`): [docs/delegation-plan.md](docs/delegation-plan.md),
+  Phases 5 and 6. The relay types only printable text, only while the
+  user and the agent are quiet; its socket stays on the host, never in a
+  folder `sbx-tools run` mounts. `tests/sbx-tools-chat.test.sh` runs it
+  with pipes (`SBX_TOOLS_CHAT_TEST=1`)
 - API keys and secrets for agents: sbx custom secrets
   (`sbx secret set-custom`), which keep each key on the host and give the
   sandbox a placeholder: [docs/secrets.md](docs/secrets.md), plan D13 and
@@ -133,7 +144,7 @@ between `sbx` releases.
 
 Size is a hard requirement. Every Dockerfile follows the rules in
 [docs/image-size.md](docs/image-size.md): mixin final stages `FROM scratch`,
-both templates on one base pinned by digest, agents as single downloaded and
+all templates on one base pinned by digest, agents as single downloaded and
 checksummed binaries, nothing baked that most sessions don't use. A PR that
 grows an image past its budget raises the budget in the same PR and gives the
 reason.
@@ -165,7 +176,12 @@ Leave tags, GHCR pushes, the tap and crates.io to the workflows.
   Bump that version in the change you want shipped. CLI releases are
   GitHub's "Latest" (`--latest`) and image releases never are: mise
   resolves `latest` through that marker
-- `ci.yml`: pull requests that change `kits/`, `templates/` or `shared/`.
+- `ci.yml`: every pull request; a `changes` job picks the checks and the
+  image builds to run, and `ci-ok` always reports (the required check).
+- `acp-watch.yml` (`scripts/acp-watch`): one PR per new upstream release
+  of claude-agent-acp, Codex and codex-acp, merged by auto-merge once
+  `ci-ok` passes, which releases the image. Bump those pins through it, not
+  by hand, unless it is paused (`ACP_WATCH_PAUSED=1`).
 - `website.yml`: builds the site on pull requests and pushes that change
   `website/` or a file its checks read (`README.md`, `install.sh`,
   `sbxenv.yaml`, `cli/src/main.rs`, `run.rs`, `mcp.rs`, `init.rs`,

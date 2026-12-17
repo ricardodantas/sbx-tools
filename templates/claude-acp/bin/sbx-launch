@@ -1,0 +1,345 @@
+#!/usr/bin/env bash
+# sbx-launch: the templates' entrypoint. `sbx-launch omp [ARGS...]`
+# Also what `omp` and `agy` on PATH run first (sbx-agent), so
+# `sbx exec SANDBOX omp ...` gets the same setup.
+#
+# 0. Exports the KEY=VALUE lines in SBX_AGENT_ENV (default /etc/sbx/agent.env).
+# 1. Runs sbx-config-sync, so host config is in place before the agent reads
+#    it (a lifecycle startup hook would race the agent).
+#    Then registers sbx's MCP gateway (MCP_GATEWAY_URL) with omp and agy.
+# 2. Restores sign-ins from the auth store, a host mount sbx keeps across
+#    sandboxes of the same template (/home/agent/.sbx-auth), or from
+#    /run/host-auth when the wrapper ran with --with-credentials.
+# 3. Runs the agent in the foreground (a TUI needs the terminal), saving
+#    sign-ins back to the store every SBX_AUTH_INTERVAL seconds and on exit.
+#
+# Files are copied, never symlinked: agents replace token files with
+# write-temp-then-rename, which would swap a symlink for a plain file.
+#
+# What to persist comes from SBX_AUTH_FILES (default /etc/sbx/auth-files):
+# one path relative to $HOME per line, or `@omp` for omp's credential store,
+# which lives in a SQLite database and moves with `omp auth export/import`.
+# Files holding a proxy-managed sentinel (sbx's own credential injection)
+# are not saved.
+#
+# Several launches can run at once (an `sbx exec ... omp` beside the
+# entrypoint's session). Steps 1 and 2, and every save, hold a lock
+# (flock, when installed), so they never run over each other. With
+# SBX_LAUNCH_SYNC=once (what sbx-agent sets) step 1's config sync is
+# skipped when one already ran since the sandbox started (same boot id).
+# The agent runs with SBX_LAUNCHED=1: a nested sbx-launch, or `omp`
+# through sbx-agent, then just runs the command.
+# `a && b || log` is used on purpose: log when any step fails.
+# shellcheck disable=SC2015
+set -uo pipefail
+
+[ $# -ge 1 ] || { echo "usage: sbx-launch AGENT [ARGS...]" >&2; exit 2; }
+
+# Already set up by an outer sbx-launch: no second setup or saver.
+[ -z "${SBX_LAUNCHED:-}" ] || exec "$@"
+export SBX_LAUNCHED=1
+
+store="${SBX_AUTH_DIR:-$HOME/.sbx-auth}"
+host_auth="${SBX_HOST_AUTH:-/run/host-auth}"
+list="${SBX_AUTH_FILES:-/etc/sbx/auth-files}"
+interval="${SBX_AUTH_INTERVAL:-30}"
+omp_every="${SBX_AUTH_OMP_EVERY:-10}"
+config_sync="${SBX_CONFIG_SYNC:-sbx-config-sync}"
+omp_marker="$HOME/.omp/agent/.sbx-auth-imported"
+run_dir="${SBX_LAUNCH_RUN:-/tmp/sbx-launch-$(id -u)}"
+boot_id_file="${SBX_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
+
+log() { printf 'sbx-launch: %s\n' "$*" >&2; }
+
+mkdir -p "$run_dir" 2>/dev/null && chmod 700 "$run_dir" 2>/dev/null
+
+# lock 8|9: hold $run_dir/lock on that fd until it is closed (`exec 9>&-`):
+# 9 for setup, 8 for saves. Without flock, or when the lock stays busy, it
+# goes on unlocked.
+lock() {
+  command -v flock >/dev/null 2>&1 || return 0
+  case "$1" in
+    8) exec 8>>"$run_dir/lock" ;;
+    9) exec 9>>"$run_dir/lock" ;;
+  esac 2>/dev/null || return 0
+  flock -w "${SBX_LOCK_WAIT:-120}" "$1" || log "lock still busy after ${SBX_LOCK_WAIT:-120}s; going on without it"
+}
+
+entries() { [ -f "$list" ] && grep -v '^[[:space:]]*\(#\|$\)' "$list"; }
+
+if [ -e "$list" ] && [ ! -r "$list" ]; then
+  log "cannot read $list; sign-ins will not be kept"
+fi
+
+# The newest of the candidate files that exist, or nothing.
+newest() {
+  local best="" f
+  for f in "$@"; do
+    [ -f "$f" ] || continue
+    if [ -z "$best" ] || [ "$f" -nt "$best" ]; then best="$f"; fi
+  done
+  printf '%s' "$best"
+}
+
+restore() {
+  local rel from target
+  while IFS= read -r rel; do
+    if [ "$rel" = "@omp" ]; then
+      from="$(newest "$host_auth/omp-auth.json" "$store/omp-auth.json")"
+      [ -n "$from" ] && command -v omp >/dev/null 2>&1 || continue
+      if [ ! -f "$omp_marker" ] || [ "$from" -nt "$omp_marker" ]; then
+        if omp auth import "$from" >/dev/null 2>&1 </dev/null 8>&- 9>&-; then
+          mkdir -p "$(dirname "$omp_marker")" && touch -r "$from" "$omp_marker"
+        else
+          log "omp auth import failed; sign in with: omp login"
+        fi
+      fi
+      continue
+    fi
+    from="$(newest "$host_auth/$rel" "$store/$rel")"
+    [ -n "$from" ] || continue
+    target="$HOME/$rel"
+    # A file sbx wrote with proxy-managed sentinels stays: sbx's own
+    # credential injection is in use for that agent.
+    grep -q 'proxy-managed' "$target" 2>/dev/null && continue
+    if [ ! -f "$target" ] || [ "$from" -nt "$target" ]; then
+      mkdir -p "$(dirname "$target")" && cp -p "$from" "$target" 8>&- 9>&- && chmod 600 "$target" \
+        || log "could not restore $rel"
+    fi
+  done < <(entries)
+}
+
+save_file() {
+  local rel="$1" target="$HOME/$1"
+  [ -f "$target" ] || return 0
+  grep -q 'proxy-managed' "$target" 2>/dev/null && return 0
+  cmp -s "$target" "$store/$rel" && return 0
+  mkdir -p "$(dirname "$store/$rel")" \
+    && cp -p "$target" "$store/$rel.tmp" 8>&- 9>&- && chmod 600 "$store/$rel.tmp" \
+    && mv "$store/$rel.tmp" "$store/$rel" \
+    || log "could not save $rel"
+}
+
+save_omp() {
+  command -v omp >/dev/null 2>&1 || return 0
+  local tmp="$store/omp-auth.json.tmp"
+  mkdir -p "$store"
+  if omp auth export > "$tmp" 2>/dev/null </dev/null 8>&- 9>&- && [ -s "$tmp" ] && ! cmp -s "$tmp" "$store/omp-auth.json"; then
+    chmod 600 "$tmp" && mv "$tmp" "$store/omp-auth.json"
+    mkdir -p "$(dirname "$omp_marker")" && touch -r "$store/omp-auth.json" "$omp_marker"
+  fi
+  rm -f "$tmp"
+}
+
+# save [with-omp]
+save() {
+  local rel
+  lock 8
+  while IFS= read -r rel; do
+    if [ "$rel" = "@omp" ]; then
+      [ "${1:-}" = with-omp ] && save_omp
+    else
+      save_file "$rel"
+    fi
+  done < <(entries)
+  exec 8>&-
+}
+
+# KEY=VALUE lines the template's install hooks wrote (e.g. the sbx
+# credential placeholder an agent should use). A value already set wins.
+agent_env="${SBX_AGENT_ENV:-/etc/sbx/agent.env}"
+if [ -f "$agent_env" ]; then
+  while IFS='=' read -r key value; do
+    case "$key" in ''|\#*) continue ;; esac
+    [ -n "${!key+x}" ] || export "$key=$value"
+  done < "$agent_env"
+fi
+
+# sbx tells a third-party template SBX_CRED_ANTHROPIC_MODE=none even when the
+# user has approved the anthropic binding, so ask the proxy: a request with
+# the subscription placeholder that comes back 200 means sbx swaps in the
+# real token. Without a binding the agent starts with no key (/login still
+# works). SBX_ANTHROPIC_PROBE=off skips the check.
+anthropic_proxied() {
+  [ "${SBX_ANTHROPIC_PROBE:-on}" != off ] && command -v curl >/dev/null 2>&1 || return 1
+  local code
+  code="$(curl -s -o /dev/null -m 5 -w '%{http_code}' \
+    -H 'Authorization: Bearer sk-ant-oat01-proxy-managed' \
+    -H 'anthropic-version: 2023-06-01' -H 'anthropic-beta: oauth-2025-04-20' \
+    https://api.anthropic.com/v1/models 2>/dev/null </dev/null 8>&- 9>&-)" || code=""
+  [ "$code" = 200 ]
+}
+if [ "${SBX_CRED_ANTHROPIC_MODE:-none}" = none ] \
+  && [ -z "${ANTHROPIC_OAUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}" ] \
+  && command -v omp >/dev/null 2>&1 && anthropic_proxied; then
+  export ANTHROPIC_OAUTH_TOKEN=sk-ant-oat01-proxy-managed
+fi
+
+# Claude Code (the claude-acp template) signs in the way sbx's own claude
+# image does: a credentials file holding the proxy's placeholders, which the
+# proxy swaps for the real tokens (refreshes included). Written when the host
+# has a subscription bound and the sandbox has no sign-in of its own; an API
+# key binding comes from agent.env (ANTHROPIC_API_KEY) instead. Then the
+# first-run screens are skipped, `/` and the folder it starts in are trusted
+# (as sbx's claude marks them) and, as in sbx's claude, tools run without
+# asking (the sandbox is the boundary) unless settings.json says otherwise.
+claude_creds="$HOME/.claude/.credentials.json"
+if command -v claude >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+  mkdir -p "$HOME/.claude"
+  if [ -z "${ANTHROPIC_API_KEY:-}" ] && ! [ -s "$claude_creds" ] \
+    && ! [ -s "$store/.claude/.credentials.json" ] && ! [ -s "$host_auth/.claude/.credentials.json" ] \
+    && { case "${SBX_CRED_ANTHROPIC_MODE:-none}" in *[Oo][Aa]uth*) true ;; *) false ;; esac || anthropic_proxied; }; then
+    (umask 077 && jq -n '{claudeAiOauth: {accessToken: "sk-ant-oat01-proxy-managed",
+      refreshToken: "sk-ant-ort01-proxy-managed", expiresAt: 4102444800000,
+      scopes: ["user:inference", "user:profile", "user:sessions:claude_code", "user:mcp_servers"]}}' \
+      > "$claude_creds") </dev/null 8>&- 9>&- || log "could not write $claude_creds"
+  fi
+  f="$HOME/.claude.json"
+  [ -s "$f" ] || echo '{}' > "$f"
+  tmp="$(mktemp </dev/null 8>&- 9>&-)"
+  jq --arg cwd "$PWD" '.hasCompletedOnboarding = true
+    | .projects["/"].hasTrustDialogAccepted = true
+    | .projects[$cwd].hasTrustDialogAccepted = true' "$f" > "$tmp" \
+    </dev/null 8>&- 9>&- && cat "$tmp" > "$f"
+  rm -f "$tmp"
+  [ -e "$HOME/.claude/settings.json" ] \
+    || echo '{"permissions":{"defaultMode":"bypassPermissions"},"skipDangerousModePermissionPrompt":true}' \
+      > "$HOME/.claude/settings.json"
+fi
+
+# Codex (the codex-acp template) is set up the way sbx's own codex image
+# sets it up: a ChatGPT sign-in goes through a model provider that sends the
+# proxy's placeholder to chatgpt.com (the proxy swaps in the real token), an
+# API key binding through OPENAI_API_KEY=proxy-managed. Neither is written
+# when the sandbox has a sign-in of its own (~/.codex/auth.json). Tools run
+# without asking and the start folder is trusted (the sandbox is the
+# boundary), unless config.toml already says otherwise. Top-level keys go
+# first in the file, tables last, so the TOML stays valid.
+openai_proxied() {
+  [ "${SBX_OPENAI_PROBE:-on}" != off ] && command -v curl >/dev/null 2>&1 || return 1
+  local code
+  code="$(curl -s -o /dev/null -m 5 -w '%{http_code}' \
+    -H 'Authorization: Bearer oai-oat01-proxy-managed' \
+    https://chatgpt.com/backend-api/codex/models 2>/dev/null </dev/null 8>&- 9>&-)" || code=""
+  [ "$code" = 200 ]
+}
+codex_cfg="$HOME/.codex/config.toml"
+if command -v codex >/dev/null 2>&1; then
+  mkdir -p "$HOME/.codex" && touch "$codex_cfg"
+  head_keys="" tail_tables=""
+  if ! grep -q '^[[:space:]]*model_provider[[:space:]]*=' "$codex_cfg" \
+    && ! [ -s "$HOME/.codex/auth.json" ] && ! [ -s "$store/.codex/auth.json" ] \
+    && ! [ -s "$host_auth/.codex/auth.json" ]; then
+    case "${SBX_CRED_OPENAI_MODE:-none}" in
+      *[Oo][Aa]uth*) codex_oauth=1 ;;
+      none|"") if openai_proxied; then codex_oauth=1; else codex_oauth=""; fi ;;
+      *) codex_oauth=""; export OPENAI_API_KEY="${OPENAI_API_KEY:-proxy-managed}" ;;
+    esac
+    if [ -n "$codex_oauth" ]; then
+      head_keys='forced_login_method = "api"
+model_provider = "sandboxd"'
+      tail_tables='[model_providers.sandboxd]
+name = "Sandbox Proxy"
+base_url = "https://chatgpt.com/backend-api/codex"
+experimental_bearer_token = "oai-oat01-proxy-managed"
+requires_openai_auth = false'
+    fi
+  fi
+  grep -q '^[[:space:]]*approval_policy[[:space:]]*=' "$codex_cfg" \
+    || head_keys="approval_policy = \"never\"${head_keys:+
+$head_keys}"
+  grep -q '^[[:space:]]*sandbox_mode[[:space:]]*=' "$codex_cfg" \
+    || head_keys="sandbox_mode = \"danger-full-access\"${head_keys:+
+$head_keys}"
+  project="[projects.$(jq -cn --arg p "$PWD" '$p')]"
+  grep -qxF "$project" "$codex_cfg" \
+    || tail_tables="${tail_tables:+$tail_tables
+
+}$project
+trust_level = \"trusted\""
+  if [ -n "$head_keys$tail_tables" ]; then
+    tmp="$(mktemp </dev/null 8>&- 9>&-)"
+    { [ -z "$head_keys" ] || printf '%s\n' "$head_keys"
+      cat "$codex_cfg"
+      [ -z "$tail_tables" ] || printf '\n%s\n' "$tail_tables"
+    } > "$tmp" && cat "$tmp" > "$codex_cfg" || log "could not set up $codex_cfg"
+    rm -f "$tmp"
+  fi
+fi
+
+# Held until sign-ins are restored. Children in steps 1 to 4 (and in
+# saves) run with the lock fds closed, so one that leaves a process behind
+# can't keep the lock, and with stdin from /dev/null, so input piped into
+# `sbx exec -i NAME omp` reaches the agent.
+lock 9
+
+# Exit 3: no staging folder (the sandbox was made without the mount).
+# The boot id of the last good sync goes in $run_dir/synced.
+boot="$(cat "$boot_id_file" 2>/dev/null)" || boot=""
+if [ "${SBX_LAUNCH_SYNC:-always}" = once ] && [ -n "$boot" ] \
+  && [ "$(cat "$run_dir/synced" 2>/dev/null)" = "$boot" ]; then
+  :
+elif command -v "$config_sync" >/dev/null 2>&1; then
+  "$config_sync" </dev/null 8>&- 9>&-; sync_rc=$?
+  if [ "$sync_rc" = 0 ] || [ "$sync_rc" = 3 ]; then
+    [ -z "$boot" ] || printf '%s\n' "$boot" > "$run_dir/synced" 2>/dev/null
+  else
+    log "config sync failed; starting with the sandbox's own config"
+  fi
+fi
+
+# Register sbx's MCP gateway (MCP_GATEWAY_URL, set in every sandbox) with
+# the agents here, so MCP servers registered on the host with `sbx mcp add`
+# reach them. An entry of the same name from the host config wins.
+add_gateway() {
+  local file="$1" entry="$2" tmp
+  mkdir -p "$(dirname "$file")" || return 0
+  [ -s "$file" ] || echo '{}' > "$file"
+  tmp="$(mktemp </dev/null 8>&- 9>&-)"
+  if jq --argjson e "$entry" '.mcpServers = ({"sbx-gateway": $e} + (.mcpServers // {}))' "$file" > "$tmp" </dev/null 8>&- 9>&-; then
+    cat "$tmp" > "$file"
+  else
+    log "could not add the sbx MCP gateway to $file"
+  fi
+  rm -f "$tmp"
+}
+if [ -n "${MCP_GATEWAY_URL:-}" ] && command -v jq >/dev/null 2>&1; then
+  url="$(jq -cn --arg u "$MCP_GATEWAY_URL" '$u')"
+  # Only for agents installed here; agy has no config folder until first use.
+  command -v omp >/dev/null 2>&1 \
+    && add_gateway "$HOME/.omp/agent/mcp.json" "{\"type\":\"http\",\"url\":$url}"
+  command -v agy >/dev/null 2>&1 \
+    && add_gateway "$HOME/.gemini/config/mcp_config.json" "{\"serverUrl\":$url}"
+  command -v claude >/dev/null 2>&1 \
+    && add_gateway "$HOME/.claude.json" "{\"type\":\"http\",\"url\":$url}"
+  if command -v codex >/dev/null 2>&1 && ! grep -q '^\[mcp_servers\.sbx-gateway\]' "$codex_cfg" 2>/dev/null; then
+    printf '\n[mcp_servers.sbx-gateway]\nurl = %s\n' "$url" >> "$codex_cfg" \
+      || log "could not add the sbx MCP gateway to $codex_cfg"
+  fi
+fi
+
+if [ -z "$(entries)" ]; then
+  exec 9>&-
+  exec "$@"
+fi
+
+mkdir -p "$store" 2>/dev/null && chmod 700 "$store" 2>/dev/null
+restore
+exec 9>&-
+
+(
+  tick=0
+  while sleep "$interval"; do
+    tick=$((tick + 1))
+    if [ $((tick % omp_every)) -eq 0 ]; then save with-omp; else save; fi
+  done
+) &
+saver=$!
+
+"$@"
+rc=$?
+
+kill "$saver" 2>/dev/null
+wait "$saver" 2>/dev/null
+save with-omp
+exit "$rc"

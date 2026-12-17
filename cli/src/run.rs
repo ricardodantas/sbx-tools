@@ -10,6 +10,7 @@
 //! on a command line or in any output.
 
 use crate::agents::{self, Agent, Credentials, Entry, Mcp, Parts};
+use crate::delegation_reg;
 use crate::host_mcp;
 use crate::stage;
 use anyhow::{Context, Result, bail};
@@ -26,15 +27,16 @@ pub fn sbx_bin() -> String {
 }
 
 /// The kit `sbx create` gets for TEMPLATE: this repo's published image for
-/// omp, agy and mise, else sbx's own agent of that name. `SBX_<NAME>_KIT`
-/// (upper case, `-` as `_`) overrides either.
+/// its templates and mise, else sbx's own agent of that name.
+/// `SBX_<NAME>_KIT` (upper case, `-` as `_`) overrides either.
 pub fn kit_ref(template: &str) -> String {
     let var = format!("SBX_{}_KIT", template.to_uppercase().replace('-', "_"));
-    std::env::var(var).unwrap_or_else(|_| match template {
-        "omp" | "agy" | "mise" => {
+    std::env::var(var).unwrap_or_else(|_| {
+        if template == "mise" || stage::TEMPLATES.contains(&template) {
             format!("ghcr.io/ricardodantas/sbx-tools/{template}:{KITS_VERSION}")
+        } else {
+            template.into()
         }
-        builtin => builtin.into(),
     })
 }
 
@@ -176,6 +178,20 @@ pub struct RunArgs {
     /// default.
     pub sync: Option<Parts>,
     pub no_mise: bool,
+    /// `--no-delegate`: no `sbx-tools-<sandbox>` registration (DL3).
+    pub no_delegate: bool,
+    /// `--no-chat`: start `sbx run` as before, without the terminal relay
+    /// (DL6).
+    pub no_chat: bool,
+    /// `--rex`: this sandbox's delegation server shows runs in Rex panes and
+    /// may open a chat for the user in a Rex tab (DL11).
+    pub rex: bool,
+    /// `--live` (or `SBX_TOOLS_LIVE=1`): start the agent so a question
+    /// reaches this chat through the agent's own mechanism (DL22).
+    pub live: bool,
+    /// `--ask NAME`: another sandbox's open chat (or the sandbox itself)
+    /// this sandbox's agent may ask, besides those on its own project (DL8).
+    pub ask: Vec<String>,
     pub dry_run: bool,
     pub name: Option<String>,
     pub create_flags: Vec<String>,
@@ -203,6 +219,16 @@ fn parse(args: &[String]) -> Result<RunArgs> {
                 r.sync = Some(Parts::parse(args.get(i).context("--sync needs a value")?)?);
             }
             "--no-mise" => r.no_mise = true,
+            "--no-delegate" => r.no_delegate = true,
+            "--no-chat" => r.no_chat = true,
+            "--live" => r.live = true,
+            "--rex" => r.rex = true,
+            "--ask" => {
+                i += 1;
+                r.ask
+                    .push(args.get(i).context("--ask needs a sandbox name")?.clone());
+            }
+            _ if a.starts_with("--ask=") => r.ask.push(a["--ask=".len()..].to_string()),
             "--no-op-token" => crate::log(NO_OP_TOKEN_NOTE),
             "--dry-run" => r.dry_run = true,
             "--name" => {
@@ -234,6 +260,11 @@ fn parse(args: &[String]) -> Result<RunArgs> {
     if r.paths.is_empty() {
         r.paths.push(".".into());
     }
+    if std::env::var("SBX_TOOLS_LIVE").is_ok_and(|v| v.trim() == "1") {
+        r.live = true;
+    }
+    r.ask = crate::mcp::allowed_sandbox_names(&r.ask)
+        .map_err(|e| anyhow::anyhow!("{}", format!("{e:#}").replace("--allow-sandbox", "--ask")))?;
     Ok(r)
 }
 
@@ -707,6 +738,17 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
         }
         let mut cmd = vec![sbx.clone(), "create".into(), "--name".into(), name.clone()];
         cmd.extend(r.create_flags.iter().cloned());
+        // The sandbox's own delegation server, after the user's own
+        // static MCP set (DL1). Registered first: sbx create checks names.
+        if delegation_reg::skipped(template, r).is_none()
+            && delegation_reg::ensure_registered(
+                &name,
+                &delegation_reg::extra_args(&r.ask, r.rex),
+                r.dry_run,
+            )?
+        {
+            cmd.extend(delegation_reg::create_flags(&name));
+        }
         // sbx mounts its skills store read-only over these agents' skills
         // folder; off, the folder takes the host's skills (decision 9).
         if parts.skills
@@ -780,17 +822,98 @@ pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
     {
         crate::log(&note);
     }
+    // A sandbox made before delegation was on by default gets it now.
+    if existed
+        && !r.dry_run
+        && delegation_reg::skipped(template, &r).is_none()
+        && let Err(e) =
+            delegation_reg::ensure_loaded(&name, &delegation_reg::extra_args(&r.ask, r.rex))
+    {
+        crate::log(&format!("delegation: could not check {name}: {e:#}"));
+    }
     sync_into(&name, template, &r)?;
+    // A chat's agent answers questions with its own server's
+    // answer_delegation.
+    let answers = delegation_reg::skipped(template, &r).is_none();
     let sbx = sbx_bin();
 
-    let mut cmd = vec![sbx.clone(), "run".into(), "--name".into(), name];
-    if let Some(agent_args) = r.agent_args.filter(|a| !a.is_empty()) {
+    let live = match (r.live, crate::live::path_for(template)) {
+        (false, _) => None,
+        (true, None) => {
+            crate::log(&format!(
+                "--live: {template} has no live path; questions from other agents are typed into its chat"
+            ));
+            None
+        }
+        (true, Some(_)) if r.no_chat || !crate::chat::wanted(false) => {
+            crate::log("--live needs the chat (a terminal, without --no-chat); starting as usual");
+            None
+        }
+        (true, Some(p)) => Some(p),
+    };
+    let mut cmd = vec![sbx.clone(), "run".into(), "--name".into(), name.clone()];
+    let agent_args = r.agent_args.clone().filter(|a| !a.is_empty());
+    let mut session = None;
+    let chat_agent = crate::mcp::chat_agent(template).or(live.map(|(a, _)| a));
+    let relay = !r.dry_run && chat_agent.is_some() && crate::chat::wanted(r.no_chat);
+    let workspace = if relay {
+        crate::mcp::primary_workspace(&name)
+    } else {
+        None
+    };
+    if let Some((_, "claude")) = live
+        && !r.dry_run
+    {
+        // The chat attaches to a background session, so a message can join
+        // it with `claude --resume` (P17).
+        match workspace
+            .as_deref()
+            .context("sbx doesn't say which workspace the sandbox has")
+            .and_then(|ws| crate::live::claude_start(&name, ws))
+        {
+            Ok((short, id)) => {
+                if agent_args.is_some() {
+                    crate::log(
+                        "--live: claude attaches to its background session, so the arguments after -- are left out",
+                    );
+                }
+                cmd.extend(["--".into(), "attach".into(), short]);
+                session = Some(id);
+            }
+            Err(e) => {
+                crate::log(&format!(
+                    "--live: could not start claude's background session ({e:#}); questions are typed into the chat instead"
+                ));
+            }
+        }
+    }
+    if session.is_none()
+        && let Some(agent_args) = agent_args
+    {
         cmd.push("--".into());
         cmd.extend(agent_args);
     }
     if r.dry_run {
         run_cmd(true, &cmd, false)?;
         return Ok(());
+    }
+    // The terminal relay (DL6): the chat can take questions from other
+    // agents; with --live, through the agent's own path first.
+    let path = match live {
+        Some((_, "claude")) if session.is_none() => "relay",
+        Some((_, p)) => p,
+        None => "relay",
+    };
+    if relay && let Some(agent) = chat_agent {
+        let info = crate::chat::Info {
+            agent,
+            workspace: workspace.as_deref(),
+            answers,
+            path,
+            session: session.as_deref(),
+        };
+        let code = crate::chat::run(&name, &info, &cmd)?;
+        std::process::exit(code);
     }
     let err = Command::new(&cmd[0]).args(&cmd[1..]).exec();
     Err(err).with_context(|| format!("cannot run {sbx}"))

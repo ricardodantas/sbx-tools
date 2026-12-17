@@ -1,0 +1,291 @@
+#!/usr/bin/env bash
+# acp-watch: keep the claude-acp and codex-acp templates on every upstream
+# release, one pull request per version (docs/delegation-plan.md, DL23).
+#
+#   scripts/acp-watch check SOURCE        SOURCE: claude-agent-acp, codex or codex-acp
+#   scripts/acp-watch report RESULT URL   RESULT: the watch job's result
+#
+# check takes the oldest stable upstream version newer than the template's
+# pin that has no branch or pull request yet, and opens a PR that pins it
+# (version and digests, or the tag's commit). Nothing while a bump PR for the
+# same image is open; a closed PR skips its version. Release assets that
+# aren't attached yet give no PR until 24 hours after the release, then a
+# failure. Downloads are checked against their digests and deleted; nothing
+# from upstream is run here.
+#
+# report opens or comments on the issue "acp-watch failing" when RESULT isn't
+# success, and closes it when it is.
+#
+# Needs gh (GH_TOKEN), git, jq and curl, run from the repo root.
+# ACP_WATCH_PAUSED=1 opens no PR and enables no auto-merge;
+# ACP_WATCH_DRY_RUN=1 says what it would do and writes nothing.
+set -euo pipefail
+
+ISSUE_TITLE="acp-watch failing"
+VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
+DIGEST_RE='^sha256:[0-9a-f]{64}$'
+COMMIT_RE='^[0-9a-f]{40}$'
+
+TMPD=""
+trap '[ -z "$TMPD" ] || rm -rf "$TMPD"' EXIT
+
+die() { echo "::error::acp-watch: $*" >&2; exit 1; }
+note() { echo "::notice::acp-watch: $*"; }
+
+# The watched sources. ASSETS: "descriptor-arg=asset-name" pairs, a fixed list.
+source_def() {
+  case "$1" in
+    claude-agent-acp)
+      REPO=agentclientprotocol/claude-agent-acp KIND=release PREFIX=v IMAGE=claude-acp
+      FILE=templates/claude-acp/claude-acp.yaml VERSION_ARG=adapter_version COMMIT_ARG=""
+      ASSETS="adapter_sha256_amd64=claude-agent-acp-linux-x64.tar.gz adapter_sha256_arm64=claude-agent-acp-linux-arm64.tar.gz" ;;
+    codex)
+      REPO=openai/codex KIND=release PREFIX=rust-v IMAGE=codex-acp
+      FILE=templates/codex-acp/codex-acp.yaml VERSION_ARG=codex_version COMMIT_ARG=""
+      ASSETS="codex_sha256_amd64=codex-package-x86_64-unknown-linux-musl.tar.gz codex_sha256_arm64=codex-package-aarch64-unknown-linux-musl.tar.gz" ;;
+    codex-acp)
+      REPO=agentclientprotocol/codex-acp KIND=tag PREFIX=v IMAGE=codex-acp
+      FILE=templates/codex-acp/codex-acp.yaml VERSION_ARG=adapter_version COMMIT_ARG=adapter_commit
+      ASSETS="" ;;
+    *) die "unknown source '$1' (claude-agent-acp, codex or codex-acp)" ;;
+  esac
+}
+
+# The sources whose bumps edit IMAGE: one open PR among them blocks the rest.
+image_sources() {
+  case "$1" in
+    claude-acp) echo claude-agent-acp ;;
+    codex-acp) echo "codex codex-acp" ;;
+  esac
+}
+
+# A version as a fixed-width key, so versions sort and compare as strings.
+ver_key() {
+  local a b c
+  IFS=. read -r a b c <<< "$1"
+  printf '%09d%09d%09d' "$((10#$a))" "$((10#$b))" "$((10#$c))"
+}
+
+# arg_default FILE ARG: the `default:` of descriptor arg ARG.
+arg_default() {
+  awk -v a="  $2:" '
+    $0 == a { f = 1; next }
+    f && /^    default:/ { sub(/^    default: */, ""); gsub(/"/, ""); print; exit }
+    f && /^  [^ ]/ { exit }' "$1"
+}
+
+# set_arg FILE ARG VALUE: set the `default:` of descriptor arg ARG.
+set_arg() {
+  local tmp
+  tmp="$(mktemp)"
+  awk -v a="  $2:" -v v="$3" '
+    $0 == a { f = 1 }
+    f && /^    default:/ { sub(/default: .*/, "default: \"" v "\""); f = 0 }
+    { print }' "$1" > "$tmp"
+  cat "$tmp" > "$1"
+  rm -f "$tmp"
+  [ "$(arg_default "$1" "$2")" = "$3" ] || die "could not set $2 in $1"
+}
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+
+now() { echo "${ACP_WATCH_NOW:-$(date +%s)}"; }
+
+# gh api, tried three times: GitHub answers a large release list with an
+# occasional 504.
+api() {
+  local i
+  for i in 1 2 3; do
+    gh api "$@" && return 0
+    [ "$i" = 3 ] || sleep "$(( i * ${ACP_WATCH_RETRY_WAIT:-10} ))"
+  done
+  return 1
+}
+
+RELEASES_PAGE=50
+
+# The stable versions in a JSON-lines file of {tag, ...}, as "key line".
+stable_versions() {
+  local line v
+  jq -c --arg p "$PREFIX" '
+    select((.draft // false) | not) | select((.prerelease // false) | not)
+    | select(.tag | startswith($p)) | . + {version: (.tag | ltrimstr($p))}' "$1" \
+  | while IFS= read -r line; do
+      v="$(jq -r .version <<< "$line")"
+      # Prerelease suffixes and anything odd fail the pattern: not a candidate.
+      [[ "$v" =~ $VERSION_RE ]] || continue
+      printf '%s %s\n' "$(ver_key "$v")" "$line"
+    done
+}
+
+# Upstream versions newer than the pin, oldest first, as JSON lines:
+# {version, tag, published, assets: {name: digest}} or {version, tag, commit}.
+# Releases come newest first, so paging stops at the first page that
+# reaches the pin.
+candidates() {
+  local pin="$1" key raw page_file page=1 n oldest
+  key="$(ver_key "$pin")"
+  raw="$(mktemp)"; page_file="$(mktemp)"
+  if [ "$KIND" = release ]; then
+    while :; do
+      api "repos/$REPO/releases?per_page=$RELEASES_PAGE&page=$page" \
+        --jq '.[] | {tag: .tag_name, draft, prerelease, published: .published_at,
+                     assets: (.assets | map({key: .name, value: (.digest // "")}) | from_entries)}' \
+        > "$page_file" || die "cannot read the releases of $REPO"
+      cat "$page_file" >> "$raw"
+      n="$(jq -s length "$page_file")"
+      oldest="$(stable_versions "$page_file" | sort | head -n 1 | cut -d' ' -f1)"
+      if [ "$n" -lt "$RELEASES_PAGE" ] || { [ -n "$oldest" ] && ! [[ "$oldest" > "$key" ]]; } \
+        || [ "$page" -ge 20 ]; then
+        break
+      fi
+      page=$((page + 1))
+    done
+  else
+    api --paginate "repos/$REPO/tags?per_page=100" \
+      --jq '.[] | {tag: .name, commit: .commit.sha}' > "$raw" || die "cannot read the tags of $REPO"
+  fi
+  # Compared as strings: as numbers, awk rounds 27-digit keys and loses the
+  # patch number of a 2.x version.
+  stable_versions "$raw" | awk -v k="$key" '($1 "") > (k "")' | sort -u -k1,1 | cut -d' ' -f2-
+  rm -f "$raw" "$page_file"
+}
+
+check() {
+  source_def "$1"
+  local src="$1" pin prs open blockers s c v tag branch
+  [ -f "$FILE" ] || die "no $FILE here; run from the repo root"
+  if [ "${ACP_WATCH_PAUSED:-}" = 1 ]; then note "paused (ACP_WATCH_PAUSED=1)"; return 0; fi
+  pin="$(arg_default "$FILE" "$VERSION_ARG")"
+  [[ "$pin" =~ $VERSION_RE ]] || die "$FILE: $VERSION_ARG '$pin' is not a version"
+
+  prs="$(gh pr list --state all --limit 500 --json headRefName,state \
+    --jq '.[] | [.headRefName, .state] | @tsv')"
+  blockers=""
+  for s in $(image_sources "$IMAGE"); do blockers+="${blockers:+|}$s"; done
+  open="$(awk -F'\t' -v re="^acp-watch/($blockers)-[0-9]" '$2 == "OPEN" && $1 ~ re { print $1 }' <<< "$prs")"
+  if [ -n "$open" ]; then
+    note "$IMAGE: bump PR $open is open; one at a time"
+    return 0
+  fi
+
+  local cands remote
+  cands="$(candidates "$pin")"
+  c=""
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    v="$(jq -r .version <<< "$line")"
+    branch="acp-watch/$src-$v"
+    if awk -F'\t' -v b="$branch" '$1 == b { found = 1 } END { exit !found }' <<< "$prs"; then
+      note "$src $v: a PR exists (a closed one skips the version)"; continue
+    fi
+    remote="$(git ls-remote --heads origin "refs/heads/$branch")" || die "cannot list the branches of origin"
+    if [ -n "$remote" ]; then
+      note "$src $v: branch $branch exists"; continue
+    fi
+    c="$line"; break
+  done <<< "$cands"
+  if [ -z "$c" ]; then note "$src: nothing newer than $pin"; return 0; fi
+
+  v="$(jq -r .version <<< "$c")"; tag="$(jq -r .tag <<< "$c")"
+  branch="acp-watch/$src-$v"
+  # Every value is checked before anything is written.
+  local -a sets=("$VERSION_ARG=$v")
+  if [ "$KIND" = release ]; then
+    local pair arg name digest missing="" got
+    for pair in $ASSETS; do
+      name="${pair#*=}"
+      jq -e --arg n "$name" '.assets | has($n)' <<< "$c" >/dev/null || missing+=" $name"
+    done
+    if [ -n "$missing" ]; then
+      local published age
+      published="$(jq -r '.published | fromdateiso8601' <<< "$c")"
+      age=$(( $(now) - published ))
+      [ "$age" -lt 86400 ] || die "$src $v: assets still missing after 24 hours:$missing"
+      note "$src $v: assets not attached yet:$missing; trying again next run"
+      return 0
+    fi
+    TMPD="$(mktemp -d)"
+    for pair in $ASSETS; do
+      arg="${pair%%=*}"; name="${pair#*=}"
+      digest="$(jq -r --arg n "$name" '.assets[$n]' <<< "$c")"
+      [[ "$digest" =~ $DIGEST_RE ]] || die "$src $v: $name has no valid sha256 digest ('$digest')"
+      curl -fsSL --retry 3 -o "$TMPD/$name" "https://github.com/$REPO/releases/download/$tag/$name" \
+        || die "$src $v: could not download $name"
+      got="$(sha256 "$TMPD/$name")"
+      [ "sha256:$got" = "$digest" ] || die "$src $v: $name digest mismatch (release says $digest, file is sha256:$got)"
+      rm -f "$TMPD/$name"
+      sets+=("$arg=${digest#sha256:}")
+    done
+  else
+    local commit
+    commit="$(jq -r .commit <<< "$c")"
+    [[ "$commit" =~ $COMMIT_RE ]] || die "$src $v: tag $tag has no valid commit ('$commit')"
+    sets+=("$COMMIT_ARG=$commit")
+  fi
+  local sdk=""
+  if [ "$src" = claude-agent-acp ]; then
+    sdk="$(api -H 'Accept: application/vnd.github.raw+json' "repos/$REPO/contents/package.json?ref=$tag" \
+      | jq -r '.dependencies["@anthropic-ai/claude-agent-sdk"] // ""' | sed 's/^[~^=]*//')"
+    [[ "$sdk" =~ $VERSION_RE ]] || die "$src $v: package.json names no Agent SDK version ('$sdk')"
+    sets+=("agent_sdk_version=$sdk")
+  fi
+
+  if [ "${ACP_WATCH_DRY_RUN:-}" = 1 ]; then
+    note "dry run: would open $branch setting ${sets[*]}"
+    return 0
+  fi
+  local kv
+  for kv in "${sets[@]}"; do set_arg "$FILE" "${kv%%=*}" "${kv#*=}"; done
+  if git diff --quiet -- "$FILE"; then note "$src $v: no change to $FILE"; return 0; fi
+
+  local title body
+  title="$IMAGE: $src $v"
+  body="$(mktemp)"
+  {
+    echo "Pins \`$src\` $v in \`$FILE\` (was $pin)."
+    echo
+    echo "- Release notes: https://github.com/$REPO/releases/tag/$tag"
+    [ "$KIND" = tag ] || [ "$src" = codex ] || echo "- Changelog: https://github.com/$REPO/blob/$tag/CHANGELOG.md"
+    [ -z "$sdk" ] || echo "- Bundled Claude Agent SDK: $sdk"
+    echo
+    printf '| Arg | Value |\n| --- | --- |\n'
+    # shellcheck disable=SC2016 # backticks are Markdown here
+    for kv in "${sets[@]}"; do printf '| `%s` | `%s` |\n' "${kv%%=*}" "${kv#*=}"; done
+    echo
+    echo "Opened by acp-watch. It merges once CI passes (build, size budget, smoke test)."
+    echo "Close it without merging to skip this version; acp-watch then opens the next one."
+  } > "$body"
+  git checkout -q -b "$branch"
+  git commit -q -m "$title" -- "$FILE"
+  git push -q origin "HEAD:refs/heads/$branch"
+  gh pr create --base main --head "$branch" --title "$title" --body-file "$body"
+  rm -f "$body"
+  # A merge commit: the repo allows no other merge method.
+  gh pr merge --auto --merge "$branch"
+  note "opened $branch"
+}
+
+report() {
+  local result="$1" url="${2:-}" n
+  n="$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number,title \
+    --jq ".[] | select(.title == \"$ISSUE_TITLE\") | .number" | head -n 1)"
+  if [ "$result" = success ]; then
+    [ -z "$n" ] || gh issue close "$n" --comment "acp-watch passed again: $url"
+    return 0
+  fi
+  if [ -n "$n" ]; then
+    gh issue comment "$n" --body "acp-watch failed again ($result): $url"
+  else
+    gh issue create --title "$ISSUE_TITLE" \
+      --body "acp-watch failed ($result): $url. The next successful run closes this issue. To pause the watcher, set the repo variable ACP_WATCH_PAUSED=1."
+  fi
+}
+
+case "${1:-}" in
+  check) [ $# -eq 2 ] || die "usage: $0 check SOURCE"; check "$2" ;;
+  report) [ $# -ge 2 ] || die "usage: $0 report RESULT [URL]"; report "$2" "${3:-}" ;;
+  *) echo "usage: $0 check SOURCE | report RESULT [URL]" >&2; exit 2 ;;
+esac

@@ -2,9 +2,14 @@
 //! subagents and MCP servers (and the two agents it adds as templates, omp
 //! and agy), and write `sbxenv.yaml` files. See the repo README.
 
+mod acp;
 mod agents;
+mod asks;
+mod chat;
+mod delegation_reg;
 mod host_mcp;
 mod init;
+mod live;
 mod mcp;
 mod mcp_common;
 mod mcp_refresh;
@@ -38,10 +43,18 @@ enum Cmd {
     /// subagents and MCP servers by default); every agent gets the mise kit.
     ///
     /// Options: --with-credentials (also hand your host sign-ins over;
-    /// claude, omp and agy only), --sync LIST (what to bring: skills, agents, mcp,
+    /// claude, claude-acp, omp and agy only), --sync LIST (what to bring: skills, agents, mcp,
     /// rules, or none; default skills,agents,mcp or SBX_TOOLS_SYNC),
     /// --no-sync (same as --sync none), --no-mise (leave the mise kit out),
-    /// --name NAME, --dry-run. Every other flag goes to `sbx create`; plain
+    /// --no-delegate (no delegation server of its own; also
+    /// SBX_TOOLS_DELEGATE=0), --no-chat (start sbx run as before, so no
+    /// other agent's question is typed into this chat; also
+    /// SBX_TOOLS_CHAT=0), --ask NAME (this agent may also ask sandbox NAME's
+    /// chat), --live (claude, codex, opencode: questions reach the chat
+    /// through the agent's own path; also SBX_TOOLS_LIVE=1), --rex (runs in
+    /// Rex panes; on a Mac, a missing chat opens in a Rex tab), --name NAME,
+    /// --dry-run. Every other flag goes
+    /// to `sbx create`; plain
     /// arguments are workspace paths (PATH[:TARGET][:ro]); arguments after
     /// `--` go to the agent.
     #[command(disable_help_flag = true)]
@@ -165,6 +178,11 @@ struct McpServeArgs {
     /// sbx-tools (Rex for Mac, or a Rex app connected to this host)
     #[arg(long)]
     rex: bool,
+    /// The sandbox this server serves: set by `sbx-tools run` in each
+    /// sandbox's own registration (sbx-tools-SANDBOX). Tasks default to
+    /// that sandbox's workspace and may use its writable workspaces.
+    #[arg(long, value_name = "SANDBOX")]
+    caller: Option<String>,
 }
 
 pub fn log(msg: &str) {
@@ -248,6 +266,7 @@ fn real_main() -> Result<()> {
             allow_roots: s.allow_roots,
             allow_sandboxes: s.allow_sandboxes,
             rex: s.rex,
+            caller: s.caller,
         }),
         Cmd::Setup {
             no_modify_rc,
@@ -277,7 +296,9 @@ mod tests {
     fn shell_init_routes_every_agent_with_config_and_not_shell() {
         let f = super::shell_init();
         assert!(
-            f.contains("\"run omp\"|\"run agy\"|\"run claude\"|\"run codex\""),
+            f.contains(
+                "\"run omp\"|\"run agy\"|\"run claude-acp\"|\"run codex-acp\"|\"run claude\"|\"run codex\""
+            ),
             "{f}"
         );
         assert!(f.contains("\"run opencode\")"), "{f}");

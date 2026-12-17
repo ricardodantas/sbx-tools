@@ -10,7 +10,10 @@
 //! (other than one the user allowed with `--allow-sandbox`), or a path
 //! outside those roots, and host sign-ins are never handed over.
 
-use crate::mcp_common::{self, Handler, text};
+use crate::acp;
+use crate::asks;
+use crate::chat;
+use crate::mcp_common::{self, Handler, Reply, text};
 use crate::run::{self, RunArgs, sandbox_exists, sanitize_name, sbx_bin};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -19,7 +22,8 @@ use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 const DEFAULT_TIMEOUT_MIN: u64 = 20;
@@ -31,10 +35,84 @@ const MAX_OUTPUT: usize = 100_000;
 /// background and the caller polls.
 const DEFAULT_WAIT_SECS: u64 = 25;
 const MAX_WAIT_SECS: u64 = 40;
-/// Most tasks one server runs at once.
+/// How long `delegate` waits for the answer before it returns the run's
+/// name (DL5): a short question comes back in one call.
+const DEFAULT_DELEGATE_WAIT_SECS: u64 = 30;
+/// Most delegated tasks running at once on this host, across every server
+/// process (each sandbox has its own: plan DL4).
 const MAX_RUNNING: usize = 4;
-/// Most delegated sandboxes one server keeps; `remove_delegation` frees one.
+/// Most delegated sandboxes on this host; `remove_delegation` frees one.
 const MAX_SANDBOXES: usize = 12;
+
+/// An exclusive `flock` on the delegation state's lock file, held while a
+/// server reads and writes the shared state files; released when dropped.
+/// Every server process of this user takes it, so limits hold host-wide.
+struct HostLock {
+    _file: std::fs::File,
+}
+
+impl HostLock {
+    fn take(state_file: &Path) -> Result<HostLock> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+        let path = state_file.with_file_name("state.lock");
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&path)
+            .with_context(|| format!("cannot open {}", path.display()))?;
+        // SAFETY: flock on a file descriptor this function owns.
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            bail!(
+                "cannot lock {}: {}",
+                path.display(),
+                std::io::Error::last_os_error()
+            );
+        }
+        Ok(HostLock { _file: f })
+    }
+}
+
+/// Whether process `pid` still runs (a server that died leaves its entries
+/// in `running.json`; they don't count).
+fn alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 only checks that the process exists.
+    let found = unsafe { libc::kill(pid, 0) } == 0;
+    found || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// `running.json` beside the state file: the delegated tasks running on
+/// this host, as sandbox name and the pid of the server running it. Read
+/// and written under `HostLock`; entries of dead servers are dropped.
+fn load_running(state_file: &Path) -> BTreeMap<String, u32> {
+    let path = state_file.with_file_name("running.json");
+    let Ok(t) = std::fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&t) else {
+        return BTreeMap::new();
+    };
+    map.into_iter()
+        .filter_map(|(k, v)| Some((k, u32::try_from(v["pid"].as_u64()?).ok()?)))
+        .filter(|(_, pid)| alive(*pid))
+        .collect()
+}
+
+fn save_running(state_file: &Path, running: &BTreeMap<String, u32>) -> Result<()> {
+    let v: serde_json::Map<String, Value> = running
+        .iter()
+        .map(|(k, pid)| (k.clone(), json!({"pid": pid})))
+        .collect();
+    std::fs::write(
+        state_file.with_file_name("running.json"),
+        serde_json::to_string_pretty(&Value::Object(v))?,
+    )?;
+    Ok(())
+}
 
 pub struct Options {
     /// Host folders a delegated sandbox may use as its workspace.
@@ -46,7 +124,25 @@ pub struct Options {
     /// (Linux), in a Rex app connected to it. Best effort: when no pane
     /// opens, the run's log gets a `rex:` line that says why.
     pub rex: bool,
+    /// The sandbox this server serves (`--caller`, written by `sbx-tools
+    /// run` into that sandbox's own registration). Its read-write
+    /// workspaces become allowed roots and its primary workspace the
+    /// default for `delegate`.
+    pub caller: Option<String>,
 }
+
+/// What `--caller` adds, read from `sbx ls --json` once: the caller's
+/// read-write workspaces as roots, and the first of them.
+#[derive(Debug, Default)]
+struct CallerRoots {
+    roots: Vec<PathBuf>,
+    spellings: Vec<PathBuf>,
+    primary: Option<PathBuf>,
+}
+
+/// How long the server waits for `sbx ls` to list its caller. sbx starts
+/// the server as it creates the sandbox, so the first look may be early.
+const CALLER_WAIT: Duration = Duration::from_secs(10);
 
 struct Server {
     /// The allowed roots, canonical.
@@ -59,12 +155,45 @@ struct Server {
     /// them.
     sandboxes: Vec<String>,
     rex: bool,
+    /// The `instructions` of the initialize reply, for this server's flags.
+    instructions: String,
+    /// `--caller`: the sandbox this server serves, and its workspaces once
+    /// read.
+    caller: Option<String>,
+    caller_roots: OnceLock<CallerRoots>,
+    caller_gone: AtomicBool,
     state_file: PathBuf,
     state: Mutex<()>,
     runs: Mutex<HashMap<String, Run>>,
     done: Condvar,
     /// The `sbx exec` of each running task, killed when the server exits.
     children: Mutex<HashMap<String, Arc<Mutex<Child>>>>,
+    /// ACP sessions kept open after a turn, for a follow-up (DL17).
+    sessions: Mutex<HashMap<String, Kept>>,
+    /// What a follow-up of each finished ACP run needs.
+    follows: Mutex<HashMap<String, Follow>>,
+    kept_gen: std::sync::atomic::AtomicU64,
+}
+
+/// How long an ACP session stays open after a turn (DL17).
+const KEEP_SESSION: Duration = Duration::from_secs(600);
+
+/// An ACP connection kept after a turn, and its `sbx exec`.
+struct Kept {
+    conn: acp::Conn,
+    child: Arc<Mutex<Child>>,
+    generation: u64,
+}
+
+/// A finished ACP run that a `delegate` with `follow_up` can continue.
+#[derive(Clone)]
+struct Follow {
+    agent: &'static str,
+    target: Target,
+    session: String,
+    /// The agent can `session/load` the session once its process ended.
+    load: bool,
+    user_agent: Option<&'static str>,
 }
 
 /// A delegation this server process started: `result` is None while the
@@ -74,6 +203,104 @@ struct Run {
     result: Option<Value>,
     /// For a run in one of the user's own sandboxes: the agent it runs.
     user_agent: Option<&'static str>,
+    /// A line added to the end of the answer (DL10: how to follow the next
+    /// question in a chat).
+    hint: Option<String>,
+}
+
+/// The chat a question goes to: open already, or to open for the user in a
+/// Rex tab (DL11).
+enum ChatTarget {
+    Open(chat::Chat),
+    Opening {
+        /// The sandbox `sbx-tools run AGENT WORKSPACE` makes or attaches to.
+        name: String,
+        agent: &'static str,
+        workspace: PathBuf,
+    },
+}
+
+/// `delegate`'s `mode` (DL10).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mode {
+    /// An open chat the caller may ask, else a sandbox of the agent's own.
+    Auto,
+    /// Only an open chat; refused when there is none.
+    Chat,
+    /// Never a chat.
+    Headless,
+}
+
+fn mode_of(args: &Value) -> Result<Mode> {
+    match args["mode"].as_str().unwrap_or_default() {
+        "" | "auto" => Ok(Mode::Auto),
+        "chat" => Ok(Mode::Chat),
+        "headless" => Ok(Mode::Headless),
+        m => bail!("mode must be auto, chat or headless, not {m:?}"),
+    }
+}
+
+/// Whether the caller may ask the open chat `c` (DL8): a chat with its own
+/// delegation server (so it can answer), other than the caller, on the
+/// caller's own project or allowed with `--ask` / `--allow-sandbox`.
+fn may_ask(
+    c: &chat::Chat,
+    caller: Option<&str>,
+    primary: Option<&Path>,
+    allowed: &[String],
+) -> bool {
+    let same_project = || {
+        let (Some(ws), Some(p)) = (c.workspace.as_deref(), primary) else {
+            return false;
+        };
+        let ws = Path::new(ws);
+        ws.canonicalize().unwrap_or_else(|_| ws.to_path_buf()) == p
+    };
+    c.answers
+        && caller != Some(c.sandbox.as_str())
+        && (allowed.contains(&c.sandbox) || same_project())
+}
+
+/// The open chat a `delegate` goes to: of `sandbox` when one is named,
+/// else the first of `agent`'s that the caller may ask.
+fn pick_chat<'a>(
+    chats: &'a [chat::Chat],
+    agent: Option<&str>,
+    sandbox: Option<&str>,
+    caller: Option<&str>,
+    primary: Option<&Path>,
+    allowed: &[String],
+) -> Option<&'a chat::Chat> {
+    chats.iter().find(|c| {
+        sandbox.is_none_or(|s| c.sandbox == s)
+            && agent.is_none_or(|a| c.agent == a)
+            && may_ask(c, caller, primary, allowed)
+    })
+}
+
+/// The message the relay types into a chat (DL14), worded as P8 found
+/// agents follow it.
+fn framed(from: &str, id: &str, task: &str) -> String {
+    format!(
+        "[sbx-tools] {from} asks (id {id}):\n{task}\n\nWhen you have the answer, call the answer_delegation tool \
+         with id \"{id}\" and your full answer as answer. The asking agent only sees what you send with that tool."
+    )
+}
+
+/// `text` cut to `MAX_OUTPUT` characters, keeping the start (an answer
+/// someone wrote reads from the top).
+fn cap_answer(text: &str) -> String {
+    match text.char_indices().nth(MAX_OUTPUT) {
+        None => text.to_string(),
+        Some((i, _)) => format!("{}\n[cut at {MAX_OUTPUT} characters]", &text[..i]),
+    }
+}
+
+/// `note` added as a last paragraph of a tool result's text.
+fn append_note(result: &mut Value, note: &str) {
+    if let Some(t) = result["content"][0]["text"].as_str() {
+        result["content"][0]["text"] = Value::String(format!("{t}\n\n{note}"));
+    }
 }
 
 pub fn serve(opts: Options) -> Result<()> {
@@ -83,7 +310,17 @@ pub fn serve(opts: Options) -> Result<()> {
     server.sandboxes = allowed_sandbox_names(&opts.allow_sandboxes)?;
     server.rex = opts.rex;
     server.state_file = dir.join("delegations.json");
+    if let Some(caller) = opts.caller {
+        server.caller = Some(caller_name(&caller)?);
+    }
+    server.instructions = instructions(server.caller.as_deref());
     let server = Arc::new(server);
+    if server.caller.is_some() {
+        // Read the caller's workspaces now, beside the protocol, so the
+        // first tool call doesn't wait for sbx.
+        let warm = server.clone();
+        std::thread::spawn(move || drop(warm.caller_roots()));
+    }
     let served = mcp_common::serve(server.clone());
     server.kill_children();
     served
@@ -105,6 +342,19 @@ enum Task {
 /// docs/plan.md, Phase 10.
 struct Agent {
     name: &'static str,
+    /// Its ACP command (docs/delegation-plan.md, DL17): what runs after
+    /// `sbx exec -i -w WS NAME`, speaking JSON-RPC on stdin and stdout.
+    acp: &'static [&'static str],
+    /// The ACP command was checked end to end with a signed-in agent (P10,
+    /// Phase 4.6): runs use it. Until then the headless command runs.
+    acp_checked: bool,
+    /// A chat of this agent opened with `sbx-tools run` runs the terminal
+    /// relay, and takes questions from other agents (DL6, P6, P8): checked
+    /// with a signed-in agent. The others start as before.
+    chat: bool,
+    /// The template whose sandboxes carry the ACP command, when sbx's own
+    /// image of this agent doesn't (claude and codex, DL19).
+    template: Option<&'static str>,
     /// The binary and its non-interactive, auto-approve flags.
     command: &'static [&'static str],
     task: Task,
@@ -120,6 +370,10 @@ struct Agent {
 const AGENTS: [Agent; 11] = [
     Agent {
         name: "omp",
+        acp: &["sbx-launch", "omp", "acp"],
+        acp_checked: true,
+        chat: true,
+        template: None,
         command: &["sbx-launch", "omp"],
         task: Task::After(&["-p"]),
         after: &[],
@@ -127,6 +381,10 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "agy",
+        acp: &["sbx-launch", "agy", "acp"],
+        acp_checked: true,
+        chat: true,
+        template: None,
         command: &["sbx-launch", "agy"],
         task: Task::After(&["-p"]),
         after: &["--dangerously-skip-permissions"],
@@ -134,6 +392,10 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "claude",
+        acp: &["claude-agent-acp"],
+        acp_checked: true,
+        chat: true,
+        template: Some("claude-acp"),
         command: &["claude", "-p", "--dangerously-skip-permissions"],
         task: Task::After(&["--"]),
         after: &[],
@@ -141,6 +403,10 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "codex",
+        acp: &["codex-acp"],
+        acp_checked: true,
+        chat: true,
+        template: Some("codex-acp"),
         command: &[
             "codex",
             "exec",
@@ -154,6 +420,10 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "copilot",
+        acp: &["copilot", "--acp", "--stdio"],
+        acp_checked: true,
+        chat: true,
+        template: None,
         command: &["copilot", "--yolo", "--no-ask-user", "-s"],
         task: Task::Joined("--prompt="),
         after: &[],
@@ -161,6 +431,10 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "cursor",
+        acp: &["cursor-agent", "acp"],
+        acp_checked: false,
+        chat: false,
+        template: None,
         command: &[
             "cursor-agent",
             "-p",
@@ -175,6 +449,10 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "devin",
+        acp: &["devin", "acp"],
+        acp_checked: false,
+        chat: false,
+        template: None,
         command: &[
             "devin",
             "--permission-mode",
@@ -187,6 +465,10 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "docker-agent",
+        acp: &["docker-agent", "serve", "acp"],
+        acp_checked: false,
+        chat: false,
+        template: None,
         // `default` is docker-agent's built-in coding agent; the first
         // positional is the agent file, so a task needs one named.
         command: &[
@@ -203,6 +485,10 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "droid",
+        acp: &["droid", "exec", "--output-format", "acp"],
+        acp_checked: false,
+        chat: false,
+        template: None,
         command: &["droid", "exec", "--skip-permissions-unsafe"],
         task: Task::After(&["--"]),
         after: &[],
@@ -210,6 +496,10 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "kiro",
+        acp: &["kiro-cli", "acp", "--trust-all-tools"],
+        acp_checked: false,
+        chat: false,
+        template: None,
         command: &[
             "kiro-cli",
             "chat",
@@ -224,6 +514,10 @@ const AGENTS: [Agent; 11] = [
     },
     Agent {
         name: "opencode",
+        acp: &["opencode", "acp"],
+        acp_checked: false,
+        chat: false,
+        template: None,
         command: &["opencode", "run", "--auto"],
         task: Task::After(&["--"]),
         after: &[],
@@ -271,13 +565,30 @@ impl Agent {
     fn sign_in(&self, sandbox: &str) -> String {
         self.sign_in.replace("{sandbox}", sandbox)
     }
+
+    /// The template (or sbx agent) a sandbox the server makes for this
+    /// agent starts from.
+    fn template(&self) -> &'static str {
+        self.template.unwrap_or(self.name)
+    }
+
+    /// Whether a sandbox whose `sbx ls` agent column is `column` has this
+    /// agent's ACP command: any sandbox of the agent, except that claude
+    /// and codex need their template (sbx's own images have no adapter).
+    fn carries_acp(&self, column: &str) -> bool {
+        let Some(t) = self.template else {
+            return true;
+        };
+        let image = column.rsplit('/').next().unwrap_or_default();
+        column == t || image.split(['@', ':']).next() == Some(t)
+    }
 }
 
 /// The names given with `--allow-sandbox`, checked when the server starts:
 /// each must look like a sandbox name (so it can't become an `sbx` flag),
 /// and none may start with `dlg-`, the names of the sandboxes this server
 /// makes itself, so a user sandbox can never be taken for one of those.
-fn allowed_sandbox_names(names: &[String]) -> Result<Vec<String>> {
+pub fn allowed_sandbox_names(names: &[String]) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for n in names {
         let looks_right = n.len() <= 63
@@ -297,6 +608,30 @@ fn allowed_sandbox_names(names: &[String]) -> Result<Vec<String>> {
         }
     }
     Ok(out)
+}
+
+/// The `--caller` name: a sandbox name, so it can't become an `sbx` flag.
+fn caller_name(name: &str) -> Result<String> {
+    let looks_right = name.len() <= 63
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    if !looks_right {
+        bail!("--caller {name:?} is not a sandbox name");
+    }
+    Ok(name.to_string())
+}
+
+/// The host folders of a sandbox's read-write workspaces, the primary
+/// first. Read-only mounts (`:ro`: the staging folders, a reference
+/// checkout) never become roots; a `HOST:TARGET` mount counts as HOST.
+fn writable_workspaces(info: &SandboxInfo) -> Vec<String> {
+    info.workspaces
+        .iter()
+        .filter(|w| !w.ends_with(":ro"))
+        .filter_map(|w| workspace_mount(w).map(|(host, _)| host.to_string()))
+        .collect()
 }
 
 /// What `sbx ls --json` says about one sandbox.
@@ -349,7 +684,7 @@ fn sandbox_info(name: &str) -> Result<Option<SandboxInfo>> {
 /// shows a template's agent name (`omp`, `agy`); an image reference such as
 /// `ghcr.io/ricardodantas/sbx-tools/omp:1` is read as the template it names.
 fn agent_of_sandbox(sandbox: &str, column: &str) -> Result<&'static Agent> {
-    if let Some(a) = AGENTS.iter().find(|a| a.name == column) {
+    if let Some(a) = AGENTS.iter().find(|a| a.name == acp_agent(column)) {
         return Ok(a);
     }
     if column == "shell" {
@@ -361,8 +696,8 @@ fn agent_of_sandbox(sandbox: &str, column: &str) -> Result<&'static Agent> {
     // templates, and claude. Any agent honours `SBX_<NAME>_KIT`, but only
     // these were tested with a kit image here (plan phase 15.6).
     if column.contains('/')
-        && ["omp", "agy", "claude"].contains(&base)
-        && let Some(a) = AGENTS.iter().find(|a| a.name == base)
+        && ["omp", "agy", "claude", "claude-acp", "codex-acp"].contains(&base)
+        && let Some(a) = AGENTS.iter().find(|a| a.name == acp_agent(base))
     {
         return Ok(a);
     }
@@ -370,6 +705,31 @@ fn agent_of_sandbox(sandbox: &str, column: &str) -> Result<&'static Agent> {
         "sandbox {sandbox} runs {column:?}, which delegate can't hand a task to; it runs {}",
         agent_names().join(", ")
     )
+}
+
+/// The agent whose chat `sbx-tools run TEMPLATE` opens, when that agent's
+/// chat takes questions (its row's `chat`).
+pub fn chat_agent(template: &str) -> Option<&'static str> {
+    AGENTS
+        .iter()
+        .find(|a| a.name == acp_agent(template) && a.chat)
+        .map(|a| a.name)
+}
+
+/// The primary read-write workspace of sandbox `name`, from `sbx ls`.
+pub fn primary_workspace(name: &str) -> Option<String> {
+    let info = sandbox_info(name).ok().flatten()?;
+    writable_workspaces(&info).into_iter().next()
+}
+
+/// The agent an ACP template carries (`claude-acp` is claude); any other
+/// name as it is.
+fn acp_agent(name: &str) -> &str {
+    match name {
+        "claude-acp" => "claude",
+        "codex-acp" => "codex",
+        other => other,
+    }
 }
 
 /// One `workspaces` entry as (host path, path in the sandbox). None when it
@@ -405,7 +765,51 @@ fn mounted_at(info: &SandboxInfo, ws: &Path) -> Option<String> {
     })
 }
 
-const INSTRUCTIONS: &str = "Hand a task to another coding agent (omp, agy, claude, codex, copilot, cursor, devin, docker-agent, droid, kiro or opencode) running in its own Docker sandbox and get its answer: call delegate, then call delegation_result until it returns the answer (a run takes minutes; each call waits up to 40 seconds). By default each delegated agent gets a new sandbox of its own (dlg-AGENT-FOLDER) with the user's host skills, subagents and MCP servers for that agent, keeps it between calls for the same workspace, and only sees the workspace it was given. A delegated agent needs a sign-in the user set up on the host; if it has none, the error says how. If the user allowed one of their own sandboxes when registering this server (--allow-sandbox NAME; list_delegations shows them), pass its name as `sandbox` to run the task there instead. Such a task runs with that sandbox's own agent, config, sign-ins and MCP servers, so it can reach any MCP server loaded there, such as 1Password or this server itself (a loop). Name a sandbox only when the user asked for it, and never the sandbox you are running in.";
+/// The phrases that mean "use delegate" (DL5), for the instructions and the
+/// tool description.
+const TRIGGERS: &str = "\"ask codex to review this\", \"get a second opinion from claude\", \"have copilot check ...\", \"let omp do ...\"";
+
+/// Where a task runs when the caller names no workspace, as the
+/// instructions and the `workspace` description put it.
+fn default_workspace(caller: Option<&str>) -> String {
+    match caller {
+        Some(c) => format!(
+            "Without `workspace` the agent works in your own project folder (the workspace of sandbox {c}), \
+             so it sees the files you see; \"scratch\" gives it an empty folder instead."
+        ),
+        None => "Without `workspace` the agent works in an empty scratch folder.".to_string(),
+    }
+}
+
+/// The initialize reply's `instructions`.
+fn instructions(caller: Option<&str>) -> String {
+    format!(
+        "Hand a task to another coding agent (omp, agy, claude, codex, copilot, cursor, devin, docker-agent, \
+         droid, kiro or opencode) running in its own Docker sandbox and get its answer. Use it when the user \
+         asks for another agent, for example {TRIGGERS}. Call delegate: it waits up to 30 seconds and returns \
+         the answer when the agent is done by then; otherwise it returns the run's name, and you call \
+         delegation_result until it returns the answer (a run can take minutes; each call waits up to 40 \
+         seconds). {} By default each delegated agent gets a new sandbox of its own (dlg-AGENT-FOLDER) with \
+         the user's host skills, subagents and MCP servers for that agent, keeps it between calls for the same \
+         folder, and only sees that folder. A delegated agent needs a sign-in the user set up on the host; if it \
+         has none, the error says how. If the user allowed one of their own sandboxes when registering this \
+         server (--allow-sandbox NAME; list_delegations shows them), pass its name as `sandbox` to run the task \
+         there instead. Such a task runs with that sandbox's own agent, config, sign-ins and MCP servers, so it \
+         can reach any MCP server loaded there, such as 1Password or this server itself (a loop). Name a \
+         sandbox only when the user asked for it, and never the sandbox you are running in. When the user has \
+         a chat of the agent open on the same project (`sbx run AGENT` in another terminal), the question goes \
+         into that chat instead, where the user sees it, and that agent answers with answer_delegation; mode \
+         \"headless\" skips open chats, mode \"chat\" refuses when none is open.{}",
+        default_workspace(caller),
+        if caller.is_some() {
+            " When a message in your own chat starts with \"[sbx-tools] NAME asks (id ID):\", another agent is \
+             asking you: do what it asks, then send your full answer with answer_delegation (that id and your \
+             answer); the asking agent sees nothing else."
+        } else {
+            ""
+        }
+    )
+}
 
 /// The `sandbox` argument's description: which sandboxes this server allows.
 fn sandbox_help(allowed: &[String]) -> String {
@@ -421,20 +825,35 @@ fn sandbox_help(allowed: &[String]) -> String {
     )
 }
 
-fn tools(allowed: &[String]) -> Value {
-    json!([
+fn tools(allowed: &[String], caller: Option<&str>) -> Value {
+    let workspace = match caller {
+        Some(_) => format!(
+            "{} Or an absolute host folder without ':', inside your project folder or another folder this server \
+             allows (with `sandbox`, also mounted in that sandbox at the same path). With `sandbox`, omit it for \
+             that sandbox's own workspace.",
+            default_workspace(caller)
+        ),
+        None => "Absolute host folder to work in, without ':'. Must be inside a folder allowed when this server \
+                 was registered (with `sandbox`, also mounted in that sandbox at the same path). Omit (or give \
+                 \"scratch\") for an empty scratch folder, or with `sandbox` for that sandbox's own workspace."
+            .to_string(),
+    };
+    let mut tools = json!([
         {
             "name": "delegate",
-            "description": "Start a task with another coding agent. Returns at once with the run's name; get the answer with delegation_result. By default the agent runs in a new sandbox of its own, dlg-AGENT-FOLDER: each starts with the user's host skills, subagents and MCP servers for that agent, never this server. The same agent and workspace reuse one sandbox, so later tasks can build on earlier work; one task runs per sandbox at a time. The server runs at most 4 tasks at once and keeps at most 12 sandboxes (remove_delegation frees one). With `sandbox`, the task runs in one of the user's own sandboxes instead (only those allowed with --allow-sandbox), with that sandbox's own agent, config, sign-ins and MCP servers: it can reach every MCP server loaded there, such as 1Password or this server itself (a loop). Never name the sandbox you are running in.",
+            "description": format!("Hand a task to another coding agent, for example when the user says {TRIGGERS}. Waits up to `wait_seconds` (default 30) and returns the agent's answer if it is done by then; otherwise returns the run's name: get the answer with delegation_result. By default the agent runs in a new sandbox of its own, dlg-AGENT-FOLDER: each starts with the user's host skills, subagents and MCP servers for that agent, never this server. The same agent and folder reuse one sandbox, so later tasks can build on earlier work; one task runs per sandbox at a time. This host runs at most 4 tasks at once and keeps at most 12 sandboxes (remove_delegation frees one). With `sandbox`, the task runs in one of the user's own sandboxes instead (only those allowed with --allow-sandbox), with that sandbox's own agent, config, sign-ins and MCP servers: it can reach every MCP server loaded there, such as 1Password or this server itself (a loop). Never name the sandbox you are running in."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "agent": {"type": "string", "enum": agent_names(), "description": "Which agent runs the task. Needed unless `sandbox` is given; with `sandbox`, omit it or give that sandbox's agent."},
                     "task": {"type": "string", "description": "The full instructions; the agent sees nothing else from this conversation"},
                     "sandbox": {"type": "string", "description": sandbox_help(allowed)},
-                    "workspace": {"type": "string", "description": "Absolute host folder to work in, without ':'. Must be inside a folder allowed when this server was registered (with `sandbox`, also mounted in that sandbox at the same path). Omit for an empty scratch folder, or with `sandbox` for that sandbox's own workspace."},
-                    "model": {"type": "string", "description": "Model for this task, passed to the agent's --model: a name that agent knows (for agy, from `agy models`; for opencode and docker-agent, provider/model such as anthropic/claude-sonnet-5). Omit to use the agent's default."},
-                    "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MIN, "description": "Give up after this long (default 20)"}
+                    "workspace": {"type": "string", "description": workspace},
+                    "model": {"type": "string", "description": "Model for this task: a name that agent knows (for agy, from `agy models`; for opencode and docker-agent, provider/model such as anthropic/claude-sonnet-5). Over ACP it sets the session's model; headless, the agent's --model. Omit to use the agent's default."},
+                    "timeout_minutes": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MIN, "description": "Give up after this long (default 20)"},
+                    "wait_seconds": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECS, "description": "How long this call waits for the answer before it returns the run's name (default 30)"},
+                    "follow_up": {"type": "string", "description": "The name of a finished run (as delegate returned it) to send this task to as the next turn of the same agent session, so the agent keeps what it learned. Agent, sandbox and workspace come from that run; leave them out. The session stays open 10 minutes after a turn (longer for agents that can load a session again)."},
+                    "mode": {"type": "string", "enum": ["auto", "chat", "headless"], "description": "auto (default): if the user has a chat of that agent open on this project (or one allowed with --ask), ask it there, where the user sees it; else run the agent in a sandbox of its own. chat: only an open chat. headless: never a chat. An open chat works in its own folder with its own model, so with `model`, or a `workspace` other than \"scratch\" or the chat's own folder, auto skips it."}
                 },
                 "required": ["task"]
             }
@@ -465,7 +884,42 @@ fn tools(allowed: &[String]) -> Value {
                 "required": ["name"]
             }
         }
-    ])
+    ]);
+    // A chat's own server: questions typed into the chat come back here.
+    if caller.is_some()
+        && let Some(list) = tools.as_array_mut()
+    {
+        list.push(json!({
+            "name": "answer_delegation",
+            "description": "Send your answer to a question another agent typed into this chat. Such a message starts with \"[sbx-tools] NAME asks (id ID):\". Call it once, when you are done, with that id and your full answer: the asking agent sees only what you send here.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "The id from the question's first line"},
+                    "answer": {"type": "string", "description": "Your full answer"}
+                },
+                "required": ["id", "answer"]
+            }
+        }));
+    }
+    tools
+}
+
+/// The `workspace` value that asks for the agent's empty scratch folder.
+const SCRATCH: &str = "scratch";
+
+/// A run `delegate` started: its name, and the reply that says so.
+struct Started {
+    name: String,
+    message: Value,
+}
+
+/// `delegate`'s `wait_seconds`, within the gateway's limit.
+fn delegate_wait(args: &Value) -> u64 {
+    args["wait_seconds"]
+        .as_u64()
+        .unwrap_or(DEFAULT_DELEGATE_WAIT_SECS)
+        .min(MAX_WAIT_SECS)
 }
 
 fn state_dir() -> Result<PathBuf> {
@@ -507,16 +961,35 @@ fn lexical(path: &Path) -> Option<PathBuf> {
 
 impl Handler for Server {
     fn instructions(&self) -> &str {
-        INSTRUCTIONS
+        &self.instructions
     }
 
     fn tools(&self) -> Value {
-        tools(&self.sandboxes)
+        tools(&self.sandboxes, self.caller.as_deref())
     }
 
     /// delegation_result waits for a run: answer other requests meanwhile.
     fn runs_in_background(&self, tool: &str) -> bool {
         tool == "delegation_result"
+    }
+
+    /// delegate starts its run in order with the other requests, then waits
+    /// for the answer off the main loop.
+    fn call_tool_staged(self: &Arc<Self>, params: &Value) -> Reply {
+        if params["name"].as_str() != Some("delegate") {
+            return Reply::Now(self.call_tool(params));
+        }
+        let args = &params["arguments"];
+        match self.start_delegate(args) {
+            Err(e) => Reply::Now(text(format!("{e:#}"), true)),
+            Ok(started) => match delegate_wait(args) {
+                0 => Reply::Now(started.message),
+                wait => {
+                    let server = self.clone();
+                    Reply::Later(Box::new(move || server.finish_delegate(started, wait)))
+                }
+            },
+        }
     }
 
     fn call_tool(self: &Arc<Self>, params: &Value) -> Value {
@@ -526,6 +999,7 @@ impl Handler for Server {
             "delegation_result" => self.result(args),
             "list_delegations" => self.list(),
             "remove_delegation" => self.remove(args),
+            "answer_delegation" if self.caller.is_some() => self.answer(args),
             other => Err(anyhow::anyhow!("unknown tool {other}")),
         };
         result.unwrap_or_else(|e| text(format!("{e:#}"), true))
@@ -549,18 +1023,92 @@ impl Server {
             spellings,
             sandboxes: Vec::new(),
             rex: false,
+            instructions: instructions(None),
+            caller: None,
+            caller_roots: OnceLock::new(),
+            caller_gone: AtomicBool::new(false),
             state_file: PathBuf::from("/nonexistent"),
             state: Mutex::new(()),
             runs: Mutex::new(HashMap::new()),
             done: Condvar::new(),
             children: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(HashMap::new()),
+            follows: Mutex::new(HashMap::new()),
+            kept_gen: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+
+    /// The caller's workspaces (`--caller`), read from `sbx ls --json` the
+    /// first time they are needed; None without `--caller`. sbx may not
+    /// list a sandbox it is still creating, so a missing one is looked up
+    /// again for up to `CALLER_WAIT` before it counts as gone.
+    fn caller_roots(&self) -> Result<Option<&CallerRoots>> {
+        let Some(caller) = &self.caller else {
+            return Ok(None);
+        };
+        if let Some(c) = self.caller_roots.get() {
+            return Ok(Some(c));
+        }
+        // Waited for once already: don't wait again on every call.
+        let deadline = if self.caller_gone.load(Ordering::Relaxed) {
+            Instant::now()
+        } else {
+            Instant::now() + CALLER_WAIT
+        };
+        let info = loop {
+            match sandbox_info(caller)? {
+                Some(info) => break info,
+                None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(500)),
+                None => {
+                    self.caller_gone.store(true, Ordering::Relaxed);
+                    bail!(
+                        "sandbox {caller}, which this server serves, is gone; the user can start it again with sbx-tools run"
+                    )
+                }
+            }
+        };
+        let cwd = std::env::current_dir()?;
+        let mut c = CallerRoots::default();
+        let primary_writable = info.workspaces.first().is_some_and(|w| !w.ends_with(":ro"));
+        for (i, host) in writable_workspaces(&info).iter().enumerate() {
+            // A folder gone from the host since the sandbox was made can't
+            // be a root; the others still are.
+            let Ok(real) = Path::new(host).canonicalize() else {
+                continue;
+            };
+            c.spellings.extend(lexical(&cwd.join(host)));
+            c.spellings.push(real.clone());
+            if i == 0 && primary_writable {
+                c.primary = Some(real.clone());
+            }
+            c.roots.push(real);
+        }
+        Ok(Some(self.caller_roots.get_or_init(|| c)))
+    }
+
+    /// Every allowed root: `--allow-root` folders and, with `--caller`, the
+    /// caller's read-write workspaces (none while sbx can't say).
+    fn all_roots(&self) -> Vec<PathBuf> {
+        let mut roots = self.roots.clone();
+        if let Ok(Some(c)) = self.caller_roots() {
+            roots.extend(c.roots.iter().cloned());
+        }
+        roots
+    }
+
+    /// `all_roots` as registered and as resolved, for the lexical check.
+    fn all_spellings(&self) -> Vec<PathBuf> {
+        let mut spellings = self.spellings.clone();
+        if let Ok(Some(c)) = self.caller_roots() {
+            spellings.extend(c.spellings.iter().cloned());
+        }
+        spellings
     }
 
     /// Whether `ws` (canonical) is a workspace this server hands out: inside
     /// an allowed root, or an agent's scratch folder.
     fn admits(&self, ws: &Path) -> bool {
-        self.roots.iter().any(|r| ws.starts_with(r))
+        self.all_roots().iter().any(|r| ws.starts_with(r))
             || scratch_root().is_ok_and(|s| ws.parent() == Some(s.as_path()))
     }
 
@@ -612,14 +1160,29 @@ impl Server {
     }
 
     /// The workspace a delegated sandbox gets: inside an allowed root, or a
-    /// private scratch folder.
+    /// private scratch folder (`scratch`). Without one asked for, the
+    /// caller's primary workspace (`--caller`), else the scratch folder.
     fn workspace(&self, agent: &str, asked: Option<&str>) -> Result<PathBuf> {
-        let Some(asked) = asked.filter(|a| !a.is_empty()) else {
+        let scratch = || -> Result<PathBuf> {
             let dir = scratch_root()?.join(agent);
             std::fs::create_dir_all(&dir)?;
-            return Ok(dir.canonicalize()?);
+            Ok(dir.canonicalize()?)
         };
-        if self.roots.is_empty() {
+        let Some(asked) = asked.filter(|a| !a.is_empty()) else {
+            return match self.caller_roots()? {
+                None => scratch(),
+                Some(c) => c.primary.clone().with_context(|| {
+                    format!(
+                        "the workspace of sandbox {} is read-only or gone; give `workspace` (an absolute folder) or \"scratch\"",
+                        self.caller.as_deref().unwrap_or_default()
+                    )
+                }),
+            };
+        };
+        if asked == SCRATCH {
+            return scratch();
+        }
+        if self.all_roots().is_empty() {
             bail!(
                 "this server allows no workspaces; omit `workspace` to use a scratch folder (the user can register it with --allow-root DIR)"
             );
@@ -643,13 +1206,13 @@ impl Server {
             return None;
         }
         let path = lexical(Path::new(asked))?;
-        if !self.spellings.iter().any(|r| path.starts_with(r)) {
+        if !self.all_spellings().iter().any(|r| path.starts_with(r)) {
             return None;
         }
         let real = path.canonicalize().ok()?;
         let fine = real.is_dir()
             && !real.to_string_lossy().contains(':')
-            && self.roots.iter().any(|r| real.starts_with(r));
+            && self.all_roots().iter().any(|r| real.starts_with(r));
         fine.then_some(real)
     }
 
@@ -661,9 +1224,24 @@ impl Server {
         ws.canonicalize().is_ok_and(|c| c == ws) && ws.is_dir() && self.admits(ws)
     }
 
+    /// `delegate`, start to answer (or to the run's name, after the wait).
     fn delegate(self: &Arc<Self>, args: &Value) -> Result<Value> {
+        let started = self.start_delegate(args)?;
+        Ok(self.finish_delegate(started, delegate_wait(args)))
+    }
+
+    /// The answer, if the run ends within `wait` seconds, else the
+    /// started message with the run's name.
+    fn finish_delegate(&self, started: Started, wait: u64) -> Value {
+        self.answer_within(&started.name, wait)
+            .unwrap_or(started.message)
+    }
+
+    /// Check a `delegate` call and start its run.
+    fn start_delegate(self: &Arc<Self>, args: &Value) -> Result<Started> {
         let asked_sandbox = args["sandbox"].as_str().filter(|s| !s.is_empty());
-        if asked_sandbox.is_none() {
+        let follow_up = args["follow_up"].as_str().filter(|s| !s.is_empty());
+        if asked_sandbox.is_none() && follow_up.is_none() {
             agent_spec(args["agent"].as_str().unwrap_or_default())?;
         }
         let task = args["task"]
@@ -680,6 +1258,16 @@ impl Server {
             .as_u64()
             .unwrap_or(DEFAULT_TIMEOUT_MIN)
             .clamp(1, MAX_TIMEOUT_MIN);
+        let mode = mode_of(args)?;
+        if let Some(run) = follow_up {
+            return self.start_follow_up(run, task, minutes);
+        }
+        if mode != Mode::Headless
+            && let Some(started) =
+                self.try_chat(args, asked_sandbox, mode, &task, model.as_deref(), minutes)?
+        {
+            return Ok(started);
+        }
         if let Some(sandbox) = asked_sandbox {
             // Never falls back to a new sandbox: a refusal here is final.
             return self.delegate_to_user_sandbox(sandbox, args, task, model, minutes);
@@ -693,17 +1281,28 @@ impl Server {
         run::reusable_sandbox(&name, &ws).map_err(|_| other_folder(&name))?;
 
         {
-            // Lock order: state, then runs (as in remove).
+            // Lock order: state, the host lock, then runs (as in remove).
             let _g = self.state.lock().unwrap();
+            let _host = HostLock::take(&self.state_file)?;
             let mut map = self.load();
-            let owned = map.values().filter(|d| self.owns(d)).count();
-            if !map.contains_key(&name) && owned >= MAX_SANDBOXES {
+            if !map.contains_key(&name) && map.len() >= MAX_SANDBOXES {
                 bail!(
-                    "this server already has {MAX_SANDBOXES} delegated sandboxes; remove one with remove_delegation first"
+                    "there are already {MAX_SANDBOXES} delegated sandboxes on this host; remove one with remove_delegation first (or sbx rm one of the dlg- sandboxes)"
                 );
             }
             let mut runs = self.runs.lock().unwrap();
-            claim(&mut runs, &name, None)?;
+            self.claim(&mut runs, &name, None)?;
+            if mode == Mode::Auto
+                && agent_spec(agent).is_ok_and(|a| a.chat)
+                && self.caller.is_some()
+                && let Some(r) = runs.get_mut(&name)
+            {
+                r.hint = Some(format!(
+                    "(No {agent} chat is open on this project, so it ran in {name}. To follow the next question \
+                     in a chat, the user can open `sbx run {agent}` in {}.)",
+                    ws.display()
+                ));
+            }
             map.insert(
                 name.clone(),
                 Delegation {
@@ -713,17 +1312,453 @@ impl Server {
             );
             if let Err(e) = self.save(&map) {
                 runs.remove(&name);
+                self.unclaim(&name);
                 return Err(e);
             }
         }
-        self.spawn_run(agent, task, model, Target::Own(ws), &name, minutes)?;
-        Ok(text(
+        self.spawn_run(agent, task, model, Target::Own(ws), &name, minutes, false)?;
+        let message = text(
             format!(
                 "Started {name}. Call delegation_result with name \"{name}\" to get the answer; \
                  creating the sandbox the first time takes about a minute."
             ),
             false,
-        ))
+        );
+        Ok(Started { name, message })
+    }
+
+    /// `delegate` to an open chat, when there is one the caller may ask
+    /// (DL8, DL10): None to go on as a headless run.
+    fn try_chat(
+        self: &Arc<Self>,
+        args: &Value,
+        sandbox: Option<&str>,
+        mode: Mode,
+        task: &str,
+        model: Option<&str>,
+        minutes: u64,
+    ) -> Result<Option<Started>> {
+        let agent = args["agent"].as_str().filter(|a| !a.is_empty());
+        // An open chat works in its own folder with its own model: a task
+        // that needs another folder or model isn't for it. "scratch" (no
+        // files needed) and the chat's own folder are fine.
+        let workspace = args["workspace"]
+            .as_str()
+            .filter(|w| !w.is_empty() && *w != SCRATCH);
+        if model.is_some() {
+            if mode == Mode::Chat {
+                bail!(
+                    "an open chat works with its own model: leave out `model` with mode \"chat\""
+                );
+            }
+            return Ok(None);
+        }
+        let asked_ws = workspace.and_then(|w| self.allowed_folder(w));
+        if workspace.is_some() && asked_ws.is_none() {
+            // Not a folder this server allows: the headless path says why.
+            if mode == Mode::Chat {
+                bail!(
+                    "an open chat works in its own folder: leave out `workspace` with mode \"chat\""
+                );
+            }
+            return Ok(None);
+        }
+        let in_its_folder = |c: &chat::Chat| {
+            asked_ws.as_deref().is_none_or(|w| {
+                c.workspace
+                    .as_deref()
+                    .and_then(|cw| Path::new(cw).canonicalize().ok())
+                    .is_some_and(|cw| cw == w)
+            })
+        };
+        let chats: Vec<chat::Chat> = chat::chats()
+            .into_iter()
+            .filter(|c| in_its_folder(c))
+            .collect();
+        let primary = self
+            .caller_roots()
+            .ok()
+            .flatten()
+            .and_then(|c| c.primary.clone());
+        let found = pick_chat(
+            &chats,
+            agent,
+            sandbox,
+            self.caller.as_deref(),
+            primary.as_deref(),
+            &self.sandboxes,
+        );
+        match found {
+            Some(c) => self
+                .start_chat_ask(ChatTarget::Open(c.clone()), task, minutes)
+                .map(Some),
+            // DL11: on a Mac with Rex, open the chat for the user.
+            None if mode == Mode::Chat
+                && self.rex
+                && sandbox.is_none()
+                && cfg!(target_os = "macos")
+                && let (Some(a), Some(p)) = (agent, primary.as_deref())
+                && let Some(spec) = AGENTS.iter().find(|s| s.name == a && s.chat) =>
+            {
+                let base = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("workspace");
+                let target = ChatTarget::Opening {
+                    name: run::sanitize_name(&format!("{}-{base}", spec.name)),
+                    agent: spec.name,
+                    workspace: p.to_path_buf(),
+                };
+                self.start_chat_ask(target, task, minutes).map(Some)
+            }
+            None if mode == Mode::Chat => {
+                let what = match (sandbox, agent) {
+                    (Some(s), _) => format!("{s} has no open chat this agent may ask"),
+                    (None, Some(a)) => format!("no chat of {a} that this agent may ask is open"),
+                    (None, None) => "no open chat".to_string(),
+                };
+                let open = match (agent, primary.as_deref()) {
+                    (Some(a), Some(p)) => format!(
+                        "; the user can open one with `sbx run {a}` in {} (chats on the same project may be asked)",
+                        p.display()
+                    ),
+                    _ => String::new(),
+                };
+                bail!("{what}{open}, or leave out mode to run it in a sandbox of its own")
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Type the task into a chat and wait for `answer_delegation` there,
+    /// on a thread of its own: the run is named after the chat's sandbox.
+    /// A chat still `Opening` is opened in a Rex tab first (DL11).
+    fn start_chat_ask(
+        self: &Arc<Self>,
+        target: ChatTarget,
+        task: &str,
+        minutes: u64,
+    ) -> Result<Started> {
+        let from = self.caller.clone().unwrap_or_else(|| "sbx-tools".into());
+        let id = asks::new_id()?;
+        let message = framed(&from, &id, task);
+        if message.len() > chat::MAX_TEXT {
+            bail!(
+                "the task is longer than a chat message can be ({} KiB); pass mode \"headless\" to run it in a sandbox of the agent's own",
+                chat::MAX_TEXT / 1024
+            );
+        }
+        let dir = asks::dir(&state_dir()?)?;
+        let (name, agent) = match &target {
+            ChatTarget::Open(c) => (c.sandbox.clone(), agent_spec(&c.agent).map(|a| a.name).ok()),
+            ChatTarget::Opening { name, agent, .. } => (name.clone(), Some(*agent)),
+        };
+        let opening = matches!(target, ChatTarget::Opening { .. });
+        {
+            let _host = HostLock::take(&self.state_file)?;
+            let at = asks::now();
+            let depth = asks::check(&asks::all(&dir), &from, &name, at)?;
+            let mut runs = self.runs.lock().unwrap();
+            if runs.get(&name).is_some_and(|r| r.result.is_none()) {
+                bail!(
+                    "{name} is still working on a question from you; wait for it with delegation_result"
+                );
+            }
+            asks::save(
+                &dir,
+                &asks::Ask {
+                    id: id.clone(),
+                    from: from.clone(),
+                    to: name.clone(),
+                    depth,
+                    state: asks::State::Open,
+                    answer: None,
+                    deadline: at + minutes * 60,
+                },
+            )?;
+            runs.insert(
+                name.clone(),
+                Run {
+                    started: Instant::now(),
+                    result: None,
+                    user_agent: agent,
+                    hint: None,
+                },
+            );
+        }
+        self.follows.lock().unwrap().remove(&name);
+        let (server, run, ask_id) = (self.clone(), name.clone(), id.clone());
+        let spawned = std::thread::Builder::new().spawn(move || {
+            let result = match server.chat_for(target, minutes) {
+                Ok(c) => server.run_chat_ask(&c, &ask_id, &message, minutes),
+                Err(e) => {
+                    server.close_ask(&ask_id);
+                    text(format!("{e:#}"), true)
+                }
+            };
+            if let Some(r) = server.runs.lock().unwrap().get_mut(&run) {
+                r.result = Some(result);
+            }
+            server.done.notify_all();
+        });
+        if let Err(e) = spawned {
+            self.runs.lock().unwrap().remove(&name);
+            self.close_ask(&id);
+            bail!("cannot start the task: {e}");
+        }
+        let agent = agent.unwrap_or("its agent");
+        let message = if opening {
+            format!(
+                "Opening a {agent} chat for the user in a Rex tab ({name}, in the sbx-tools session); the question is \
+                 typed there once the chat is ready and the user has pressed Enter in it once. Call delegation_result \
+                 with name \"{name}\" to get the answer."
+            )
+        } else {
+            format!(
+                "Sent the question to the open {agent} chat in {name}, where the user sees it; {agent} answers \
+                 there. Call delegation_result with name \"{name}\" to get the answer."
+            )
+        };
+        Ok(Started {
+            message: text(message, false),
+            name,
+        })
+    }
+
+    /// The open chat of `target`: as it is, or opened now in a Rex tab and
+    /// waited for until its relay is up (at most 3 minutes: a new sandbox
+    /// takes a while), within the task's time limit.
+    fn chat_for(&self, target: ChatTarget, minutes: u64) -> Result<chat::Chat> {
+        let (name, agent, workspace) = match target {
+            ChatTarget::Open(c) => return Ok(c),
+            ChatTarget::Opening {
+                name,
+                agent,
+                workspace,
+            } => (name, agent, workspace),
+        };
+        let pane = RexPane {
+            name: name.clone(),
+            what: TabCommand::Chat {
+                exe: crate::mcp_refresh::command_path()?,
+                agent,
+                workspace,
+            },
+        };
+        pane.open().map_err(|f| {
+            anyhow!(
+                "Rex could not open a {agent} chat for the user: {}",
+                f.note()
+            )
+        })?;
+        let deadline = Instant::now() + time_limit(minutes).min(Duration::from_secs(180));
+        let primary = self
+            .caller_roots()
+            .ok()
+            .flatten()
+            .and_then(|c| c.primary.clone());
+        loop {
+            if let Some(c) = chat::chats().into_iter().find(|c| {
+                c.sandbox == name
+                    && may_ask(
+                        c,
+                        self.caller.as_deref(),
+                        primary.as_deref(),
+                        &self.sandboxes,
+                    )
+            }) {
+                return Ok(c);
+            }
+            if Instant::now() >= deadline {
+                bail!(
+                    "the {agent} chat opened in Rex ({name}) wasn't ready in time; once it is, ask again"
+                );
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    /// Mark ask `id` closed (timed out, or its chat ended), unless it was
+    /// answered meanwhile.
+    fn close_ask(&self, id: &str) {
+        let Ok(dir) = state_dir().and_then(|d| asks::dir(&d)) else {
+            return;
+        };
+        if let Ok(_host) = HostLock::take(&self.state_file)
+            && let Some(mut a) = asks::load(&dir, id)
+            && a.state == asks::State::Open
+        {
+            a.state = asks::State::Closed;
+            let _ = asks::save(&dir, &a);
+        }
+    }
+
+    /// Hand the message to the relay and wait for the answer. Keeps the
+    /// relay connection open until then: closing it tells the chat to take
+    /// its next question.
+    fn run_chat_ask(&self, c: &chat::Chat, id: &str, message: &str, minutes: u64) -> Value {
+        let name = &c.sandbox;
+        let log_path = state_dir().map(|d| d.join(format!("{name}.log")));
+        let mut log = log_path.as_ref().ok().and_then(|p| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+                .ok()
+        });
+        let mut note = |s: &str| {
+            if let Some(f) = log.as_mut() {
+                let _ = writeln!(f, "{s}");
+            }
+        };
+        note(&format!(
+            "--- question {id} ---\n{}",
+            printable_line(message)
+        ));
+        let answered = || {
+            state_dir()
+                .and_then(|d| asks::dir(&d))
+                .ok()
+                .and_then(|d| asks::load(&d, id))
+                .filter(|a| a.state == asks::State::Answered)
+                .and_then(|a| a.answer)
+        };
+        let reply = |answer: String| {
+            text(
+                format!("{} answered in its chat in {name}:\n{answer}", c.agent),
+                false,
+            )
+        };
+        let deadline = Instant::now() + time_limit(minutes);
+        // --live (DL22): the agent's own path first, the relay if it fails.
+        let mut live_child = None;
+        let mut live = false;
+        if c.path != "relay" {
+            match crate::live::deliver(c, message, deadline) {
+                Ok(child) => {
+                    note(&format!("delivered through {}'s own path (--live)", c.path));
+                    live_child = child;
+                    live = true;
+                }
+                Err(e) => note(&format!(
+                    "{} path failed ({e:#}); typing it into the chat instead",
+                    c.path
+                )),
+            }
+        }
+        // Ends a live delivery's own process (opencode's turn) once done.
+        let end_live = |child: &mut Option<Child>| {
+            if let Some(mut ch) = child.take() {
+                let _ = ch.kill();
+                let _ = ch.wait();
+            }
+        };
+        let mut delivery = if live {
+            None
+        } else {
+            match chat::send(c, id, message) {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    self.close_ask(id);
+                    note(&format!("failed: {e:#}"));
+                    return text(
+                        format!(
+                            "{e:#}; the chat may have just ended. Ask again, or pass mode \"headless\""
+                        ),
+                        true,
+                    );
+                }
+            }
+        };
+        let mut typed = false;
+        loop {
+            if let Some(a) = answered() {
+                note(&format!("answer:\n{a}"));
+                end_live(&mut live_child);
+                return reply(a);
+            }
+            if Instant::now() >= deadline {
+                self.close_ask(id);
+                end_live(&mut live_child);
+                note("no answer before the time limit");
+                let typed_note = if typed {
+                    " It was typed but not sent: the user needs to press Enter in that chat."
+                } else {
+                    ""
+                };
+                return text(
+                    format!("No answer yet; the question is in {name}'s chat.{typed_note}"),
+                    true,
+                );
+            }
+            let Some(delivery) = delivery.as_mut() else {
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            };
+            match delivery.next(Duration::from_secs(1)) {
+                None => {}
+                Some(chat::Status::Queued) => note("queued: waiting for the chat to be quiet"),
+                Some(chat::Status::Delivered) => note("delivered"),
+                Some(chat::Status::Typed) => {
+                    typed = true;
+                    note(
+                        "typed, but Enter is left to the user (the chat didn't show the text, or the user was typing)",
+                    );
+                }
+                Some(chat::Status::Busy) => {
+                    self.close_ask(id);
+                    note("refused: the chat's queue is full");
+                    return text(
+                        format!(
+                            "{name}'s chat already has 3 questions waiting; ask again later, or pass mode \"headless\""
+                        ),
+                        true,
+                    );
+                }
+                Some(chat::Status::Gone) => {
+                    if let Some(a) = answered() {
+                        note(&format!("answer:\n{a}"));
+                        return reply(a);
+                    }
+                    self.close_ask(id);
+                    note("the chat ended");
+                    return text(
+                        format!("The chat in {name} ended before {} answered.", c.agent),
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    /// `answer_delegation`: an answer from this server's caller to a
+    /// question typed into its chat (DL7).
+    fn answer(&self, args: &Value) -> Result<Value> {
+        let caller = self
+            .caller
+            .as_deref()
+            .context("answer_delegation needs a chat's own server")?;
+        let id = args["id"].as_str().unwrap_or_default().trim();
+        let answer = args["answer"]
+            .as_str()
+            .filter(|a| !a.trim().is_empty())
+            .context("answer is empty")?;
+        let dir = asks::dir(&state_dir()?)?;
+        let _host = HostLock::take(&self.state_file)?;
+        let a = asks::answer(&dir, id, caller, &cap_answer(answer), asks::now())?;
+        Ok(text(format!("Sent your answer to {}.", a.from), false))
+    }
+
+    /// The run's result if it ends within `secs` seconds.
+    fn answer_within(&self, name: &str, secs: u64) -> Option<Value> {
+        let runs = self.runs.lock().unwrap();
+        let (runs, _) = self
+            .done
+            .wait_timeout_while(runs, Duration::from_secs(secs), |m| {
+                m.get(name).is_some_and(|r| r.result.is_none())
+            })
+            .unwrap();
+        runs.get(name).and_then(|r| r.result.clone())
     }
 
     /// `delegate` with `sandbox`: run the task in one of the user's own
@@ -737,7 +1772,7 @@ impl Server {
         task: String,
         model: Option<String>,
         minutes: u64,
-    ) -> Result<Value> {
+    ) -> Result<Started> {
         if self.sandboxes.is_empty() {
             bail!(
                 "this server may not run tasks in existing sandboxes. The user can allow {name} by registering \
@@ -775,10 +1810,14 @@ impl Server {
                     .with_context(|| {
                         format!("sbx doesn't say which workspace sandbox {name} has, so the task did not start")
                     })?;
-                Target::User { dir, checked: None }
+                Target::User {
+                    dir,
+                    checked: None,
+                    column: info.agent.clone(),
+                }
             }
             Some(asked) => {
-                if self.roots.is_empty() {
+                if self.all_roots().is_empty() {
                     bail!(
                         "this server allows no workspaces; omit `workspace` to use {name}'s own workspace (the user can register it with --allow-root DIR)"
                     );
@@ -798,22 +1837,67 @@ impl Server {
                 Target::User {
                     dir,
                     checked: Some(ws),
+                    column: info.agent.clone(),
                 }
             }
         };
-        claim(&mut self.runs.lock().unwrap(), name, Some(spec.name))?;
-        self.spawn_run(spec.name, task, model, target, name, minutes)?;
-        Ok(text(
+        {
+            let _host = HostLock::take(&self.state_file)?;
+            self.claim(&mut self.runs.lock().unwrap(), name, Some(spec.name))?;
+        }
+        self.spawn_run(spec.name, task, model, target, name, minutes, false)?;
+        let message = text(
             format!(
                 "Started a task with {agent} in {name}, the user's own sandbox; it runs with that sandbox's \
                  config, sign-ins and MCP servers. Call delegation_result with name \"{name}\" to get the answer.",
                 agent = spec.name
             ),
             false,
-        ))
+        );
+        Ok(Started {
+            name: name.to_string(),
+            message,
+        })
+    }
+
+    /// `delegate` with `follow_up`: the next turn of a finished ACP run, in
+    /// its session (kept open, or loaded again where the agent can).
+    fn start_follow_up(self: &Arc<Self>, run: &str, task: String, minutes: u64) -> Result<Started> {
+        let follow = self.follows.lock().unwrap().get(run).cloned().with_context(|| {
+            if self.runs.lock().unwrap().contains_key(run) {
+                format!(
+                    "{run} has no ACP session to continue (its last task ran headless or failed); start a new task with delegate"
+                )
+            } else {
+                format!("no task for {run} in this session; start one with delegate")
+            }
+        })?;
+        if !follow.load && !self.sessions.lock().unwrap().contains_key(run) {
+            bail!(
+                "the session of {run} ended and {} can't load it again; start a new task with delegate",
+                follow.agent
+            );
+        }
+        {
+            let _host = HostLock::take(&self.state_file)?;
+            self.claim(&mut self.runs.lock().unwrap(), run, follow.user_agent)?;
+        }
+        self.spawn_run(follow.agent, task, None, follow.target, run, minutes, true)?;
+        let message = text(
+            format!(
+                "Sent the follow-up to {run}, in the same {} session. Call delegation_result with name \"{run}\" to get the answer.",
+                follow.agent
+            ),
+            false,
+        );
+        Ok(Started {
+            name: run.to_string(),
+            message,
+        })
     }
 
     /// Run `execute` on its own thread; its result lands in `runs`.
+    #[allow(clippy::too_many_arguments)]
     fn spawn_run(
         self: &Arc<Self>,
         agent: &'static str,
@@ -822,22 +1906,86 @@ impl Server {
         target: Target,
         name: &str,
         minutes: u64,
+        follow_up: bool,
     ) -> Result<()> {
         let (server, run) = (self.clone(), name.to_string());
         let started = std::thread::Builder::new().spawn(move || {
             let result = server
-                .execute(agent, &task, model.as_deref(), &target, &run, minutes)
+                .execute(
+                    agent,
+                    &task,
+                    model.as_deref(),
+                    &target,
+                    &run,
+                    minutes,
+                    follow_up,
+                )
                 .unwrap_or_else(|e| text(format!("{e:#}"), true));
             if let Some(r) = server.runs.lock().unwrap().get_mut(&run) {
+                let mut result = result;
+                if let Some(h) = r.hint.take() {
+                    append_note(&mut result, &h);
+                }
                 r.result = Some(result);
             }
+            server.release(&run);
             server.done.notify_all();
         });
         if let Err(e) = started {
             self.runs.lock().unwrap().remove(name);
+            self.release(name);
             bail!("cannot start the task: {e}");
         }
         Ok(())
+    }
+
+    /// Mark `name` as running a task, unless it already runs one (in this
+    /// server or another) or this host runs as many as it may. The caller
+    /// holds `HostLock`.
+    fn claim(
+        &self,
+        runs: &mut HashMap<String, Run>,
+        name: &str,
+        user_agent: Option<&'static str>,
+    ) -> Result<()> {
+        let mut running = load_running(&self.state_file);
+        if runs.get(name).is_some_and(|r| r.result.is_none()) || running.contains_key(name) {
+            bail!("{name} is still working on a task; wait for it with delegation_result");
+        }
+        if running.len() >= MAX_RUNNING {
+            bail!(
+                "{MAX_RUNNING} delegated tasks are already running on this host; wait for one with delegation_result"
+            );
+        }
+        running.insert(name.to_string(), std::process::id());
+        save_running(&self.state_file, &running)?;
+        runs.insert(
+            name.to_string(),
+            Run {
+                started: Instant::now(),
+                result: None,
+                user_agent,
+                hint: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// The task in `name` ended: it no longer counts toward the host limit.
+    fn release(&self, name: &str) {
+        if let Ok(_host) = HostLock::take(&self.state_file) {
+            self.unclaim(name);
+        }
+    }
+
+    /// `release` for a caller that holds `HostLock` already (a second
+    /// `flock` from this process would wait for itself).
+    fn unclaim(&self, name: &str) {
+        let mut running = load_running(&self.state_file);
+        if running.get(name) == Some(&std::process::id()) {
+            running.remove(name);
+            let _ = save_running(&self.state_file, &running);
+        }
     }
 
     fn result(&self, args: &Value) -> Result<Value> {
@@ -872,32 +2020,87 @@ impl Server {
     }
 
     /// Get the sandbox ready (one of this server's: create or reuse it) and
-    /// run the task in it. Blocks.
+    /// run the task in it, over ACP when the agent and the sandbox allow it,
+    /// else with the headless command. Blocks.
+    #[allow(clippy::too_many_arguments)]
     fn execute(
-        &self,
-        agent: &str,
+        self: &Arc<Self>,
+        agent: &'static str,
         task: &str,
         model: Option<&str>,
         target: &Target,
         name: &str,
         minutes: u64,
+        follow_up: bool,
     ) -> Result<Value> {
         let spec = agent_spec(agent)?;
-        let dir: std::ffi::OsString = match target {
+        let (dir, approve, carries): (String, acp::Approve, bool) = match target {
             Target::Own(ws) => {
-                self.prepare_own(spec, name, ws)?;
-                ws.as_os_str().to_owned()
+                if !follow_up {
+                    self.prepare_own(spec, name, ws)?;
+                }
+                // A dlg-claude or dlg-codex sandbox made before the
+                // templates existed runs sbx's own image, with no adapter.
+                let carries = spec.template.is_none()
+                    || sandbox_info(name)
+                        .ok()
+                        .flatten()
+                        .is_none_or(|i| spec.carries_acp(&i.agent));
+                (ws.display().to_string(), acp::Approve::Allow, carries)
             }
-            Target::User { dir, checked } => {
+            Target::User {
+                dir,
+                checked,
+                column,
+            } => {
                 if let Some(ws) = checked
                     && !self.still_allowed(ws)
                 {
                     return Err(changed(ws));
                 }
-                dir.into()
+                (dir.clone(), acp::Approve::Deny, spec.carries_acp(column))
             }
         };
 
+        let mut note = None;
+        if spec.acp_checked && carries {
+            match self.run_acp(
+                spec, task, model, &dir, name, minutes, approve, target, follow_up,
+            ) {
+                Ok(v) => return Ok(v),
+                Err(AcpRun::Done(v)) => return Ok(v),
+                Err(AcpRun::Fallback(why)) => {
+                    note = Some(format!(
+                        "ACP: {why}; running {agent}'s headless command instead"
+                    ));
+                }
+            }
+        } else if spec.acp_checked && matches!(target, Target::Own(_)) {
+            note = Some(format!(
+                "{name} runs sbx's own {agent} image, which has no ACP adapter, so the task runs headless; \
+                 `sbx rm {name}` to have the next task make it from the {} template",
+                spec.template()
+            ));
+        }
+        if follow_up {
+            bail!("{name} has no ACP session to continue; start a new task with delegate");
+        }
+        self.run_headless(spec, task, model, &dir, name, minutes, note.as_deref())
+    }
+
+    /// The task with the agent's headless command, its stdout the answer.
+    #[allow(clippy::too_many_arguments)]
+    fn run_headless(
+        &self,
+        spec: &'static Agent,
+        task: &str,
+        model: Option<&str>,
+        dir: &str,
+        name: &str,
+        minutes: u64,
+        note: Option<&str>,
+    ) -> Result<Value> {
+        let agent = spec.name;
         let log = state_dir()?.join(format!("{name}.log"));
         let mut cmd = Command::new(sbx_bin());
         cmd.args(["exec", "-w"])
@@ -910,9 +2113,10 @@ impl Server {
         let out = self.run_with_timeout(
             name,
             cmd,
-            Duration::from_secs(minutes * 60),
+            time_limit(minutes),
             &log,
             view.transpose()?.as_deref(),
+            note,
         )?;
         let mut answer = out.stdout.trim().to_string();
         if out.cut || answer.len() > MAX_OUTPUT {
@@ -950,6 +2154,236 @@ impl Server {
         })
     }
 
+    /// The task over ACP (DL17): `sbx exec -i` runs the agent's ACP
+    /// command, or a follow-up reuses the session kept from the last turn
+    /// (or loads it again). The transcript goes to the run's log, the raw
+    /// messages to `<name>.acp.jsonl`.
+    #[allow(clippy::too_many_arguments)]
+    fn run_acp(
+        self: &Arc<Self>,
+        spec: &'static Agent,
+        task: &str,
+        model: Option<&str>,
+        dir: &str,
+        name: &str,
+        minutes: u64,
+        approve: acp::Approve,
+        target: &Target,
+        follow_up: bool,
+    ) -> Result<Value, AcpRun> {
+        let fail = |e: anyhow::Error| AcpRun::Done(text(format!("{e:#}"), true));
+        let state = state_dir().map_err(fail)?;
+        let log = state.join(format!("{name}.log"));
+        let raw_path = state.join(format!("{name}.acp.jsonl"));
+        let view = self.rex.then(|| state.join(format!("{name}.rex.log")));
+        let sink =
+            Arc::new(Sink::open(&log, view.as_deref(), !follow_up).map_err(|e| fail(e.into()))?);
+        let pane = self.start_pane(name, view.as_deref(), &sink);
+        let deadline = Instant::now() + time_limit(minutes);
+        let out_sink = sink.clone();
+        let out: Box<dyn FnMut(&str) + Send> = Box::new(move |s: &str| out_sink.text(s));
+
+        let kept = follow_up
+            .then(|| self.sessions.lock().unwrap().remove(name))
+            .flatten();
+        let (mut conn, child, fresh) = match kept {
+            Some(k) => {
+                let mut conn = k.conn;
+                conn.set_out(out);
+                conn.note("--- follow-up ---");
+                (conn, k.child, false)
+            }
+            None => {
+                let raw = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(follow_up)
+                    .write(true)
+                    .truncate(!follow_up)
+                    .open(&raw_path)
+                    .ok();
+                let mut cmd = Command::new(sbx_bin());
+                cmd.args(["exec", "-i", "-w", dir, name]).args(spec.acp);
+                let mut child = cmd
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| fail(anyhow!("cannot run sbx exec: {e}")))?;
+                let stdin = child.stdin.take().expect("piped stdin");
+                let stdout = child.stdout.take().expect("piped stdout");
+                let stderr = child.stderr.take().expect("piped stderr");
+                let (tx, rx) = std::sync::mpsc::channel();
+                acp::spawn_reader(stdout, tx);
+                drop(pump(stderr, sink.clone(), false));
+                let child = Arc::new(Mutex::new(child));
+                let conn = acp::Conn::new(
+                    Box::new(stdin),
+                    rx,
+                    acp::Raw::new(raw),
+                    spec.name,
+                    approve,
+                    out,
+                );
+                (conn, child, true)
+            }
+        };
+        self.children
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), child.clone());
+
+        let started = (|| -> Result<acp::TurnResult, acp::Error> {
+            if fresh {
+                conn.initialize(deadline)?;
+                let earlier = follow_up
+                    .then(|| {
+                        self.follows
+                            .lock()
+                            .unwrap()
+                            .get(name)
+                            .map(|f| f.session.clone())
+                    })
+                    .flatten();
+                match earlier {
+                    Some(id) => conn.load(&id, dir, deadline)?,
+                    None => conn.new_session(dir, model, deadline)?,
+                }
+            }
+            conn.prompt(task, deadline)
+        })();
+
+        let result = match started {
+            Ok(turn) => {
+                let session = conn.session.clone().unwrap_or_default();
+                self.follows.lock().unwrap().insert(
+                    name.to_string(),
+                    Follow {
+                        agent: spec.name,
+                        target: target.clone(),
+                        session,
+                        load: conn.load_session,
+                        user_agent: match target {
+                            Target::User { .. } => Some(spec.name),
+                            Target::Own(_) => None,
+                        },
+                    },
+                );
+                self.keep(name, conn, child);
+                let mut answer = turn.answer;
+                if answer.len() > MAX_OUTPUT {
+                    let mut start = answer.len() - MAX_OUTPUT;
+                    while !answer.is_char_boundary(start) {
+                        start += 1;
+                    }
+                    answer = format!(
+                        "[cut; this is the end of the answer, the full transcript is on the host in {}]\n{}",
+                        log.display(),
+                        &answer[start..]
+                    );
+                }
+                if !turn.denied.is_empty() {
+                    answer.push_str(&format!(
+                        "\n\nDenied permission requests (the sandbox's own settings didn't approve them):\n- {}",
+                        turn.denied.join("\n- ")
+                    ));
+                }
+                if turn.stop != "end_turn" {
+                    answer.push_str(&format!("\n\n(stop reason: {})", turn.stop));
+                }
+                Ok(text(answer, false))
+            }
+            Err(e) => {
+                drop(conn);
+                close_child(&child);
+                self.children.lock().unwrap().remove(name);
+                let agent = spec.name;
+                match e {
+                    acp::Error::Gone { quiet: true }
+                        if fresh && !follow_up && exited_nonzero(&child) =>
+                    {
+                        Err(AcpRun::Fallback(format!(
+                            "{} exited before it spoke ACP ({})",
+                            spec.acp.join(" "),
+                            one_line_tail(&log)
+                        )))
+                    }
+                    acp::Error::Timeout => Ok(text(
+                        format!(
+                            "{agent} did not finish within {minutes} minutes (sandbox {name}); the turn was cancelled. \
+                             The end of the transcript:\n{}",
+                            log_tail(&log, 4000)
+                        ),
+                        true,
+                    )),
+                    acp::Error::Protocol(why) => Ok(text(
+                        format!(
+                            "{agent} in sandbox {name} sent {why}, which isn't ACP, so the run ended. The end of the raw log ({}):\n{}\n\
+                             If it needs a sign-in, the user can {}.",
+                            raw_path.display(),
+                            log_tail(&raw_path, 2000),
+                            spec.sign_in(name)
+                        ),
+                        true,
+                    )),
+                    acp::Error::Refused(why) => Ok(text(why, true)),
+                    other => Ok(text(
+                        format!(
+                            "{agent} failed in sandbox {name}: {}. The end of its transcript:\n{}\n\
+                             If it needs a sign-in, the user can {}.",
+                            other.to_string().trim_end_matches('.'),
+                            log_tail(&log, 4000),
+                            spec.sign_in(name)
+                        ),
+                        true,
+                    )),
+                }
+            }
+        };
+        self.end_pane(pane, view.as_deref());
+        result
+    }
+
+    /// Keep an ACP session open for `KEEP_SESSION` after a turn; then close
+    /// it, unless a follow-up took it.
+    fn keep(self: &Arc<Self>, name: &str, conn: acp::Conn, child: Arc<Mutex<Child>>) {
+        let generation = self
+            .kept_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.sessions.lock().unwrap().insert(
+            name.to_string(),
+            Kept {
+                conn,
+                child,
+                generation,
+            },
+        );
+        let server = Arc::downgrade(self);
+        let name = name.to_string();
+        let _ = std::thread::Builder::new().spawn(move || {
+            std::thread::sleep(KEEP_SESSION);
+            let Some(server) = server.upgrade() else {
+                return;
+            };
+            let mut sessions = server.sessions.lock().unwrap();
+            if sessions
+                .get(&name)
+                .is_some_and(|k| k.generation == generation)
+                && let Some(k) = sessions.remove(&name)
+            {
+                drop(sessions);
+                drop(k.conn);
+                close_child(&k.child);
+                let mut children = server.children.lock().unwrap();
+                if children
+                    .get(&name)
+                    .is_some_and(|c| Arc::ptr_eq(c, &k.child))
+                {
+                    children.remove(&name);
+                }
+            }
+        });
+    }
+
     /// Create this server's sandbox `name` for `ws`, or check that the one
     /// there is for `ws` and reuse it.
     fn prepare_own(&self, spec: &Agent, name: &str, ws: &Path) -> Result<()> {
@@ -964,11 +2398,12 @@ impl Server {
             name: Some(name.to_string()),
             paths: vec![ws.display().to_string()],
             create_flags: vec!["--static-mcp".into(), "none".into()],
+            no_delegate: true,
             output_to_stderr: true,
             checked_workspace: Some(ws.to_path_buf()),
             ..Default::default()
         };
-        run::prepare(spec.name, &r).map_err(|e| {
+        run::prepare(spec.template(), &r).map_err(|e| {
             // Don't tell the caller which folder the other sandbox has.
             if e.downcast_ref::<run::OtherWorkspace>().is_some() {
                 other_folder(name)
@@ -976,7 +2411,7 @@ impl Server {
                 e
             }
         })?;
-        run::sync_into(name, spec.name, &r)
+        run::sync_into(name, spec.template(), &r)
     }
 
     fn list(&self) -> Result<Value> {
@@ -1005,6 +2440,26 @@ impl Server {
                 "{n}  user sandbox (allowed with --allow-sandbox; not removable here){state}"
             ));
         }
+        drop(runs);
+        // Open chats this caller may ask (DL8): delegate goes there first.
+        let primary = self
+            .caller_roots()
+            .ok()
+            .flatten()
+            .and_then(|c| c.primary.clone());
+        for c in chat::chats() {
+            if may_ask(
+                &c,
+                self.caller.as_deref(),
+                primary.as_deref(),
+                &self.sandboxes,
+            ) {
+                lines.push(format!(
+                    "{}  open chat of {}  (delegate with agent {} asks it there, where the user sees it)",
+                    c.sandbox, c.agent, c.agent
+                ));
+            }
+        }
         if lines.is_empty() {
             return Ok(text("No delegations yet.", false));
         }
@@ -1019,6 +2474,7 @@ impl Server {
             );
         }
         let _g = self.state.lock().unwrap();
+        let _host = HostLock::take(&self.state_file)?;
         let mut map = self.load();
         if !map.get(name).is_some_and(|d| self.owns(d)) {
             bail!("{name} is not a sandbox this server started");
@@ -1052,6 +2508,55 @@ impl Server {
     /// Run `cmd`, writing its stdout and stderr to `log` (and, made safe for
     /// a terminal, to `view`, which a Rex pane follows), and kill it after
     /// `timeout`. Only the end of its stdout is kept in memory.
+    /// Best effort, beside the run so it never waits on rex: a host pane
+    /// that follows `view` and stops when the run ends. Why none opened
+    /// goes to the log, in one line.
+    fn start_pane(
+        &self,
+        name: &str,
+        view: Option<&Path>,
+        sink: &Arc<Sink>,
+    ) -> Option<(std::sync::mpsc::Receiver<()>, Instant)> {
+        let view = view?;
+        let done = view.with_extension("done");
+        let _ = std::fs::remove_file(&done);
+        let pane = RexPane {
+            name: name.to_string(),
+            what: TabCommand::Log {
+                view: view.to_path_buf(),
+                done,
+            },
+        };
+        let sink = sink.clone();
+        let (finished, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if let Err(failure) = pane.open() {
+                let mut log = sink.log.lock().unwrap_or_else(PoisonError::into_inner);
+                let _ = writeln!(log, "rex: {}", failure.note());
+            }
+            drop(finished);
+        });
+        Some((rx, Instant::now()))
+    }
+
+    /// The run is over: tell the pane. A run that ends while rex is still
+    /// at work waits for it, but at most REX_WAIT after the pane was asked
+    /// for, so a long run never waits: the pane opens before it is told the
+    /// run is done, and the log has the `rex:` line by the time the answer
+    /// is read.
+    fn end_pane(
+        &self,
+        attempt: Option<(std::sync::mpsc::Receiver<()>, Instant)>,
+        view: Option<&Path>,
+    ) {
+        if let Some((rx, started)) = attempt {
+            let _ = rx.recv_timeout(REX_WAIT.saturating_sub(started.elapsed()));
+        }
+        if let Some(view) = view {
+            let _ = std::fs::write(view.with_extension("done"), "");
+        }
+    }
+
     fn run_with_timeout(
         &self,
         name: &str,
@@ -1059,34 +2564,16 @@ impl Server {
         timeout: Duration,
         log: &Path,
         view: Option<&Path>,
+        note: Option<&str>,
     ) -> Result<RunOutput> {
         let sink = Arc::new(Sink {
             log: Mutex::new(std::fs::File::create(log)?),
             view: view.map(std::fs::File::create).transpose()?.map(Mutex::new),
         });
-        let done = view.map(|v| v.with_extension("done"));
-        let mut pane_attempt = None;
-        if let (Some(view), Some(done)) = (view, &done) {
-            let _ = std::fs::remove_file(done);
-            // Best effort, beside the run so it never waits on rex: a host
-            // pane that follows the view and stops when the run ends. Why
-            // none opened goes to the log, in one line.
-            let pane = RexPane {
-                name: name.to_string(),
-                view: view.to_path_buf(),
-                done: done.clone(),
-            };
-            let sink = sink.clone();
-            let (finished, rx) = std::sync::mpsc::channel::<()>();
-            std::thread::spawn(move || {
-                if let Err(failure) = pane.open() {
-                    let mut log = sink.log.lock().unwrap_or_else(PoisonError::into_inner);
-                    let _ = writeln!(log, "rex: {}", failure.note());
-                }
-                drop(finished);
-            });
-            pane_attempt = Some((rx, Instant::now()));
+        if let Some(note) = note {
+            sink.text(&format!("{}\n", printable_line(note)));
         }
+        let pane_attempt = self.start_pane(name, view, &sink);
         let mut child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1120,22 +2607,66 @@ impl Server {
         self.children.lock().unwrap().remove(name);
         let tail = readers.0.join().unwrap_or_default();
         let _ = readers.1.join();
-        // A run that ends while rex is still at work waits for it, but at
-        // most REX_WAIT after the pane was asked for, so a long run never
-        // waits: the pane opens before it is told the run is done, and the
-        // log has the `rex:` line by the time the answer is read.
-        if let Some((rx, started)) = pane_attempt {
-            let _ = rx.recv_timeout(REX_WAIT.saturating_sub(started.elapsed()));
-        }
-        if let Some(done) = done {
-            let _ = std::fs::write(done, "");
-        }
+        self.end_pane(pane_attempt, view);
         Ok(RunOutput {
             code,
             stdout: String::from_utf8_lossy(&tail.buf).into_owned(),
             cut: tail.cut,
         })
     }
+}
+
+/// A task's time limit. A debug build (the one the shell tests run) takes
+/// `SBX_TOOLS_TEST_TIMEOUT_SECS` instead, so a test can time a run out in
+/// seconds.
+fn time_limit(minutes: u64) -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(secs) = std::env::var("SBX_TOOLS_TEST_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return Duration::from_secs(secs);
+    }
+    Duration::from_secs(minutes * 60)
+}
+
+/// How an ACP run that didn't answer ended: with this result, or with an
+/// ACP command that isn't there (exited before it said anything), which
+/// runs the headless command instead (plan, edge cases).
+enum AcpRun {
+    Done(Value),
+    Fallback(String),
+}
+
+/// End an agent's `sbx exec`: its stdin is closed already; some agents
+/// (omp, cursor) keep running after that, so kill it after a short grace.
+fn close_child(child: &Arc<Mutex<Child>>) {
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        let mut c = child.lock().unwrap();
+        if !matches!(c.try_wait(), Ok(None)) {
+            return;
+        }
+        if Instant::now() > until {
+            let _ = c.kill();
+            let _ = c.wait();
+            return;
+        }
+        drop(c);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether the agent's `sbx exec` failed (it has exited by now, or soon).
+fn exited_nonzero(child: &Arc<Mutex<Child>>) -> bool {
+    matches!(child.lock().unwrap().wait(), Ok(s) if !s.success())
+}
+
+/// The last line of a log, short.
+fn one_line_tail(log: &Path) -> String {
+    let tail = log_tail(log, 600);
+    let last = tail.lines().last().unwrap_or("no output").trim();
+    last.chars().take(200).collect()
 }
 
 /// The error for a workspace that changed between the check and the run.
@@ -1147,6 +2678,7 @@ fn changed(ws: &Path) -> anyhow::Error {
 }
 
 /// Where a delegated task runs.
+#[derive(Clone)]
 enum Target {
     /// A sandbox this server creates or reuses for this host folder.
     Own(PathBuf),
@@ -1156,33 +2688,9 @@ enum Target {
     User {
         dir: String,
         checked: Option<PathBuf>,
+        /// Its `sbx ls` agent column.
+        column: String,
     },
-}
-
-/// Mark `name` as running a task, unless it already runs one or the server
-/// runs as many as it may.
-fn claim(
-    runs: &mut HashMap<String, Run>,
-    name: &str,
-    user_agent: Option<&'static str>,
-) -> Result<()> {
-    if runs.get(name).is_some_and(|r| r.result.is_none()) {
-        bail!("{name} is still working on a task; wait for it with delegation_result");
-    }
-    if runs.values().filter(|r| r.result.is_none()).count() >= MAX_RUNNING {
-        bail!(
-            "{MAX_RUNNING} delegated tasks are already running; wait for one with delegation_result"
-        );
-    }
-    runs.insert(
-        name.to_string(),
-        Run {
-            started: Instant::now(),
-            result: None,
-            user_agent,
-        },
-    );
-    Ok(())
 }
 
 /// The error for a sandbox name taken by another folder. It names no path:
@@ -1212,12 +2720,25 @@ const REX_WAIT: Duration = Duration::from_secs(15);
 /// together in one server make it once.
 static REX_SESSION_LOCK: Mutex<()> = Mutex::new(());
 
-/// A run's Rex pane: a tab named for the sandbox in the `sbx-tools`
-/// session, opened without taking focus, that runs `REX_PANE`.
+/// What a Rex tab runs: a run's log pane, or a chat opened for the user
+/// (DL11). Nothing else: `rex_allowed` refuses any other command.
+enum TabCommand {
+    /// `REX_PANE`, following the log view `view` until `done` exists.
+    Log { view: PathBuf, done: PathBuf },
+    /// `sbx-tools run AGENT WORKSPACE`: the agent from `AGENTS`, the
+    /// workspace from the caller's own registration.
+    Chat {
+        exe: PathBuf,
+        agent: &'static str,
+        workspace: PathBuf,
+    },
+}
+
+/// A Rex tab named `name` in the `sbx-tools` session, opened without
+/// taking focus.
 struct RexPane {
     name: String,
-    view: PathBuf,
-    done: PathBuf,
+    what: TabCommand,
 }
 
 impl RexPane {
@@ -1267,14 +2788,91 @@ impl RexPane {
     }
 
     fn command(&self) -> Vec<OsString> {
-        let mut args: Vec<OsString> = ["--", "/bin/sh", "-c", REX_PANE, "sh"]
-            .into_iter()
-            .map(OsString::from)
-            .collect();
-        args.push(self.view.clone().into());
-        args.push(self.done.clone().into());
-        args.push(std::process::id().to_string().into());
-        args
+        match &self.what {
+            TabCommand::Log { view, done } => {
+                let mut args: Vec<OsString> = ["--", "/bin/sh", "-c", REX_PANE, "sh"]
+                    .into_iter()
+                    .map(OsString::from)
+                    .collect();
+                args.push(view.clone().into());
+                args.push(done.clone().into());
+                args.push(std::process::id().to_string().into());
+                args
+            }
+            TabCommand::Chat {
+                exe,
+                agent,
+                workspace,
+            } => vec![
+                "--".into(),
+                exe.clone().into(),
+                "run".into(),
+                (*agent).into(),
+                workspace.clone().into(),
+            ],
+        }
+    }
+}
+
+/// The only `rex` commands this server runs (DL11): `ls --json`, and a new
+/// tab (`window new -s SESSION ...`, or `new sbx-tools --window ...` for the
+/// session's first) running the log pane or `sbx-tools run AGENT WORKSPACE`.
+/// Never `send`, `send-key`, `capture` or anything that reads or types into
+/// a pane.
+fn rex_allowed(args: &[OsString]) -> bool {
+    let Some(w) = args
+        .iter()
+        .map(|a| a.to_str())
+        .collect::<Option<Vec<&str>>>()
+    else {
+        return false;
+    };
+    let label_ok = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && l.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && l.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    };
+    let session_ok = |s: &str| {
+        s == REX_SESSION
+            || s.strip_prefix("session:").is_some_and(|id| {
+                !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+            })
+    };
+    let command_ok = |cmd: &[&str]| match cmd {
+        ["/bin/sh", "-c", script, "sh", view, done, pid] => {
+            *script == REX_PANE
+                && view.starts_with('/')
+                && view.ends_with(".log")
+                && Path::new(done) == Path::new(view).with_extension("done")
+                && *pid == std::process::id().to_string()
+        }
+        [exe, "run", agent, ws] => {
+            crate::mcp_refresh::command_path().is_ok_and(|p| p == Path::new(exe))
+                && AGENTS.iter().any(|a| a.name == *agent && a.chat)
+                && ws.starts_with('/')
+                && !ws.contains(':')
+        }
+        _ => false,
+    };
+    match w.as_slice() {
+        ["ls", "--json"] => true,
+        [
+            "window",
+            "new",
+            "-s",
+            s,
+            "--focus=false",
+            "--shell=none",
+            label,
+            "--",
+            cmd @ ..,
+        ] => session_ok(s) && label_ok(label) && command_ok(cmd),
+        ["new", s, "--window", label, "--shell=none", "--", cmd @ ..] => {
+            *s == REX_SESSION && label_ok(label) && command_ok(cmd)
+        }
+        _ => false,
     }
 }
 
@@ -1311,43 +2909,77 @@ impl RexFailure {
 /// Longest `rex:` note in a run's log, in characters.
 const NOTE_CHARS: usize = 300;
 
-/// Run `rex ARGS` and return its stdout, waiting at most `REX_WAIT`.
+/// Run `rex ARGS`, when `rex_allowed` lets it, and return its stdout,
+/// waiting at most `REX_WAIT`.
 fn rex(args: &[OsString]) -> Result<String, RexFailure> {
-    let mut child = Command::new("rex")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| RexFailure {
+    if !rex_allowed(args) {
+        return Err(RexFailure {
             code: None,
-            message: if e.kind() == std::io::ErrorKind::NotFound {
-                "not found on PATH".to_string()
-            } else {
-                format!("cannot run: {e}")
-            },
-        })?;
-    let read = |src: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut src) = src {
-                let _ = src.read_to_end(&mut buf);
-            }
-            String::from_utf8_lossy(&buf).into_owned()
-        })
+            message: "refused: not a rex command this server runs".to_string(),
+        });
+    }
+    // Its output goes to files, not pipes: on macOS a pipe's close-on-exec
+    // flag is set after it is made, so a process another thread starts in
+    // that moment (a kept ACP session) can hold the write end, and reading
+    // the pipe to its end would wait for that process.
+    let capture = || -> std::io::Result<(PathBuf, std::fs::File)> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "sbx-tools-rex-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        Ok((path, file))
     };
-    let stdout = read(
-        child
-            .stdout
-            .take()
-            .map(|s| Box::new(s) as Box<dyn Read + Send>),
-    );
-    let stderr = read(
-        child
-            .stderr
-            .take()
-            .map(|s| Box::new(s) as Box<dyn Read + Send>),
-    );
+    let cannot = |e: std::io::Error| RexFailure {
+        code: None,
+        message: format!("cannot run: {e}"),
+    };
+    let (out_path, mut out) = capture().map_err(cannot)?;
+    let (err_path, mut err) = match capture() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_file(&out_path);
+            return Err(cannot(e));
+        }
+    };
+    let read_back = |f: &mut std::fs::File, path: &Path| {
+        let mut buf = Vec::new();
+        let _ = f
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| f.read_to_end(&mut buf));
+        let _ = std::fs::remove_file(path);
+        String::from_utf8_lossy(&buf).into_owned()
+    };
+    let spawned = match (out.try_clone(), err.try_clone()) {
+        (Ok(o), Ok(e)) => Command::new("rex")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(o)
+            .stderr(e)
+            .spawn(),
+        (Err(e), _) | (_, Err(e)) => Err(e),
+    };
+    let mut child = match spawned {
+        Ok(c) => c,
+        Err(e) => {
+            read_back(&mut out, &out_path);
+            read_back(&mut err, &err_path);
+            return Err(RexFailure {
+                code: None,
+                message: if e.kind() == std::io::ErrorKind::NotFound {
+                    "not found on PATH".to_string()
+                } else {
+                    format!("cannot run: {e}")
+                },
+            });
+        }
+    };
     let deadline = Instant::now() + REX_WAIT;
     let status = loop {
         match child.try_wait() {
@@ -1363,8 +2995,8 @@ fn rex(args: &[OsString]) -> Result<String, RexFailure> {
         }
     };
     let (stdout, stderr) = (
-        stdout.join().unwrap_or_default(),
-        stderr.join().unwrap_or_default(),
+        read_back(&mut out, &out_path),
+        read_back(&mut err, &err_path),
     );
     match status {
         Some(s) if s.success() => Ok(stdout),
@@ -1404,6 +3036,35 @@ struct RunOutput {
 struct Sink {
     log: Mutex<std::fs::File>,
     view: Option<Mutex<std::fs::File>>,
+}
+
+impl Sink {
+    /// The log and view of an ACP run, appended to (a follow-up continues
+    /// the transcript), emptied first when `fresh`.
+    fn open(log: &Path, view: Option<&Path>, fresh: bool) -> std::io::Result<Sink> {
+        let open = |p: &Path| -> std::io::Result<std::fs::File> {
+            if fresh {
+                std::fs::File::create(p)?;
+            }
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+        };
+        Ok(Sink {
+            log: Mutex::new(open(log)?),
+            view: view.map(open).transpose()?.map(Mutex::new),
+        })
+    }
+
+    /// Transcript text, already free of control characters: the same to
+    /// the log and the view.
+    fn text(&self, s: &str) {
+        let _ = self.log.lock().unwrap().write_all(s.as_bytes());
+        if let Some(view) = &self.view {
+            let _ = view.lock().unwrap().write_all(s.as_bytes());
+        }
+    }
 }
 
 /// Bytes kept of a run's stdout: enough for the answer, plus a margin.
@@ -1510,6 +3171,11 @@ impl TerminalSafe {
     }
 }
 
+/// One line of text, with no control characters.
+fn printable_line(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
 fn keep_printable(s: &str, out: &mut String) {
     out.extend(
         s.chars()
@@ -1553,6 +3219,69 @@ mod tests {
 
     fn server(roots: Vec<PathBuf>) -> Arc<Server> {
         Arc::new(Server::new(&roots).unwrap())
+    }
+
+    fn open_chat(sandbox: &str, agent: &str, ws: &str, answers: bool) -> chat::Chat {
+        chat::Chat {
+            sandbox: sandbox.into(),
+            agent: agent.into(),
+            workspace: Some(ws.into()),
+            path: "relay".into(),
+            session: None,
+            answers,
+            pid: 1,
+            socket: PathBuf::from("/x"),
+        }
+    }
+
+    #[test]
+    fn a_chat_is_picked_on_the_same_project_or_when_allowed() {
+        let p = Path::new("/nonexistent/proj");
+        let chats = [
+            open_chat("claude-proj", "claude", "/nonexistent/proj", true),
+            open_chat("codex-other", "codex", "/nonexistent/other", true),
+            open_chat("codex-proj", "codex", "/nonexistent/proj", true),
+            open_chat("copilot-proj", "copilot", "/nonexistent/proj", false),
+        ];
+        let pick = |agent, sandbox, allowed: &[String]| {
+            pick_chat(
+                &chats,
+                agent,
+                sandbox,
+                Some("claude-proj"),
+                Some(p),
+                allowed,
+            )
+            .map(|c| c.sandbox.as_str())
+        };
+        // Same project: the one on another folder is skipped.
+        assert_eq!(pick(Some("codex"), None, &[]), Some("codex-proj"));
+        // Never the caller's own chat.
+        assert_eq!(pick(Some("claude"), None, &[]), None);
+        // A chat whose agent has no delegation server can't answer.
+        assert_eq!(pick(Some("copilot"), None, &[]), None);
+        // Another project's chat only when allowed (--ask).
+        assert_eq!(pick(None, Some("codex-other"), &[]), None);
+        assert_eq!(
+            pick(None, Some("codex-other"), &["codex-other".to_string()]),
+            Some("codex-other")
+        );
+        // No caller and no allowed name: nothing to ask.
+        assert!(pick_chat(&chats, Some("codex"), None, None, None, &[]).is_none());
+        assert_eq!(mode_of(&json!({})).unwrap(), Mode::Auto);
+        assert_eq!(mode_of(&json!({"mode": "chat"})).unwrap(), Mode::Chat);
+        assert!(mode_of(&json!({"mode": "live"})).is_err());
+    }
+
+    #[test]
+    fn the_framed_message_names_the_tool_and_the_id_twice() {
+        let m = framed("omp-proj", "ab12", "Review the diff");
+        assert!(m.starts_with("[sbx-tools] omp-proj asks (id ab12):\nReview the diff\n\n"));
+        assert!(m.contains("call the answer_delegation tool with id \"ab12\""));
+        let long = "é".repeat(MAX_OUTPUT + 5);
+        let c = cap_answer(&long);
+        assert!(c.ends_with("[cut at 100000 characters]"));
+        assert_eq!(c.chars().filter(|&x| x == 'é').count(), MAX_OUTPUT);
     }
 
     #[test]
@@ -1632,6 +3361,103 @@ mod tests {
             assert_eq!(s.workspace("omp", asked.to_str()).unwrap(), want);
         }
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn caller_roots_are_its_read_write_workspaces() {
+        // The shape `sbx ls --json` prints for a sandbox `sbx-tools run`
+        // made: the project, a read-only reference, the staging mounts and
+        // a folder mounted elsewhere in the sandbox.
+        let listing = json!([{"name": "claude-proj", "agent": "claude", "workspaces": [
+            "/w/proj", "/w/ref:ro", "/c/config:/run/host-config:ro",
+            "/c/auth:/run/host-auth:ro", "/w/data:/data", "/w/odd:x:y"
+        ]}]);
+        let info = find_sandbox(&listing, "claude-proj").unwrap();
+        assert_eq!(writable_workspaces(&info), ["/w/proj", "/w/data"]);
+        let ro_first = SandboxInfo {
+            agent: "claude".into(),
+            workspaces: vec!["/w/ref:ro".into(), "/w/proj".into()],
+        };
+        assert_eq!(writable_workspaces(&ro_first), ["/w/proj"]);
+    }
+
+    /// A server for `--caller box` whose workspaces were already read.
+    fn caller_server(roots: Vec<PathBuf>, primary: Option<PathBuf>) -> Arc<Server> {
+        let mut s = Server::new(&[]).unwrap();
+        s.caller = Some("box".into());
+        let c = CallerRoots {
+            spellings: roots.clone(),
+            roots,
+            primary,
+        };
+        s.caller_roots.set(c).unwrap();
+        Arc::new(s)
+    }
+
+    #[test]
+    fn delegate_defaults_to_the_callers_primary_workspace() {
+        let tmp = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("sbxk-caller-{}", std::process::id()));
+        let (proj, data) = (tmp.join("proj"), tmp.join("data"));
+        std::fs::create_dir_all(proj.join("sub")).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let s = caller_server(vec![proj.clone(), data.clone()], Some(proj.clone()));
+        assert_eq!(s.workspace("codex", None).unwrap(), proj);
+        assert_eq!(s.workspace("codex", Some("")).unwrap(), proj);
+        // Any of its read-write workspaces, and folders inside them.
+        assert_eq!(
+            s.workspace("codex", proj.join("sub").to_str()).unwrap(),
+            proj.join("sub")
+        );
+        assert_eq!(s.workspace("codex", data.to_str()).unwrap(), data);
+        assert!(s.workspace("codex", tmp.to_str()).is_err());
+        // A caller whose primary workspace is read-only names no default.
+        let ro = caller_server(vec![data.clone()], None);
+        let e = ro.workspace("codex", None).unwrap_err().to_string();
+        assert!(
+            e.contains("read-only or gone") && e.contains("scratch"),
+            "{e}"
+        );
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn instructions_and_schema_say_when_and_where_to_delegate() {
+        let text = instructions(Some("claude-app"));
+        assert!(text.contains("ask codex to review this"), "{text}");
+        assert!(text.contains("waits up to 30 seconds"), "{text}");
+        assert!(
+            text.contains("your own project folder (the workspace of sandbox claude-app)"),
+            "{text}"
+        );
+        assert!(instructions(None).contains("an empty scratch folder"));
+        let t = tools(&[], Some("claude-app"));
+        let delegate = &t[0];
+        assert!(
+            delegate["description"]
+                .as_str()
+                .unwrap()
+                .contains("second opinion")
+        );
+        let props = &delegate["inputSchema"]["properties"];
+        assert_eq!(props["wait_seconds"]["maximum"], json!(MAX_WAIT_SECS));
+        let ws = props["workspace"]["description"].as_str().unwrap();
+        assert!(
+            ws.contains("sandbox claude-app") && ws.contains("\"scratch\""),
+            "{ws}"
+        );
+        assert_eq!(delegate_wait(&json!({})), 30);
+        assert_eq!(delegate_wait(&json!({"wait_seconds": 90})), MAX_WAIT_SECS);
+    }
+
+    #[test]
+    fn caller_must_look_like_a_sandbox_name() {
+        assert_eq!(caller_name("claude-my.proj_1").unwrap(), "claude-my.proj_1");
+        for bad in ["", "-x", "--allow-root", "a/b", "a b", "a:b"] {
+            assert!(caller_name(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -1716,12 +3542,183 @@ mod tests {
         assert_eq!(oldest_session("Error: nope", "sbx-tools"), None);
     }
 
+    /// Every argv the server builds for `rex` passes the allowlist, and
+    /// nothing else does (DL11).
+    #[test]
+    fn only_the_rex_commands_the_server_builds_are_allowed() {
+        let exe = crate::mcp_refresh::command_path().unwrap();
+        let panes = [
+            RexPane {
+                name: "dlg-omp-proj".into(),
+                what: TabCommand::Log {
+                    view: "/c/delegations/dlg-omp-proj.rex.log".into(),
+                    done: "/c/delegations/dlg-omp-proj.rex.done".into(),
+                },
+            },
+            RexPane {
+                name: "codex-proj".into(),
+                what: TabCommand::Chat {
+                    exe: exe.clone(),
+                    agent: "codex",
+                    workspace: "/srv/dev/proj".into(),
+                },
+            },
+        ];
+        for p in &panes {
+            for args in [
+                p.window_in(REX_SESSION),
+                p.window_in("session:01a2-0001"),
+                p.new_session(),
+            ] {
+                assert!(rex_allowed(&args), "{args:?}");
+            }
+        }
+        assert!(rex_allowed(&["ls".into(), "--json".into()]));
+        let os = |w: &[&str]| -> Vec<OsString> { w.iter().map(OsString::from).collect() };
+        let e = exe.to_str().unwrap();
+        for bad in [
+            os(&["send", "-b", "x", "rm -rf ~"]),
+            os(&["send-key", "-b", "x", "enter"]),
+            os(&["capture", "-b", "x"]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "sbx-tools",
+                "--focus=false",
+                "--shell=none",
+                "t",
+                "--",
+                "/bin/sh",
+                "-c",
+                "id",
+            ]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "work",
+                "--focus=false",
+                "--shell=none",
+                "t",
+                "--",
+                e,
+                "run",
+                "codex",
+                "/w",
+            ]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "sbx-tools",
+                "--focus=false",
+                "--shell=none",
+                "t",
+                "--",
+                e,
+                "run",
+                "shell",
+                "/w",
+            ]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "sbx-tools",
+                "--focus=false",
+                "--shell=none",
+                "t",
+                "--",
+                e,
+                "run",
+                "codex",
+                "w",
+            ]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "sbx-tools",
+                "--focus=false",
+                "--shell=none",
+                "t",
+                "--",
+                e,
+                "run",
+                "codex",
+                "/w:/x",
+            ]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "sbx-tools",
+                "--focus=false",
+                "--shell=none",
+                "t",
+                "--",
+                "/usr/bin/env",
+                "run",
+                "codex",
+                "/w",
+            ]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "sbx-tools",
+                "--focus=false",
+                "--shell=none",
+                "--bad",
+                "--",
+                e,
+                "run",
+                "codex",
+                "/w",
+            ]),
+            os(&[
+                "window",
+                "new",
+                "-s",
+                "sbx-tools",
+                "--shell=none",
+                "t",
+                "--",
+                e,
+                "run",
+                "codex",
+                "/w",
+            ]),
+            os(&[
+                "new",
+                "other",
+                "--window",
+                "t",
+                "--shell=none",
+                "--",
+                e,
+                "run",
+                "codex",
+                "/w",
+            ]),
+        ] {
+            assert!(!rex_allowed(&bad), "{bad:?}");
+        }
+        // rex() refuses before running anything.
+        let refused = rex(&os(&["capture", "-b", "x"])).unwrap_err();
+        assert_eq!(refused.code, None);
+        assert!(refused.message.starts_with("refused"));
+    }
+
     #[test]
     fn rex_pane_args_open_a_named_tab_without_focus() {
         let pane = RexPane {
             name: "dlg-omp-proj".into(),
-            view: "/v.rex.log".into(),
-            done: "/v.rex.done".into(),
+            what: TabCommand::Log {
+                view: "/v.rex.log".into(),
+                done: "/v.rex.done".into(),
+            },
         };
         let args = pane.window_in("sbx-tools");
         let words: Vec<&str> = args.iter().map(|a| a.to_str().unwrap()).collect();
@@ -1933,7 +3930,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            tools(&[])[0]["inputSchema"]["properties"]["agent"]["enum"],
+            tools(&[], None)[0]["inputSchema"]["properties"]["agent"]["enum"],
             json!(names)
         );
     }
@@ -1946,12 +3943,32 @@ mod tests {
             .iter()
             .chain(crate::init::BUILTIN_AGENTS.iter())
             .copied()
-            .filter(|a| *a != "shell")
+            .filter(|a| *a != "shell" && acp_agent(a) == *a)
             .collect();
         let mut names = agent_names();
         want.sort_unstable();
         names.sort_unstable();
         assert_eq!(names, want);
+        // Every row has an ACP command (DL17); claude and codex take it
+        // from their templates, which are in `stage::TEMPLATES`.
+        for a in &AGENTS {
+            assert!(!a.acp.is_empty(), "{} has no ACP command", a.name);
+            if let Some(t) = a.template {
+                assert!(crate::stage::TEMPLATES.contains(&t), "{t}");
+                assert_eq!(acp_agent(t), a.name);
+            }
+        }
+    }
+
+    #[test]
+    fn claude_and_codex_need_their_template_for_acp() {
+        let claude = agent_spec("claude").unwrap();
+        assert!(claude.carries_acp("claude-acp"));
+        assert!(claude.carries_acp("ghcr.io/ricardodantas/sbx-tools/claude-acp:1"));
+        assert!(!claude.carries_acp("claude"));
+        assert!(agent_spec("omp").unwrap().carries_acp("omp"));
+        assert_eq!(claude.template(), "claude-acp");
+        assert_eq!(agent_spec("copilot").unwrap().template(), "copilot");
     }
 
     #[test]
@@ -2042,6 +4059,11 @@ mod tests {
             "omp"
         );
         assert_eq!(agent("example.com/x/agy@sha256:abc").unwrap(), "agy");
+        assert_eq!(agent("claude-acp").unwrap(), "claude");
+        assert_eq!(
+            agent("ghcr.io/ricardodantas/sbx-tools/codex-acp:1").unwrap(),
+            "codex"
+        );
         // Only the templates are read from an image reference.
         assert!(agent("example.com/x/copilot:1").is_err());
         let shell = agent("shell").unwrap_err().to_string();
@@ -2112,7 +4134,7 @@ mod tests {
 
     #[test]
     fn schema_names_the_allowed_sandboxes() {
-        let t = tools(&["omp-sbx".into()]);
+        let t = tools(&["omp-sbx".into()], None);
         let schema = &t[0]["inputSchema"];
         assert_eq!(schema["required"], json!(["task"]));
         let help = schema["properties"]["sandbox"]["description"]
@@ -2120,7 +4142,7 @@ mod tests {
             .unwrap();
         assert!(help.contains("Allowed: omp-sbx."), "{help}");
         assert!(help.contains("MCP servers"), "{help}");
-        let none = tools(&[]);
+        let none = tools(&[], None);
         let help = none[0]["inputSchema"]["properties"]["sandbox"]["description"]
             .as_str()
             .unwrap();

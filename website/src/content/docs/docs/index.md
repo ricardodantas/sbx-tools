@@ -37,8 +37,9 @@ $ sbx-tools init     # keep the project's sandbox setup in sbxenv.yaml
 The first `sbx run` in a folder creates a sandbox named after the agent and
 the folder (here `claude-my-project`) and starts the agent in your
 terminal; later runs re-attach to it. Any agent sbx ships works the same
-way, and so do the two templates: `omp` for Oh My Pi with your Claude
-subscription, `agy` for Google Antigravity.
+way, and so do this project's templates: `omp` for Oh My Pi with your
+Claude subscription, `agy` for Google Antigravity, and `claude-acp` and
+`codex-acp` for Claude Code and Codex with their ACP adapters.
 [Supported agents](/docs/reference/agents/) lists every agent and what it
 brings. Add `--dry-run` to see the `sbx` commands first.
 
@@ -60,7 +61,8 @@ brings. Add `--dry-run` to see the `sbx` commands first.
 | `mise` | kit (mixin) | Adds mise and a baked toolchain to any sandbox. See [the mise kit](/docs/guides/mise-kit/). |
 | `omp` | template (workload) | Runs Oh My Pi, with `agy` installed too, and your host omp and agy config. |
 | `agy` | template (workload) | Runs the Google Antigravity CLI with your host agy config. |
-| `sbx-tools` | CLI | Starts any sbx agent, and the two templates, with your host config; sets up your shell and `sbx`, writes `sbxenv.yaml` files, and runs a host-side MCP server that lets agents hand tasks to each other. |
+| `claude-acp`, `codex-acp` | templates (workload) | Claude Code and Codex with their ACP adapters, which [delegation](/docs/guides/delegation/) drives; your host config as for `claude` and `codex`. |
+| `sbx-tools` | CLI | Starts any sbx agent, and this project's templates, with your host config; sets up your shell and `sbx`, writes `sbxenv.yaml` files, and runs a host-side MCP server that lets agents hand tasks to each other. |
 
 A *template* is a **workload kit**: it decides which agent starts. A *kit*
 is a **mixin**: an overlay you add with `--kit`. Neither is

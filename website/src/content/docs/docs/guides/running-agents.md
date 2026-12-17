@@ -39,7 +39,7 @@ $ sbx-tools run omp
 | Option | Use it when | Without it |
 | --- | --- | --- |
 | `--name NAME` | You want a second sandbox for the same folder, or a name of your own | The name is `<agent>-<folder>`, lowercased |
-| `--with-credentials` (claude, omp, agy) | You trust this sandbox with your host sign-ins and don't want to sign in again | Sign in once inside the sandbox; host tokens stay on the host |
+| `--with-credentials` (claude, claude-acp, omp, agy) | You trust this sandbox with your host sign-ins and don't want to sign in again | Sign in once inside the sandbox; host tokens stay on the host |
 | `--sync LIST` | You want only some of your config (`skills`, `agents`, `mcp`, `rules`), or your rules file too | Skills, subagents and MCP servers are copied in on every run (`SBX_TOOLS_SYNC` changes the default) |
 | `--no-sync` | You want the agent's own defaults, not your host config | Your allowlisted host config is copied in on every run |
 | `--no-mise` | You bring your own toolchain, or want the smallest sandbox | The mise kit is added when the sandbox is created |
@@ -220,7 +220,7 @@ those tokens. It works on an existing sandbox too, since sign-ins are
 copied on every run. What it copies is in
 [Config sync and secrets](/docs/guides/config-sync/#credentials).
 
-It works for claude, omp and agy; other agents refuse it.
+It works for claude, claude-acp, omp and agy; other agents refuse it.
 
 :::caution
 omp and agy save sign-ins to the template's sign-in store, which every
@@ -301,7 +301,7 @@ entries, such as `mcp-gateway`, stay.
   with `sbx policy approval ls` on the host.
 
 A server you add on the host shows up the next time you run the agent. For
-claude, omp and agy, `--with-credentials` passes a server's
+claude, claude-acp, omp and agy, `--with-credentials` passes a server's
 `Authorization` header through as well:
 
 ```console

@@ -83,20 +83,24 @@ templates/
   agy/
     agy.yaml
     agy.dockerfile
+  claude-acp/               Claude Code + claude-agent-acp (delegation plan DL19)
+  codex-acp/                Codex + codex-acp, the adapter built from source
 shared/
-  base.dockerfile           base fragment both templates build on
+  base.dockerfile           base fragment every template builds on
   bin/                      sbx-launch, sbx-agent, sbx-config-sync (in-sandbox scripts)
   policy/                   network-policy snippets kept in one place
 cli/                        sbx-tools in Rust: run, stage, init, mcp, shell-init
 scripts/
   image-size                sums compressed layer sizes, enforces the budgets
   sync-shared               copies shared/ into each template
+  acp-watch                 one PR per upstream release of the ACP templates' pins
   test, brew-formula
 tests/                      shell test suites
 .github/workflows/
   release.yml               push to main: release changed images (minor bump)
   cli-release.yml           push to main: test the CLI, release a new version
-  ci.yml                    PRs touching kits or templates: checks, builds, sizes
+  ci.yml                    every PR: checks, builds, sizes, smoke test; ci-ok
+  acp-watch.yml             hourly: bump PRs for claude-acp and codex-acp
 docs/                       this plan and its design docs
 ```
 
@@ -1326,6 +1330,131 @@ entrypoint, `sbx-launch`, which `sbx exec` doesn't run.
   `flock`. Docs: `sbx exec NAME omp|agy` needs a sandbox made from omp or
   agy 1.7.0 or later; older ones use `sbx exec -it NAME sbx-launch omp`;
   `SBX_LAUNCH_SYNC=always` forces a config copy from an exec.
+
+### Phase 18: delegation on by default (CLI 1.22.0)
+
+Plan: [delegation-plan.md](delegation-plan.md), Phase 1 (DL1 to DL5);
+probe results in its Phase 0.
+
+- Every sandbox `sbx-tools run` creates gets its own registration of the
+  delegation server, `sbx-tools-<sandbox>` running
+  `sbx-tools mcp --caller <sandbox>` (`delegation_reg.rs`), added before
+  `sbx create` and loaded with `--static-mcp sbx-tools-<sandbox>`. A static
+  set also stops the agent from loading other registrations itself (P1).
+  Skipped for `shell`, `--no-delegate`, `SBX_TOOLS_DELEGATE=0`,
+  `--static-mcp none` and `--static-mcp sbx-tools` (two delegation servers
+  hide each other's tools, P2). On re-attach a sandbox made before gets its
+  registration and `sbx mcp load`, once.
+- `--caller` (hidden): the server reads the caller's workspaces with
+  `sbx inspect` (retrying 10 s while the sandbox is being made), defaults
+  `workspace` to the primary one, allows its writable ones, and takes
+  `"scratch"` for the scratch folder.
+- `sbx-tools mcp refresh` (and so `setup`) removes a sandbox's registration
+  once the sandbox is gone (`sbx mcp rm --force`), and loads a sandbox's
+  registration again after registering it again.
+- Limits are host-wide: `running.json` and `delegations.json` under an
+  `flock` on `state.lock`; 4 running tasks and 12 delegated sandboxes on
+  the host, whichever server started them.
+- `delegate` waits up to `wait_seconds` (default 30, max 40) and returns
+  the answer when the run ends by then; the start happens in order with the
+  other requests (`mcp_common::Reply::Later`), the wait off the main loop.
+  `instructions` and the `delegate` description name trigger phrases and
+  the caller's workspace.
+- Docs: the delegation guide leads with "how it's set up" and moves
+  `sbx mcp add` to "plain sbx and old sandboxes"; CLI and MCP references,
+  README, SKILL.md, site.ts, config-sync.md.
+
+### Phase 19: the `claude-acp` and `codex-acp` templates (CLI 1.23.0)
+
+Plan: [delegation-plan.md](delegation-plan.md), Phase 3 (DL19, DL23).
+
+- Two workload templates on the shared base: `claude-acp` (claude-agent-acp
+  0.118.1's archive, adapter and Claude Code, pinned by digest) and
+  `codex-acp` (the codex 0.178.0 package, codex-acp 2.16.1 compiled with
+  `bun build --compile` from its pinned commit). 225 and 249 MB compressed,
+  budgets 270 and 300 MB. Design: [templates/claude-acp.md](templates/claude-acp.md),
+  [templates/codex-acp.md](templates/codex-acp.md).
+- `sbx-launch` sets up Claude Code and Codex as sbx's own images do: the
+  proxy's sentinel credentials, trust, approvals off, the `sbx-gateway`
+  MCP entry.
+- CLI: rows `claude-acp` and `codex-acp` (claude's and codex's paths, the
+  template's image), `stage::TEMPLATES`, `init`, `shell-init`.
+- `acp-watch.yml` and `scripts/acp-watch`: one PR per upstream release
+  (claude-agent-acp, Codex, codex-acp), auto-merged when `ci-ok` passes.
+  `ci.yml` runs on every PR with a `changes` job, an offline `--version`
+  smoke test for the ACP images and the always-reporting `ci-ok`;
+  `release.yml` releases both images and names the upstream versions.
+- Docs: the two design docs, release-workflow.md, image-size.md,
+  config-sync.md, the templates, agents, releases and index pages, README,
+  SKILL.md, AGENTS.md.
+
+### Phase 20: delegated agents over ACP (CLI 1.24.0)
+
+Plan: [delegation-plan.md](delegation-plan.md), Phase 4 (DL17, DL18, DL20,
+DL21).
+
+- `cli/src/acp.rs`: a hand-written ACP v1 client (JSON-RPC lines over the
+  `sbx exec -i` pipe, threads, no async runtime): `initialize` with no
+  `fs` or `terminal`, `session/new`, `session/load`, `session/prompt`,
+  `session/cancel`; messages assembled by `messageId` (a full message
+  replaces its chunks); permission answers by sandbox (DL18); every other
+  agent request refused; lines over 4 MiB, invalid JSON and non-JSON-RPC
+  end the run.
+- `AGENTS` rows gain an ACP command, `acp_checked` and (claude, codex) a
+  template. omp, agy, claude, codex and copilot run over ACP; dlg-claude
+  and dlg-codex sandboxes come from the `claude-acp` and `codex-acp`
+  templates; an old sbx-image sandbox, or an ACP command that exits before
+  it speaks, runs the headless command.
+- The run log is a transcript, the raw messages go to
+  `<name>.acp.jsonl` (10 MB cap); `delegate` gains `follow_up` (the
+  session is kept 10 minutes, then loaded again where the agent can).
+- End to end with the real sbx: omp, agy, claude and copilot answered and
+  answered a follow-up in the same session; codex's session opened and the
+  prompt reached ChatGPT (usage limit on the test account).
+
+### Phase 21: chats the user can see (CLI 1.25.0)
+
+Plan: [delegation-plan.md](delegation-plan.md), Phases 5 and 6 (DL6 to
+DL15).
+
+- `cli/src/chat.rs`: `sbx-tools run` runs `sbx run` on a pseudo-terminal it
+  owns (for omp, agy, claude, codex and copilot, in a terminal; `--no-chat`
+  and `SBX_TOOLS_CHAT=0` opt out), with a socket in `~/.cache/sbx-tools/chats`
+  (or `/tmp/sbx-tools-<uid>` when that path is too long for one) and a
+  registry file. It types a message only after the user's first Enter,
+  while keys (3 s) and screen (2 s) are quiet and nothing typed is
+  pending, as a sanitised bracketed paste, Enter only after the echo.
+- `cli/src/asks.rs` and `mcp.rs`: `delegate` sends a task to an open chat
+  the caller may ask (same project, or `--ask NAME`), `answer_delegation`
+  on the chat's own server answers it, records under `delegations/asks/`
+  refuse cycles and a third hop; `mode` picks auto, chat or headless.
+- End to end with real claude and copilot chats: questions both ways, a
+  cycle refused, a question held while the user typed.
+
+### Phase 22: live paths with `--live` (CLI 1.26.0)
+
+Plan: [delegation-plan.md](delegation-plan.md), Phase 7 (DL22, P15 to
+P17).
+
+- `cli/src/live.rs`: with `sbx-tools run --live` (or `SBX_TOOLS_LIVE=1`) a
+  question reaches the open chat through the agent's own path: `claude
+  --resume` into a background session the chat attaches to, `codex queue`
+  on the open thread, `opencode run --session` on the newest session; the
+  relay types it when that fails. Without `--live` nothing changes.
+- End to end: claude answered over its path in sbx's image and in
+  `claude-acp`; codex (both) and opencode showed the question in the chat,
+  their turns stopped at the test host's missing sign-ins.
+
+### Phase 23: a chat opened for the user in Rex (CLI 1.27.0)
+
+Plan: [delegation-plan.md](delegation-plan.md), Phase 8 (DL11).
+
+- `sbx-tools run --rex` puts `--rex` in the sandbox's registration. On a
+  Mac, `mode: "chat"` with no open chat then opens one in a tab of Rex's
+  `sbx-tools` session (`sbx-tools run AGENT FOLDER`) and asks it there.
+- Every `rex` call passes `rex_allowed`: `ls --json` and new tabs running
+  the log pane or `sbx-tools run`, nothing that types into or reads a pane.
+- End to end with Rex for Mac: claude opened in a tab, asked, answered.
 
 ## Lessons carried over from `sandbox-dev`
 

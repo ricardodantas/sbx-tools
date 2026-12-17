@@ -33,7 +33,9 @@ already in place.
 
 From the project folder: `sbx run AGENT` (or `sbx-tools run AGENT`), for
 any sbx agent (claude, codex, copilot, cursor, devin, docker-agent, droid,
-kiro, opencode) or the omp and agy templates. The first run creates sandbox
+kiro, opencode) or the omp, agy, claude-acp and codex-acp templates. Pick
+`claude-acp` or `codex-acp` over sbx's `claude` or `codex` when delegation
+should drive that agent over ACP; by hand they are the same chat. The first run creates sandbox
 `<agent>-<folder>`; later runs re-attach to it. Each agent gets its own
 host skills, subagents and MCP servers (copied in, and merged into its MCP
 file with `sbx exec` for sbx's agents, keeping sbx's `mcp-gateway`): remote
@@ -115,15 +117,25 @@ the user wants their config there.
 
 ## Hand a task to another agent
 
-On the host, once:
+Nothing to set up: `sbx-tools run` (so `sbx run AGENT` after setup)
+registers a delegation server for each sandbox it makes,
+`sbx-tools-<sandbox>` running `sbx-tools mcp --caller <sandbox>`, and
+creates the sandbox with `--static-mcp sbx-tools-<sandbox>`. A sandbox made
+before that gets it loaded the next time the user opens it with
+`sbx-tools run`. `--no-delegate` or `SBX_TOOLS_DELEGATE=0` turns it off
+(also skipped for `shell`, `--static-mcp none` and `--static-mcp
+sbx-tools`). `sbx-tools setup` removes the registration of a sandbox that
+is gone. To check it: `sbx mcp ls` on the host lists
+`sbx-tools-<sandbox>` as `ready`; in the sandbox, your tools should
+include `delegate`, `delegation_result`, `list_delegations` and
+`remove_delegation`. If they don't, the user opens the sandbox again with
+`sbx-tools run`.
+
+For a sandbox made with plain sbx, or for `--allow-root`,
+`--allow-sandbox` and `--rex`, the user registers one shared server:
 `sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev`,
-then start the caller with `--static-mcp sbx-tools` or
-`sbx mcp load sbx-tools --sandbox <name>`. To check it: `sbx mcp ls` on
-the host lists `sbx-tools` as `ready` (`sbx mcp inspect sbx-tools` shows
-its command and arguments); in the sandbox, your tools should include
-`delegate`, `delegation_result`, `list_delegations` and
-`remove_delegation`. If they don't, the sandbox was made without the
-server: the user runs `sbx mcp load sbx-tools --sandbox <name>`. After an
+then starts the caller with `--static-mcp sbx-tools` or
+`sbx mcp load sbx-tools --sandbox <name>`. After an
 upgrade of sbx-tools, `sbx-tools setup` (run by the installers) registers
 again any sbx-tools server that sbx starts by a full path to an old version,
 keeping its arguments; `sbx-tools mcp refresh [--dry-run]` does it by hand.
@@ -135,7 +147,7 @@ sandbox isn't enough.
 
 The caller can be any agent whose sandbox loads sbx's MCP gateway (omp
 and agy do; sbx adds it to claude, codex, copilot, devin, kiro and
-opencode; only omp is tested as the caller). If `delegate` isn't among your tools, this
+opencode; omp and claude are tested as the caller). If `delegate` isn't among your tools, this
 agent can't delegate. The task runs in `omp`, `agy`, or any agent sbx
 runs: `claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`,
 `droid`, `kiro`, `opencode` (headless, tool use approved). `shell` is
@@ -144,13 +156,19 @@ refused.
 Inside the calling sandbox, the MCP tools:
 
 1. `delegate` {agent, task, workspace?, model?, timeout_minutes?,
-   sandbox?} returns at once with a run name. By default it creates its
+   wait_seconds?, sandbox?} waits up to `wait_seconds` (default 30, max
+   40) and returns the answer if the agent is done by then, else a run
+   name. Use it when the user says "ask codex ...", "get a second opinion
+   from claude", "have copilot check ...". By default it creates its
    own sandbox, `dlg-<agent>-<folder>`, even if the user named another
    sandbox. The task text is all the other agent
-   sees, so make it complete. `workspace` must be an absolute folder,
-   without `:`, inside an `--allow-root` folder; without it the agent gets
-   a scratch folder. At most 4 tasks run at once and at most 12 delegated
-   sandboxes are kept: `remove_delegation` frees one. "already exists for
+   sees, so make it complete. Without `workspace` the agent works in your
+   own project folder (through the sandbox's own registration) or in a
+   scratch folder (through the shared one); `"scratch"` asks for the
+   scratch folder. Another `workspace` must be an absolute folder, without
+   `:`, inside your sandbox's writable workspaces or an `--allow-root`
+   folder. At most 4 tasks run at once on the host and at most 12
+   delegated sandboxes are kept: `remove_delegation` frees one. "already exists for
    another folder" means two folders map to one sandbox name; the user
    removes that sandbox on the host with `sbx rm NAME`.
    **A sandbox the user already has** ("ask omp-sbx to ..."): pass
@@ -167,13 +185,43 @@ Inside the calling sandbox, the MCP tools:
    included. Never
    name the sandbox you are running in. `remove_delegation` never removes
    it.
+   **Follow-ups**: `delegate` {follow_up: <run name>, task} sends the next
+   turn to the same agent session (omp, agy, claude, codex and copilot run
+   over ACP, so they keep their context; the session stays open 10
+   minutes). Leave agent, sandbox and workspace out. A run that went
+   headless (cursor, devin, docker-agent, droid, kiro, opencode) can't be
+   followed up: start a new task. In one of the user's own sandboxes,
+   permission requests its config didn't approve are denied and listed at
+   the end of the answer; tell the user.
+   **Open chats**: when the user has a chat of that agent open on the same
+   project (`sbx run codex` in another terminal), `delegate` types the task
+   into that chat ("Sent the question to the open codex chat in ..."); the
+   user sees it there and that agent answers with `answer_delegation`.
+   `mode` picks: `auto` (default), `chat` (only an open chat; refused when
+   none is), `headless` (never a chat). `model`, or a `workspace` other
+   than `"scratch"` or the chat's folder, skips the chat in `auto`. Chats
+   on other projects need `sbx run <agent> --ask NAME` on your sandbox;
+   `list_delegations` shows the chats you may ask. An ask that would loop
+   back to you, or pass a question on a second time, is refused: answer
+   the question you were asked instead. A chat opened with `--live`
+   (claude, codex, opencode) gets the question through the agent's own
+   path instead of typing; nothing changes for you. If your sandbox was
+   started with `--rex` on a Mac, `mode: "chat"` with no chat open opens
+   one for the user in a Rex tab ("Opening a codex chat for the user ...");
+   the question waits there until the user has pressed Enter in it once.
 2. `delegation_result` {name, wait_seconds ≤ 40}: poll until the answer
-   comes back. "still working" means call it again. sbx's gateway drops
-   calls that take longer than about 50 seconds, which is why `delegate`
-   doesn't wait.
+   comes back. "still working" means call it again (it shows the end of
+   the run's transcript). sbx's gateway drops calls that take longer than
+   about 50 seconds, which is why `delegate` waits at most 40 seconds.
 3. `list_delegations`, `remove_delegation` {name}: list or delete the
    delegated sandboxes for folders this server allows (the list also shows
    the user's allowed sandboxes, which can't be removed).
+4. `answer_delegation` {id, answer}: a message in your own chat that starts
+   with `[sbx-tools] NAME asks (id ID):` is another agent asking you
+   through the user's chat. Do what it asks, then call this once with that
+   id and your full answer: the asking agent sees only what you send here.
+   If you can't do it, still answer, saying why. The user may be watching
+   and can step in.
 
 On a quota error ("Individual quota reached"), call `delegate` again with
 another `model` (for agy, a name from `agy models`; for opencode and

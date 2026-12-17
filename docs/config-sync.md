@@ -97,7 +97,8 @@ list unless it is `none`.
    `sbx create --name <name> [SBX_CREATE_FLAGS] --kit ghcr.io/ricardodantas/sbx-tools/mise:1 ghcr.io/ricardodantas/sbx-tools/<template>:1 <PATH>... <config>:/run/host-config:ro <auth>:/run/host-auth:ro`.
    `--no-mise` drops the mise kit. The first `PATH` (default `.`) is the
    workspace. For sbx's own agents the image is the agent name (`claude`,
-   `codex`, ...). For claude, codex, cursor and opencode, `--skills off` is
+   `codex`, ...); `claude-acp` and `codex-acp` take this project's image.
+   For claude, codex, cursor, opencode and the two ACP images, `--skills off` is
    added when skills are synced and the create flags have no `--skills`:
    sbx otherwise mounts its skills store read-only over their skills folder
    (plan decision 9).
@@ -176,6 +177,16 @@ a unit test fails when a built-in row names one.
 | kiro | `.kiro/skills/`, `.agents/skills/` | `.kiro/agents/` | none yet |
 | opencode | `.config/opencode/skills/`, `.claude/skills/`, `.agents/skills/` | `.config/opencode/agents/` | `.config/opencode/AGENTS.md`, as a marked block in sbx's file |
 | shell | none | none | none |
+| claude-acp | as claude | as claude | as claude |
+| codex-acp | as codex | as codex | as codex |
+
+`claude-acp` and `codex-acp` are this project's images of Claude Code and
+Codex ([templates/claude-acp.md](templates/claude-acp.md),
+[templates/codex-acp.md](templates/codex-acp.md)) but are treated as sbx's
+agents here: their rows reuse claude's and codex's paths and MCP file, the
+copy runs with `sbx exec` after the start, and MCP servers are merged on
+the host. Only the image differs (`run::kit_ref`, overridden with
+`SBX_CLAUDE_ACP_KIT` and `SBX_CODEX_ACP_KIT`).
 
 A rule that goes into a file sbx owns is staged under
 `.sbx-tools/rules/<path>` (for example `.sbx-tools/rules/.codex/AGENTS.md`)
@@ -443,7 +454,13 @@ An entry of the same name from the host config wins. sbx itself writes an
 `mcp-gateway` entry into the MCP file of claude, codex, copilot, devin,
 kiro and opencode (plan phase 15.0); the host-side merge keeps it, and a
 host server of that name is left out. This is how the `sbx-tools mcp`
-delegation server (plan D11) reaches the agents.
+delegation server (plan D11) reaches the agents. The gateway serves the
+sandbox's static MCP set: `sbx-tools run` registers the sandbox's own
+delegation server, `sbx-tools-<sandbox>` (`sbx-tools mcp --caller
+<sandbox>`), and adds `--static-mcp sbx-tools-<sandbox>` to `sbx create`
+(docs/delegation-plan.md, DL1 to DL3; `--no-delegate` leaves it out).
+That registration is made on the host and never comes from a staged
+config.
 
 ## Credentials
 

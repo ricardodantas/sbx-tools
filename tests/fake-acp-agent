@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# fake-acp-agent: a scripted ACP agent for tests/sbx-tools-mcp.test.sh. The
+# fake sbx runs it for `sbx exec -i -w DIR NAME <ACP command>`, with these
+# arguments after `exec`. Every line it receives goes to $T/acp-in.
+#
+# $T/acp-mode picks what it does (default: answer):
+#   answer      the prompt's answer in two chunks of one message
+#   snapshot    a draft chunk, then a full message that replaces it
+#   permission  asks session/request_permission first; the chosen option
+#               goes to $T/acp-perm
+#   fs          asks fs/read_text_file first; the error code goes to $T/acp-fs
+#   init-error  initialize fails with "Authentication required"
+#   hang        never answers the prompt
+#   garbage     prints a line that isn't JSON instead of answering
+#   exit        exits 127 at once, as when the ACP command doesn't exist
+#
+# The answer is what $T/exec-hook prints for `exec ARGS -- TASK` (its exit
+# code other than 0 becomes a JSON-RPC error), else "ANSWER: TASK". A
+# second prompt in one process is prefixed "turn N in SESSION: ".
+set -u
+mode="$(cat "$T/acp-mode" 2>/dev/null || echo answer)"
+if [ "$mode" = exit ]; then
+  echo "fake-acp-agent: acp: command not found" >&2
+  exit 127
+fi
+session="" turn=0
+
+send() { printf '%s\n' "$1"; }
+reply() { jq -cn --argjson id "$1" --argjson r "$2" '{jsonrpc: "2.0", id: $id, result: $r}'; }
+fail() { jq -cn --argjson id "$1" --arg m "$2" '{jsonrpc: "2.0", id: $id, error: {code: -32000, message: $m}}'; }
+update() {
+  jq -cn --arg s "$session" --argjson u "$1" '{jsonrpc: "2.0", method: "session/update", params: {sessionId: $s, update: $u}}'
+}
+# The text goes through stdin: an answer can be larger than a command line.
+chunk() {
+  printf '%s' "$2" | jq -cRs --arg s "$session" --arg id "$1" \
+    '{jsonrpc: "2.0", method: "session/update", params: {sessionId: $s,
+      update: {sessionUpdate: "agent_message_chunk", messageId: $id, content: {type: "text", text: .}}}}'
+}
+
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$T/acp-in"
+  id="$(jq -c '.id // null' <<< "$line")"
+  method="$(jq -r '.method // ""' <<< "$line")"
+  case "$method" in
+    initialize)
+      if [ "$mode" = init-error ]; then send "$(fail "$id" "Authentication required")"; continue; fi
+      send "$(reply "$id" '{"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}')" ;;
+    session/new)
+      session="s-$$"
+      send "$(reply "$id" "$(jq -cn --arg s "$session" '{sessionId: $s,
+        modes: {currentModeId: "default", availableModes: [{id: "default"}, {id: "bypassPermissions"}]},
+        configOptions: [{id: "model", category: "model", currentValue: "m0"}]}')")" ;;
+    session/load)
+      session="$(jq -r .params.sessionId <<< "$line")"
+      send "$(chunk old "replayed history")"
+      send "$(reply "$id" '{}')" ;;
+    session/set_mode|session/set_config_option|session/set_model)
+      send "$(reply "$id" '{}')" ;;
+    session/prompt)
+      turn=$((turn + 1))
+      task="$(jq -r '.params.prompt[0].text' <<< "$line")"
+      case "$mode" in
+        garbage) echo "Please sign in at https://example.com/device"; continue ;;
+        hang) exec sleep 600 ;;
+        permission)
+          send '{"jsonrpc":"2.0","id":80,"method":"session/request_permission","params":{"toolCall":{"toolCallId":"t1","title":"run `npm install`"},"options":[{"optionId":"ok","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}'
+          IFS= read -r resp; printf '%s\n' "$resp" >> "$T/acp-in"
+          jq -r '.result.outcome.optionId // .result.outcome.outcome' <<< "$resp" > "$T/acp-perm" ;;
+        fs)
+          send '{"jsonrpc":"2.0","id":70,"method":"fs/read_text_file","params":{"path":"/etc/hosts"}}'
+          IFS= read -r resp; printf '%s\n' "$resp" >> "$T/acp-in"
+          jq -r '.error.code' <<< "$resp" > "$T/acp-fs" ;;
+      esac
+      if [ -x "$T/exec-hook" ]; then
+        out="$("$T/exec-hook" exec "$@" -- "$task" 2>&1)"; rc=$?
+      else
+        out="ANSWER: $task"; rc=0
+      fi
+      if [ "$rc" -ne 0 ]; then send "$(fail "$id" "$out")"; continue; fi
+      [ "$turn" -gt 1 ] && out="turn $turn in $session: $out"
+      send "$(update '{"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Read files", "status": "completed"}')"
+      if [ "$mode" = snapshot ]; then
+        send "$(chunk m1 "draft")"
+        printf '%s' "$out" | jq -cRs --arg s "$session" \
+          '{jsonrpc: "2.0", method: "session/update", params: {sessionId: $s,
+            update: {sessionUpdate: "agent_message", messageId: "m1", content: [{type: "text", text: .}]}}}'
+      else
+        send "$(chunk "m$turn" "${out:0:3}")"
+        send "$(chunk "m$turn" "${out:3}")"
+      fi
+      send "$(reply "$id" '{"stopReason": "end_turn"}')" ;;
+    "") ;;
+    *) [ "$id" != null ] && send "$(jq -cn --argjson id "$id" '{jsonrpc: "2.0", id: $id, error: {code: -32601, message: "Method not found"}}')" ;;
+  esac
+done

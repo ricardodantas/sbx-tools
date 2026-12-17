@@ -1,11 +1,14 @@
 ---
-title: Templates (omp, agy)
-description: "The omp and agy templates and the mise kit: contents and differences."
+title: Templates (omp, agy, claude-acp, codex-acp)
+description: "The omp, agy, claude-acp and codex-acp templates and the mise kit: contents and differences."
 ---
 
 sbx-tools ships two agents sbx doesn't have yet, Oh My Pi and Google
-Antigravity, as templates: workload kits published to GHCR. For every other
-agent, `sbx run AGENT` uses sbx's own; see
+Antigravity, as templates: workload kits published to GHCR. Two more,
+`claude-acp` and `codex-acp`, are Claude Code and Codex with their
+[ACP](https://agentclientprotocol.com) adapters, which
+[delegation](/docs/guides/delegation/) drives. For every other agent,
+`sbx run AGENT` uses sbx's own; see
 [Supported agents](/docs/reference/agents/).
 
 `sbx run omp` and `sbx run agy` use the templates with your host config;
@@ -24,6 +27,9 @@ $ sbx run ghcr.io/ricardodantas/sbx-tools/omp:1           # plain sbx: works, bu
   in it too.
 - **`agy`** when you only want the Google Antigravity CLI, in a smaller
   image.
+- **`claude-acp`** or **`codex-acp`** when delegation should drive Claude
+  Code or Codex over ACP. Started by hand, each is the same chat as sbx's
+  `claude` or `codex`, with the same config and sign-in.
 - **Any other agent** (Claude Code, Codex, Copilot, ...): sbx's own, with
   your skills, subagents and MCP servers: `sbx run claude`,
   `sbx run codex`.
@@ -36,9 +42,19 @@ $ sbx run ghcr.io/ricardodantas/sbx-tools/omp:1           # plain sbx: works, bu
 | Signs in with | The Claude subscription or API key stored in `sbx`, or `/login` in omp; agy's Google sign-in | agy's Google sign-in |
 | Network policy | omp, Anthropic and Google hosts | Google hosts |
 
-Both are built on one shared base (`debian:trixie-slim`, pinned by digest,
-with `bash`, `git`, `jq`, `curl` and `sudo`), with each agent as a single
-downloaded binary checked against a pinned SHA-256. Claude Code isn't in the
+| Template | `claude-acp` | `codex-acp` |
+| --- | --- | --- |
+| Image | `ghcr.io/ricardodantas/sbx-tools/claude-acp:1` | `ghcr.io/ricardodantas/sbx-tools/codex-acp:1` |
+| Agent | Claude Code with claude-agent-acp | Codex CLI with codex-acp |
+| Config synced | Claude Code's, as for `sbx run claude` | Codex's, as for `sbx run codex` |
+| Signs in with | The Claude subscription or API key stored in `sbx`, or `/login` | The ChatGPT sign-in or API key stored in `sbx` (`sbx secret set openai`) |
+| Network policy | Anthropic hosts | OpenAI hosts |
+| Kept current | One pull request per claude-agent-acp release, merged when CI passes | One per Codex release and one per codex-acp release |
+
+All four are built on one shared base (`debian:trixie-slim`, pinned by digest,
+with `bash`, `git`, `jq`, `curl` and `sudo`), with each agent downloaded and
+checked against a pinned SHA-256 (codex-acp is compiled from a pinned
+commit). Claude Code isn't in the
 `omp` template: omp calls Anthropic's API itself, and leaving Claude Code out
 keeps the image small. For Claude Code, use `sbx run claude`.
 
@@ -53,7 +69,9 @@ $ sbx run omp -- --model sonnet
 The templates' entrypoint, `sbx-launch`:
 
 1. copies your staged host config into the sandbox
-   ([Config sync](/docs/guides/config-sync/));
+   ([Config sync](/docs/guides/config-sync/)); for claude-acp and
+   codex-acp, `sbx-tools run` copies it in after the start instead, as for
+   sbx's `claude` and `codex`;
 2. adds sbx's MCP gateway to the agent's config, so servers you registered
    with `sbx mcp add` reach it;
 3. restores sign-ins from the template's auth store;

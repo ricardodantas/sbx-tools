@@ -14,7 +14,7 @@ on:
       image:
         description: Image to release
         type: choice
-        options: [all, mise, omp, agy]
+        options: [all, mise, omp, agy, claude-acp, codex-acp]
 
 permissions: {}
 
@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT" = workflow_dispatch ]; then
-            if [ "$INPUT" = all ]; then images="mise omp agy"; else images="$INPUT"; fi
+            if [ "$INPUT" = all ]; then images="mise omp agy claude-acp codex-acp"; else images="$INPUT"; fi
           else
             if [[ "$BEFORE" =~ ^0*$ ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
               changed=$(git ls-files kits templates)
@@ -53,7 +53,7 @@ jobs:
             fi
             images=""
             grep -q '^kits/mise/' <<< "$changed" && images+=" mise"
-            for t in omp agy; do grep -q "^templates/$t/" <<< "$changed" && images+=" $t"; done
+            for t in omp agy claude-acp codex-acp; do grep -q "^templates/$t/" <<< "$changed" && images+=" $t"; done
           fi
           entries=()
           for image in $images; do
@@ -150,6 +150,30 @@ jobs:
           scripts/image-size "$REF@$DIGEST" "$IMAGE" > sizes.md
           cat sizes.md >> "$GITHUB_STEP_SUMMARY"
 
+      # The ACP images: the upstream versions they carry, from the
+      # descriptor's pins and (Claude Code) the built image itself.
+      - name: Upstream versions
+        if: matrix.image == 'claude-acp' || matrix.image == 'codex-acp'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          arg() {
+            awk -v a="  $1:" '$0 == a { f = 1; next }
+              f && /^    default:/ { gsub(/.*default: *"|"$/, ""); print; exit }' "$DIR/$IMAGE.yaml"
+          }
+          ver() { docker run --rm --network none --platform linux/amd64 --entrypoint "$1" "$REF@$DIGEST" --version; }
+          case "$IMAGE" in
+            claude-acp)
+              { echo "- claude-agent-acp $(arg adapter_version)"
+                echo "- Claude Agent SDK $(arg agent_sdk_version)"
+                echo "- Claude Code: $(ver claude)"; } > versions.md ;;
+            codex-acp)
+              { echo "- Codex CLI $(arg codex_version): $(ver codex)"
+                echo "- codex-acp $(arg adapter_version) (commit $(arg adapter_commit))"; } > versions.md ;;
+          esac
+          cat versions.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Tag the image
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
@@ -186,6 +210,12 @@ jobs:
             echo
             cat sizes.md
             echo
+            if [ -f versions.md ]; then
+              echo "## Upstream versions"
+              echo
+              cat versions.md
+              echo
+            fi
             echo "## Changes"
             echo
             git log --format='- %s (%h)' "$range" -- "$DIR" shared/ || true
