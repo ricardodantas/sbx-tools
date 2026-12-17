@@ -881,6 +881,9 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   it needs the App from 3.5a, so it runs after 3.5a and the merge:
   `gh workflow run acp-watch.yml -f dry_run=true`, then a real run with
   one pin set one version back.
+  **Deferred** by the owner, with 3.5a. Until then the watcher's job is
+  skipped (`vars.ACP_WATCH_CLIENT_ID` is empty), so it opens nothing and
+  fails nothing; the ACP templates are bumped by hand.
 - [ ] **3.5a** One-time repo setup, done by the owner (DL23):
   1. Settings, General: allow auto-merge.
   2. Branch protection (or a ruleset) on `main`: require a pull request,
@@ -894,6 +897,8 @@ headless command (`acp_checked: false`), or has no live path, or no chat
      `ACP_WATCH_APP_KEY`.
   4. Optional: the repo variable `ACP_WATCH_PAUSED`, unset (set it to `1`
      to pause).
+
+  **Deferred** by the owner, with 3.5.
 - [x] **3.6** Docs in the same change: `docs/templates/claude-acp.md` and
   `docs/templates/codex-acp.md` (design docs, shaped like
   [templates/omp.md](templates/omp.md)); [config-sync.md](config-sync.md)
