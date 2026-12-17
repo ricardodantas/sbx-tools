@@ -884,7 +884,7 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   **Deferred** by the owner, with 3.5a. Until then the watcher's job is
   skipped (`vars.ACP_WATCH_CLIENT_ID` is empty), so it opens nothing and
   fails nothing; the ACP templates are bumped by hand.
-- [ ] **3.5a** One-time repo setup, done by the owner (DL23):
+- [x] **3.5a** One-time repo setup, done by the owner (DL23):
   1. Settings, General: allow auto-merge.
   2. Branch protection (or a ruleset) on `main`: require a pull request,
      and require the status check `ci-ok` from the CI workflow (it covers
@@ -898,7 +898,16 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   4. Optional: the repo variable `ACP_WATCH_PAUSED`, unset (set it to `1`
      to pause).
 
-  **Deferred** by the owner, with 3.5.
+  **Done.** Auto-merge on; merge commits stay the only merge method, so
+  `scripts/acp-watch` auto-merges with `--merge`. A second ruleset on
+  `main`, "main: pull request and ci-ok" (pull request, status check
+  `ci-ok`, repository admins may bypass), beside the existing one (no
+  deletion, no force push). The App `sbx-tools-acp-watch`: no webhook,
+  installable on this account only, repository permissions Contents,
+  Issues and Pull requests read and write (Metadata read), installed on
+  `ricardodantas/sbx-tools` only; its client ID in `ACP_WATCH_CLIENT_ID`,
+  its private key in `ACP_WATCH_APP_KEY` (the downloaded file deleted).
+  `ACP_WATCH_PAUSED` unset.
 - [x] **3.6** Docs in the same change: `docs/templates/claude-acp.md` and
   `docs/templates/codex-acp.md` (design docs, shaped like
   [templates/omp.md](templates/omp.md)); [config-sync.md](config-sync.md)
