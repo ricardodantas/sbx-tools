@@ -69,6 +69,8 @@ fake_home() {
 
 # The VM's proxy listens on 127.0.0.1 (the fake VM's address and gateway)
 # on a free port.
+# GNU stat first: on Linux `stat -f` is the file system's status, and works.
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 mac_env() {
   env SBX_TOOLS_PLATFORM=macos-aarch64 SBX_TOOLS_SKIP_SOFTNET_CHECK=1 \
@@ -337,7 +339,7 @@ test_secret_set_asc_stores_only_ids_and_where_to_read_the_key() {
   assert_contains "$f" 'key_id = "ABC123DEF4"'
   assert_contains "$f" "value = \"$T/AuthKey.p8\""
   assert_not_contains "$f" "PRIVATE KEY"
-  [ "$(stat -f %Lp "$f" 2>/dev/null || stat -c %a "$f")" = 600 ] || fail "secrets.toml not 600"
+  [ "$(mode "$f")" = 600 ] || fail "secrets.toml not 600"
   mac macos secret ls > "$T/ls" 2>&1
   assert_contains "$T/ls" "asc  key ABC123DEF4"
   assert_not_contains "$T/ls" "PRIVATE"
@@ -359,7 +361,7 @@ test_a_vm_gets_a_placeholder_the_proxy_swaps() {
   # The CA went into provisioning; its key stayed in the host folder.
   ca="$T/config/sbx-tools/macos/ca.pem"
   assert_file "$T/config/sbx-tools/macos/ca-key.pem"
-  [ "$(stat -f %Lp "$T/config/sbx-tools/macos/ca-key.pem" 2>/dev/null || stat -c %a "$T/config/sbx-tools/macos/ca-key.pem")" = 600 ] || fail "CA key not 600"
+  [ "$(mode "$T/config/sbx-tools/macos/ca-key.pem")" = 600 ] || fail "CA key not 600"
   openssl x509 -in "$ca" -noout -text | grep -q 'Permitted' || fail "CA without name constraints"
   # The VM got a placeholder key under the real key ID, and the variables.
   assert_contains "$vm/.sbx-tools/asc/AuthKey_ABC123DEF4.p8" "BEGIN PRIVATE KEY"

@@ -100,10 +100,10 @@ gateway address, port 3128). The VM's system proxy and its
 packages, mise, git, curl and the agents go through it. The proxy lets a
 request through only to a host in the policy, and logs host, method and
 verdict (`~/.cache/sbx-tools/macos/NAME.proxy.log`), never headers or
-bodies.
+bodies. In the VM:
 
 ```console
-admin@sbx-macos-my-app my-app % curl -s https://example.com
+$ curl -s https://example.com
 sbx-tools: example.com:443 is not in this VM's network policy. On the host: sbx-tools macos policy allow example.com
 ```
 
@@ -150,12 +150,12 @@ proxy decrypts App Store Connect's hosts, and sends a token with the same
 claims signed by your real key instead. A token under your key's ID that
 this VM's placeholder didn't sign (another VM's, say) gets a 403 and a
 line in the proxy log; a token for another key passes through unchanged.
-The placeholder is useless outside that VM.
+The placeholder is useless outside that VM. In the VM:
 
 ```console
-admin@sbx-macos-my-app my-app % asc apps list
-admin@sbx-macos-my-app my-app % xcodebuild -scheme App -destination generic/platform=iOS -allowProvisioningUpdates
-admin@sbx-macos-my-app my-app % xcrun notarytool history --key "$ASC_PRIVATE_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID"
+$ asc apps list
+$ xcodebuild -scheme App -destination generic/platform=iOS -allowProvisioningUpdates
+$ xcrun notarytool history --key "$ASC_PRIVATE_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID"
 ```
 
 `xcodebuild` adds the key flags itself when `-allowProvisioningUpdates`
