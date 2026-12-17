@@ -263,7 +263,8 @@ check() {
   git push -q origin "HEAD:refs/heads/$branch"
   gh pr create --base main --head "$branch" --title "$title" --body-file "$body"
   rm -f "$body"
-  gh pr merge --auto --squash "$branch"
+  # A merge commit: the repo allows no other merge method.
+  gh pr merge --auto --merge "$branch"
   note "opened $branch"
 }
 

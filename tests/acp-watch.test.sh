@@ -85,7 +85,7 @@ test_opens_one_pr_for_the_oldest_new_version() {
   claude_releases "$(release v0.118.0)" "$(release v0.120.0)" "$(release v0.119.0)"
   watch check claude-agent-acp > "$T/out"
   assert_contains "$T/gh-calls" "gh pr create --base main --head acp-watch/claude-agent-acp-0.119.0 --title claude-acp: claude-agent-acp 0.119.0"
-  assert_contains "$T/gh-calls" "gh pr merge --auto --squash acp-watch/claude-agent-acp-0.119.0"
+  assert_contains "$T/gh-calls" "gh pr merge --auto --merge acp-watch/claude-agent-acp-0.119.0"
   assert_eq "$(grep -c 'pr create' "$T/gh-calls")" 1
   git -C "$T/origin.git" show "acp-watch/claude-agent-acp-0.119.0:$CLAUDE" > "$T/pushed"
   assert_contains "$T/pushed" 'default: "0.119.0"'
