@@ -28,17 +28,17 @@ args:
     description: Release version of this template (set by the release workflow)
     buildArg: KIT_VERSION
   codex_version:
-    default: "0.178.0"
+    default: "0.179.0"
     pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
     description: Codex CLI release (github.com/openai/codex, tag rust-v<version>)
     buildArg: CODEX_VERSION
   codex_sha256_amd64:
-    default: "493626d618ba486c9322d273f475d28ab55d45301c4827f148b702a39377a84d"
+    default: "415bdd1152999b6d54c36986fb8f0b6fcf0ed6dfd1fdeab6f3137273cf1eb3cf"
     pattern: '^[0-9a-f]{64}$'
     description: sha256 of codex-package-x86_64-unknown-linux-musl.tar.gz for that release
     buildArg: CODEX_SHA256_AMD64
   codex_sha256_arm64:
-    default: "bff839b7a3e92e73b3258f3edf5c518ce2c14d25541430f1e74f8bbb2fcaeb5c"
+    default: "2e03124a73bd05e332fca1d82beccdcdc05890ec3629fba919aa4044bec7d179"
     pattern: '^[0-9a-f]{64}$'
     description: sha256 of codex-package-aarch64-unknown-linux-musl.tar.gz for that release
     buildArg: CODEX_SHA256_ARM64
