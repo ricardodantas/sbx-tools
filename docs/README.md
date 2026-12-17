@@ -15,5 +15,6 @@ Start with the [plan](plan.md). The other pages are its design documents.
 | [1password-in-sandbox-plan.md](1password-in-sandbox-plan.md) | Plan for 1.17.0: `op` in the sandbox with a service account token (superseded in 1.21.0 by [secrets.md](secrets.md)) |
 | [agent-agnostic-plan.md](agent-agnostic-plan.md) | Plan for 1.20.0: agent-agnostic docs, and host skills, subagents and MCP servers for every sbx agent (in progress) |
 | [delegation-plan.md](delegation-plan.md) | Plan: delegation on by default, delegated agents driven over ACP (new `claude-acp` and `codex-acp` templates), and agents that talk in the user's open chats (proposed) |
+| [macos-vm-plan.md](macos-vm-plan.md) | Plan: `sbx run macos`, a macOS VM with Tart, agents and `asc` installed on first use with mise, and Xcode sign-in with the key kept on the host (proposed) |
 | [website-plan.md](website-plan.md) | The sbxtools.dev website: decisions, phases (built) |
 | [references.md](references.md) | Sources |
