@@ -850,7 +850,7 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   `tests/sbx-tools.test.sh`, and the four `sbx-launch` tests above.
   `CODEX_PATH` is the image's `ENV`, not the launcher's, so the codex-acp
   check above (the adapter ran the image's codex) covers it.
-- [ ] **3.5** The watcher (DL23): `.github/workflows/acp-watch.yml` with
+- [x] **3.5** The watcher (DL23): `.github/workflows/acp-watch.yml` with
   the logic in a script, proposed `scripts/acp-watch` (bash and `jq`),
   tested by `tests/acp-watch.test.sh` with a fake `gh` and fake downloads:
   oldest unseen version picked; drafts, prereleases and versions at or
@@ -881,9 +881,17 @@ headless command (`acp_checked: false`), or has no live path, or no chat
   it needs the App from 3.5a, so it runs after 3.5a and the merge:
   `gh workflow run acp-watch.yml -f dry_run=true`, then a real run with
   one pin set one version back.
-  **Deferred** by the owner, with 3.5a. Until then the watcher's job is
-  skipped (`vars.ACP_WATCH_CLIENT_ID` is empty), so it opens nothing and
-  fails nothing; the ACP templates are bumped by hand.
+  **Done.** After 3.5a, PR #44 merged (fb1517e). The merge changed both
+  ACP templates, so its push started a real run (50010549514); a
+  `workflow_dispatch` dry run followed (50010625951). Both passed: the App
+  token, the checkout of `main` and all three checks worked, each saying
+  "nothing newer than" its pin (claude-agent-acp 0.118.1, codex 0.178.0,
+  codex-acp 2.16.1), and `report` passed with no failure issue opened.
+  The owner chose not to set a pin one version back on `main`: that takes
+  a PR and a release of an older image, then the watcher's bump and
+  another release. The bump-PR path (branch, pins, PR, auto-merge) is
+  covered by `tests/acp-watch.test.sh` with a fake `gh`, and its first
+  real use is the next upstream release.
 - [x] **3.5a** One-time repo setup, done by the owner (DL23):
   1. Settings, General: allow auto-merge.
   2. Branch protection (or a ruleset) on `main`: require a pull request,
