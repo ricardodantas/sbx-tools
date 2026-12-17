@@ -1,6 +1,6 @@
 ---
 name: sbx-tools
-description: Run any Docker Sandboxes agent (claude, codex, copilot, opencode and the rest, or the omp and agy templates) with the user's skills, subagents and MCP servers, using sbx-tools. Use when the user wants to start or re-attach to an `sbx run <agent>` sandbox, bring their skills, subagents or MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or let an agent in a sandbox use API keys it never sees (sbx custom secrets, `sbx secret set-custom`).
+description: Run any Docker Sandboxes agent (claude, codex, copilot, opencode and the rest, or the omp and agy templates) with the user's skills, subagents and MCP servers, using sbx-tools. Use when the user wants to start or re-attach to an `sbx run <agent>` sandbox, bring their skills, subagents or MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or let an agent in a sandbox use API keys it never sees (sbx custom secrets, `sbx secret set-custom`), or open a macOS VM with Xcode for Apple-platform work (`sbx run macos`, `sbx-tools macos`).
 ---
 
 # sbx-tools
@@ -86,6 +86,48 @@ https://sbxtools.dev/docs/reference/agents/.
   pass `--name NAME`, or `sbx rm` the old sandbox.
 - `--with-credentials` copies the host's agent sign-ins into the sandbox.
   Pass it only when the user asks for it.
+
+## macOS VMs
+
+sbx sandboxes are Linux. For Xcode, simulators, `xcodebuild`,
+`notarytool` or `asc`, on a Mac with Apple silicon: `sbx run macos` (or
+`sbx-tools run macos`) in the project folder opens a login zsh in a macOS
+VM (Tart), with the project mounted at its host path. It needs `tart` and
+`softnet` (setuid root) installed; sbx-tools says how when one is
+missing. The first run pulls the Xcode image (about 70 GB, once) and
+builds a base VM; each folder then gets `sbx-macos-<folder>`, which keeps
+running after the shell ends. Agents (claude, codex, copilot,
+cursor-agent, opencode, agy, omp, docker-agent) and `asc` install on
+first use inside it; kiro, devin and droid aren't available there.
+
+- Options: `--name NAME`, `--sync LIST`, `--no-sync`,
+  `--with-credentials`, `--with-signing P12`, `--dry-run`, and workspaces as
+  `PATH[:TARGET][:ro]`. No other flag: there is no `sbx create`.
+- At most two macOS VMs run at once; with two up, `run macos` names them
+  and stops. Stop one with `sbx-tools macos stop NAME`.
+- `sbx-tools macos ls`, `stop NAME`, `gui NAME`, `rm NAME...` and `update` (rebuild
+  the base VM) touch only VMs sbx-tools made. Never `tart delete` a VM
+  for the user.
+- The VM reaches only hosts in the network policy, through a proxy on the
+  host. A 403 from the proxy names the host: the user runs
+  `sbx-tools macos policy allow HOST` on the host (`policy ls` lists the
+  hosts, `policy rm HOST` takes one out).
+- App Store Connect (`asc`, `xcodebuild -allowProvisioningUpdates`,
+  `xcrun notarytool`): the user stores where to read the `.p8` once, on
+  the host: `sbx-tools macos secret set-asc --key-id ID --issuer-id ID
+  --ref op://...` (or `--command PATH`, `--file PATH`; `secret ls`,
+  `secret rm asc`). The VM gets a placeholder key and `ASC_KEY_ID`,
+  `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY_PATH`, `ASC_BEARER_TOKEN`; the proxy
+  swaps its tokens for the real key's. Never copy the real key into the
+  VM. `notarytool` needs `--key "$ASC_PRIVATE_KEY_PATH" --key-id
+  "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID"`.
+- Signing: simulator builds need none; `xcodebuild
+  -allowProvisioningUpdates` makes a per-VM development certificate
+  through the key. `sbx run macos --with-signing P12` (`op://` or a path,
+  password in `SBX_TOOLS_P12_PASSWORD` or prompted) copies an identity's
+  private key into the VM: only when the user asks. An Apple ID sign-in in
+  Xcode is the user's to do: `sbx-tools macos gui NAME` (restarts the VM
+  with a screen in Screen Sharing). Never sign in for them.
 
 ## Credentials
 

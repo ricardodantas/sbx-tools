@@ -18,6 +18,7 @@ export const docsNav = [
       "docs/guides/config-sync",
       "docs/guides/delegation",
       "docs/guides/secrets",
+      "docs/guides/macos-vms",
     ],
   },
   {

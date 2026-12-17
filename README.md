@@ -99,7 +99,7 @@ sandbox. Other ways to install are [below](#install).
 | [`omp`](docs/templates/omp.md) | template (workload) | Runs [Oh My Pi](https://github.com/can1357/oh-my-pi) as the agent, with `agy` installed too. Brings in your host omp and agy config (MCP servers, skills, agents, settings), and uses the Claude subscription or Anthropic key stored in `sbx`. |
 | [`agy`](docs/templates/agy.md) | template (workload) | Runs the Google Antigravity CLI as the agent, with your host agy config brought in the same way. |
 | [`claude-acp`](docs/templates/claude-acp.md), [`codex-acp`](docs/templates/codex-acp.md) | templates (workload) | Claude Code and Codex with their ACP adapters, which delegation drives; kept on every upstream release by a watcher workflow. |
-| `sbx-tools` | CLI | Starts any sbx agent, and this project's templates, with your host config ([supported agents](#supported-agents)), sets up your shell and `sbx` in one step, writes `sbxenv.yaml` files, and runs a host-side MCP server that lets agents hand tasks to each other. |
+| `sbx-tools` | CLI | Starts any sbx agent, and this project's templates, with your host config ([supported agents](#supported-agents)), sets up your shell and `sbx` in one step, writes `sbxenv.yaml` files, and runs a host-side MCP server that lets agents hand tasks to each other. On a Mac with Apple silicon, also opens [macOS VMs](#macos-vms-sbx-run-macos) with Xcode for Apple-platform work. |
 
 Here a *template* is a **workload kit** (it decides which agent starts) and a
 *kit* is a **mixin** (an overlay you add with `--kit`). Neither is
@@ -542,6 +542,35 @@ on the host. sbx-tools no longer passes a 1Password token into sandboxes
 [secrets guide](docs/secrets.md) covers the details, how to check it
 works, and why `op` no longer runs in the sandbox.
 
+### macOS VMs (`sbx run macos`)
+
+sbx sandboxes are Linux. For Xcode work, on a Mac with Apple silicon,
+`sbx run macos` opens a shell in a macOS VM run by
+[Tart](https://tart.run): your project mounted at its host path, your host
+config for every agent, and agents and `asc` that install themselves the
+first time you type their names.
+
+```console
+$ cd ~/dev/my-app
+$ sbx run macos
+admin@sbx-macos-my-app my-app % claude
+$ sbx-tools macos ls
+$ sbx-tools macos rm sbx-macos-my-app
+```
+
+It needs Tart and Softnet (setuid root) installed, and about 78 GB of disk
+for the Xcode image, pulled once; each project's VM is a copy-on-write
+clone of a base VM. macOS allows two macOS VMs at once. The VM reaches
+only the hosts in its network policy, through a proxy on your Mac
+(`sbx-tools macos policy allow HOST` adds one). An App Store Connect key
+stays on your Mac too: `sbx-tools macos secret set-asc` says where to read
+it, and the proxy signs the VM's App Store Connect tokens with it.
+`sbx-tools macos gui NAME` shows a VM's screen, for an Apple ID sign-in
+in Xcode; `--with-signing P12` puts a signing identity in its keychain.
+Details, and what differs from
+a sandbox: [macOS VMs](https://sbxtools.dev/docs/guides/macos-vms/); the
+design: [docs/macos-vm-plan.md](docs/macos-vm-plan.md).
+
 ## Agent skill
 
 [`skills/sbx-tools/SKILL.md`](skills/sbx-tools/SKILL.md) teaches a coding
@@ -565,6 +594,7 @@ templates/agy/      the agy workload kit
 shared/             base Dockerfile, network allow lists and in-sandbox
                     scripts, copied into each template by scripts/sync-shared
 cli/                the sbx-tools CLI (Rust)
+macos/              macOS VM provisioning and agent list, embedded in the CLI
 install.sh          the curl installer (download, checksum, sbx-tools setup)
 skills/sbx-tools/   agent skill for using sbx-tools
 scripts/            test, image-size, sync-shared, brew-formula
@@ -588,6 +618,8 @@ reference). The files below are the design and contributor docs.
 - [Releases and CI](docs/release-workflow.md): automatic image and CLI
   releases (GHCR, GitHub, Homebrew tap, crates.io) and CI
 - [API keys for agents](docs/secrets.md): sbx custom secrets
+- [macOS VMs](docs/macos-vm-plan.md): `sbx run macos` with Tart, its
+  probes, decisions and phases
 - [References](docs/references.md): the sbx docs and spec these rely on
 
 ## Releases

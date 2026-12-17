@@ -20,6 +20,7 @@ on:
       - cli/src/init.rs
       - cli/src/stage.rs
       - cli/src/agents.rs
+      - cli/src/macos/mod.rs
   pull_request:
     paths:
       - website/**
@@ -33,6 +34,7 @@ on:
       - cli/src/init.rs
       - cli/src/stage.rs
       - cli/src/agents.rs
+      - cli/src/macos/mod.rs
   workflow_dispatch:
 
 permissions: {}

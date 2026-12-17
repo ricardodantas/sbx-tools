@@ -10,6 +10,7 @@ mod delegation_reg;
 mod host_mcp;
 mod init;
 mod live;
+mod macos;
 mod mcp;
 mod mcp_common;
 mod mcp_refresh;
@@ -145,6 +146,107 @@ enum Cmd {
         #[command(flatten)]
         serve: McpServeArgs,
     },
+    /// Manage the macOS VMs `sbx run macos` makes (Apple silicon, with
+    /// Tart). Only VMs sbx-tools made are listed, stopped or removed.
+    Macos {
+        #[command(subcommand)]
+        action: MacosAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum MacosAction {
+    /// List the macOS VMs sbx-tools made
+    Ls,
+    /// Stop a macOS VM sbx-tools made
+    Stop {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Show a macOS VM's screen in Screen Sharing (restarts it with one),
+    /// to sign in to Xcode with an Apple ID by hand
+    Gui {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Stop and delete macOS VMs sbx-tools made, with their staged config
+    Rm {
+        #[arg(value_name = "NAME", required = true)]
+        names: Vec<String>,
+    },
+    /// Rebuild the base VM when the pinned image or provisioning changed
+    Update {
+        /// Say what would run, run nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The hosts macOS VMs may reach through their proxy
+    Policy {
+        #[command(subcommand)]
+        action: PolicyAction,
+    },
+    /// Keys macOS VMs use without ever holding them
+    Secret {
+        #[command(subcommand)]
+        action: SecretAction,
+    },
+    /// A VM's egress proxy (started by `run macos`)
+    #[command(hide = true)]
+    Proxy {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum SecretAction {
+    /// Store where to read your App Store Connect API key (.p8); VMs then
+    /// sign in with a placeholder the proxy swaps for it
+    #[command(group = clap::ArgGroup::new("source").required(true).args(["reference", "command", "file"]))]
+    SetAsc {
+        /// The key's ID (10 characters)
+        #[arg(long)]
+        key_id: String,
+        /// The issuer ID (team keys)
+        #[arg(long)]
+        issuer_id: Option<String>,
+        /// team or individual
+        #[arg(long, default_value = "team")]
+        key_type: String,
+        /// A 1Password reference to the .p8 (op://...), read with your op
+        #[arg(long = "ref", value_name = "REF")]
+        reference: Option<String>,
+        /// A program that prints the .p8
+        #[arg(long, value_name = "PATH")]
+        command: Option<String>,
+        /// The .p8 file
+        #[arg(long, value_name = "PATH")]
+        file: Option<String>,
+    },
+    /// List the stored keys (IDs and where they are read from, never a key)
+    Ls,
+    /// Forget a stored key (asc)
+    Rm {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum PolicyAction {
+    /// List the hosts in force: sbx-tools' defaults and your own
+    Ls,
+    /// Let every macOS VM reach HOST[:PORT] (443 by default; *.example.com
+    /// for every name under it)
+    Allow {
+        #[arg(value_name = "HOST", required = true)]
+        hosts: Vec<String>,
+    },
+    /// Take HOST[:PORT] out, one of yours or a default
+    Rm {
+        #[arg(value_name = "HOST", required = true)]
+        hosts: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -197,6 +299,7 @@ fn shell_init() -> String {
         .iter()
         .filter(|a| a.none_reason.is_none())
         .map(|a| format!("\"run {}\"", a.name))
+        .chain(["\"run macos\"".to_string()])
         .collect();
     format!(
         "# sbx-tools: `sbx run AGENT` starts AGENT with your host config (skills,\n\
@@ -226,10 +329,47 @@ fn real_main() -> Result<()> {
     if argv.get(1).map(String::as_str) == Some("run")
         && let Some(template) = argv.get(2).filter(|t| !t.starts_with('-'))
     {
+        if template == "macos" {
+            return macos::cmd_run(&argv[3..]);
+        }
         return run::cmd_run(template, &argv[3..]);
     }
     match Cli::parse().command {
+        Cmd::Run { template, args } if template == "macos" => macos::cmd_run(&args),
         Cmd::Run { template, args } => run::cmd_run(&template, &args),
+        Cmd::Macos { action } => match action {
+            MacosAction::Ls => macos::ls(),
+            MacosAction::Stop { name } => macos::stop_vm(&name),
+            MacosAction::Gui { name } => macos::gui(&name),
+            MacosAction::Rm { names } => macos::rm(&names),
+            MacosAction::Update { dry_run } => macos::update(dry_run),
+            MacosAction::Policy { action } => match action {
+                PolicyAction::Ls => macos::policy_ls(),
+                PolicyAction::Allow { hosts } => macos::policy_allow(&hosts),
+                PolicyAction::Rm { hosts } => macos::policy_rm(&hosts),
+            },
+            MacosAction::Secret { action } => match action {
+                SecretAction::SetAsc {
+                    key_id,
+                    issuer_id,
+                    key_type,
+                    reference,
+                    command,
+                    file,
+                } => {
+                    let source = match (reference, command, file) {
+                        (Some(r), _, _) => macos::SecretSource::Ref(r),
+                        (_, Some(c), _) => macos::SecretSource::Command(c),
+                        (_, _, Some(f)) => macos::SecretSource::File(f),
+                        _ => anyhow::bail!("set-asc needs --ref, --command or --file"),
+                    };
+                    macos::secret_set_asc(&key_id, issuer_id.as_deref(), &key_type, source)
+                }
+                SecretAction::Ls => macos::secret_ls(),
+                SecretAction::Rm { name } => macos::secret_rm(&name),
+            },
+            MacosAction::Proxy { name } => macos::serve_proxy(&name),
+        },
         Cmd::Stage { template, dir } => stage::stage(&template, &dir),
         Cmd::AllowMcpHosts {
             dir,
@@ -301,7 +441,7 @@ mod tests {
             ),
             "{f}"
         );
-        assert!(f.contains("\"run opencode\")"), "{f}");
+        assert!(f.contains("\"run opencode\"|\"run macos\")"), "{f}");
         assert!(!f.contains("run shell"), "{f}");
     }
 }

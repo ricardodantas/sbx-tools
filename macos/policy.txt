@@ -1,0 +1,51 @@
+# The hosts a macOS VM may reach through the sbx-tools proxy by default
+# (docs/macos-vm-plan.md, MV16), one HOST:PORT per line; `*.example.com`
+# matches every name under example.com. The CLI adds shared/policy/*.txt
+# (the model providers omp, agy, claude and codex use) and the user's own
+# list (`sbx-tools macos policy allow HOST`).
+
+# Apple: Xcode components and simulator runtimes, developer services, App
+# Store Connect, notarization, certificate checks (OCSP and CRLs are plain
+# HTTP).
+*.apple.com:443
+*.apple.com:80
+apple.com:443
+*.cdn-apple.com:443
+*.mzstatic.com:443
+*.icloud.com:443
+
+# mise: its version lists, GitHub releases (most agents and asc), the
+# attestations it checks, and the runtimes MCP servers start with.
+mise.jdx.dev:443
+mise-versions.jdx.dev:443
+github.com:443
+api.github.com:443
+codeload.github.com:443
+raw.githubusercontent.com:443
+objects.githubusercontent.com:443
+release-assets.githubusercontent.com:443
+tuf-repo-cdn.sigstore.dev:443
+nodejs.org:443
+registry.npmjs.org:443
+pypi.org:443
+files.pythonhosted.org:443
+
+# Homebrew and Swift packages.
+formulae.brew.sh:443
+ghcr.io:443
+pkg-containers.githubusercontent.com:443
+swiftpackageindex.com:443
+
+# Agents' own downloads and services (the model providers are in
+# shared/policy/).
+storage.googleapis.com:443
+downloads.claude.ai:443
+statsig.anthropic.com:443
+api.githubcopilot.com:443
+*.githubcopilot.com:443
+copilot-proxy.githubusercontent.com:443
+downloads.cursor.com:443
+*.cursor.sh:443
+*.cursor.com:443
+opencode.ai:443
+models.dev:443

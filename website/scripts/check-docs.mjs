@@ -6,7 +6,7 @@
 //
 // DIR for --root is the repo root (default: ..); --docs is the folder of
 // docs pages (default: src/content/docs). Reads cli/src/main.rs, run.rs,
-// mcp.rs, init.rs and stage.rs and README.md in the repo, and
+// mcp.rs, init.rs, stage.rs and macos/mod.rs and README.md in the repo, and
 // src/styles/*.css here.
 // Prints each problem with the page it is in. No dependencies.
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -46,6 +46,7 @@ const mcpRs = read(join(root, "cli/src/mcp.rs"));
 const readme = read(join(root, "README.md"));
 const initRs = read(join(root, "cli/src/init.rs"));
 const stageRs = read(join(root, "cli/src/stage.rs"));
+const macosRs = read(join(root, "cli/src/macos/mod.rs"));
 
 const kebab = (s) => s.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/_/g, "-").toLowerCase();
 
@@ -68,7 +69,7 @@ function subcommands(enumName) {
 }
 // clap adds `help` (`sbx-tools help run`); `run` can't take --help itself.
 const commands = new Set([...subcommands("Cmd"), "help"]);
-const subOf = { mcp: new Set(subcommands("McpAction")) };
+const subOf = { mcp: new Set(subcommands("McpAction")), macos: new Set(subcommands("MacosAction")) };
 
 /**
  * Every flag clap derives in main.rs, plus the ones run.rs parses by hand.
@@ -85,6 +86,10 @@ for (const [, attrs, field] of mainRs.matchAll(argRe)) {
 const runFlags = new Set([...runRs.matchAll(/^\s*"(--[a-z-]+)" =>/gm)].map((m) => m[1]));
 for (const f of runFlags) flags.add(f);
 if (runFlags.size < 4) throw new Error("check-docs: found too few run flags in cli/src/run.rs; did its parser change?");
+// `run macos` parses its own flags too.
+const macosFlags = new Set([...macosRs.matchAll(/^\s*"(--[a-z-]+)" =>/gm)].map((m) => m[1]));
+for (const f of macosFlags) flags.add(f);
+if (macosFlags.size < 4) throw new Error("check-docs: found too few run macos flags in cli/src/macos/mod.rs; did its parser change?");
 
 const tools = new Set([...mcpRs.matchAll(/"name": "([a-z_]+)"/g)].map((m) => m[1]));
 if (tools.size < 4) throw new Error("check-docs: found too few MCP tools; did mcp.rs change?");

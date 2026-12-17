@@ -1,6 +1,7 @@
 # Plan: macOS VMs (`sbx run macos`)
 
-Status: **proposed** (2026-12-17), nothing built. Written against Tart
+Status: **built** (2026-12-17): Phases 0 to 6 done, in CLI 1.28.0 to
+1.33.0; each phase's tasks carry their results. Written against Tart
 2.43.0, sbx v0.56.0, mise 2026.12.3, Xcode 27.3 on the host and sbx-tools
 CLI 1.21.0. Facts marked **verified** come from the code, from `--help` on
 an Apple Silicon host, from a test run on that host, or from vendor docs
@@ -94,8 +95,8 @@ Everything sbx gives a sandbox for free has to be rebuilt or dropped:
 What this repo already does, and how each rule carries over. The VM is a
 full virtual machine, so the boundary between the agent and the host is
 as strong as an sbx sandbox's. What is weaker is everything sbx's proxy
-did; until Phase 4 and Phase 5 are done, docs and the startup banner say
-so plainly. sbx-tools makes no security guarantee for these VMs (as for
+did; Phases 4 and 5 rebuilt the network policy and the key swap, and the
+docs say what still differs. sbx-tools makes no security guarantee for these VMs (as for
 sbx: AGENTS.md).
 
 | Rule in this repo | Where | In the macOS VM |
@@ -183,7 +184,7 @@ choices so far.
 | --- | --- | --- |
 | MV11 | Storing the key | `sbx-tools macos secret set-asc --key-id ID --issuer-id ID [--key-type team\|individual] (--ref op://… \| --command PATH \| --file PATH)`, modelled on `sbx secret set-custom`. sbx-tools stores only the IDs and the reference, in `~/.config/sbx-tools/macos/secrets.toml` (mode 600). The proxy reads the key when it needs to sign a token and keeps it in memory only. `secret ls` and `secret rm` as in sbx |
 | MV12 | What the VM gets | Two placeholders, both useless outside that VM. For `asc`: `ASC_BEARER_TOKEN` set to a placeholder token made for that VM, exactly as sbx custom secrets set `sbx-cs-…` (F17; if `asc` rejects it, P14, `asc` uses the placeholder key below). For clients that sign their own token (`xcodebuild`, `notarytool`, fastlane): a new P-256 key made for that VM, written as `~/.sbx-tools/asc/AuthKey_<ID>.p8`, with `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_PRIVATE_KEY_PATH` set. An `xcodebuild` wrapper ahead on `PATH` adds `-authenticationKeyPath/-ID/-IssuerID` when `-allowProvisioningUpdates` is passed and none are given. `notarytool` users pass `--key` themselves (documented) |
-| MV13 | The swap | The proxy decrypts only Apple's developer hosts (the list comes from probe P8). It swaps `Authorization: Bearer …` when the request comes from the VM's IP and the token is either that VM's placeholder token, or a JWT signed by that VM's placeholder key (checked: signature, `kid`, `aud`, an expiry of at most 20 minutes). It sends a new JWT signed with the real key (same claims for a JWT; standard claims for the placeholder token). Anything else passes through unchanged. If Xcode pins its certificates (P8), the swap can't work for Xcode: the fallback is `--with-asc-key`, an opt-in copy of the real key into that VM, with a warning, while `asc` and `notarytool` keep the swap |
+| MV13 | The swap | The proxy decrypts only Apple's developer hosts (the list comes from probe P8). It swaps `Authorization: Bearer …` when the request comes from the VM's IP and the token is either that VM's placeholder token, or a JWT signed by that VM's placeholder key (checked: signature, `kid`, `aud`, an expiry of at most 20 minutes). It sends a new JWT signed with the real key (same claims for a JWT; standard claims for the placeholder token). A token under the key's ID that fails those checks gets a 403 and one log line; a token for another key ID, or none, passes through unchanged. If Xcode pins its certificates (P8), the swap can't work for Xcode: the fallback is `--with-asc-key`, an opt-in copy of the real key into that VM, with a warning, while `asc` and `notarytool` keep the swap. (P8: no pinning, so no fallback was built) |
 | MV14 | Signing certificates | Simulator builds and tests need no signing. For device builds, Xcode creates an Apple Development certificate in the VM's keychain through the swapped key (once per VM; VMs persist until `rm`). `--with-signing` (opt-in) imports a host identity from a `--ref` / `--file` `.p12` instead. Distribution uses Apple's cloud-managed certificates where the key's role allows (probe P12). Apple ID sign-in in Xcode's Accounts settings is never automated: `sbx-tools macos gui NAME` gives screen sharing for the user to do it by hand |
 
 ### Network
@@ -231,29 +232,103 @@ No phase touches `kits/` or `templates/`, so nothing releases an image.
 Throwaway VMs only, all named `sbx-probe-*`; delete them and their clones
 afterwards (AGENTS.md cleanup). Record each answer next to its box.
 
-- [ ] **P1** Time from `tart clone` of a provisioned golden VM to a shell
+- [x] **P1** Time from `tart clone` of a provisioned golden VM to a shell
   prompt over `tart exec`; disk used by the pull, the golden VM and one
   clone (`du` and `tart list --format json`).
-- [ ] **P2** `tart exec -i -t VM zsh -l`: Claude Code's full-screen UI,
+  **Result:** `tart clone` of the provisioned golden VM takes 0.04 s and
+  no disk; boot to the first `tart exec` answer 17 to 23 s; clone to a
+  login zsh 20.3 s. The pull took 13.5 minutes (70.8 GB compressed) and
+  fills 78 GB in `~/.tart/cache/OCIs` (`tart list`: Size 83, Disk 140).
+  `du` counts every clone in full (77 to 78 GB each, copy-on-write), so it
+  overstates; free disk (`df`) drops by 0 at clone and about 2.8 GB after
+  the first boot. Six agents installed in one VM add 1.7 GB (P13).
+  `tart exec` called while the VM still boots can hang for good instead of
+  failing: every readiness check needs its own timeout (the CLI uses 15 s
+  per try).
+- [x] **P2** `tart exec -i -t VM zsh -l`: Claude Code's full-screen UI,
   resize (`SIGWINCH`), Ctrl-C, colours, and leaving with Ctrl-D. Compare
   with `sbx run`.
-- [ ] **P3** Remount the workspace share at the host's absolute path in
+  **Result:** works as in `sbx run`. `TERM` comes through
+  (`xterm-256color`, `tput colors` 256), `stty size` follows two resizes
+  (30x100, 40x120, 41x121), Ctrl-C ends `sleep` (status 130), vim's
+  alternate screen opens and closes, Claude Code's first-run screen draws
+  with 256 colours and box lines and leaves on Ctrl-C twice, and Ctrl-D at
+  the prompt ends `tart exec` with status 0. The prompt shows the image's
+  host name (`Manageds-Virtual-Machine`), so the CLI renames each VM after
+  itself.
+- [x] **P3** Remount the workspace share at the host's absolute path in
   the guest (creating `/Users/<host-user>/...` with sudo), then `git
   status`, a file watcher and an `xcodebuild` build on it. Speed against
   the same build on a VM-local copy.
-- [ ] **P4** `sbx-config-sync.sh` in the guest with `SBX_HOST_CONFIG` on a
+  **Result:** works with one mount tag per share and no share name:
+  `--dir=PATH:tag=T` (a named share `NAME:PATH` appears as a subfolder
+  `NAME` in the mount), then `sudo /sbin/mount_virtiofs T PATH` in the
+  guest (`tart exec` has no `/sbin` on `PATH`; mounting twice fails with
+  "Resource busy"). The mount is gone after a reboot, so it runs on every
+  attach. Files map to the same uid (501 on both sides) and to the host
+  user. `git status`: 46 ms on the share, 11 ms on a VM-local copy. A
+  clean `xcodebuild build` of a 40-file Swift package: 9 s on the share,
+  5 to 6 s local. File watchers in the VM (kqueue) see changes made in the
+  VM; changes made on the host reach no watcher in the VM (none within 15
+  s, three tries); the host's FSEvents see changes made in the VM.
+- [x] **P4** `sbx-config-sync.sh` in the guest with `SBX_HOST_CONFIG` on a
   read-only `--dir`: the host home path replaced by `/Users/admin`, links
   and read-only folders as on Linux.
-- [ ] **P5** Two VMs running, a third `tart run`: the exact error, so
+  **Result:** works unchanged: the share mounts read-only (`touch` gives
+  "Read-only file system"), the script copies, and host paths in text
+  files become `/Users/admin` (binary `.pyc` files keep theirs, as on
+  Linux). With a real host config (4,667 files staged for omp and agy) it
+  takes 36 s, and 38 s again with nothing changed: about four processes
+  per file, each slow to start in the VM. So the CLI skips the copy when
+  the staged config is the same as at the last sync (a digest of the
+  staging folder, kept per VM).
+- [x] **P5** Two VMs running, a third `tart run`: the exact error, so
   MV4's check can match it.
-- [ ] **P6** Cirrus image defaults: login, sudo, SSH state, auto-login,
+  **Result:** Tart checks before it starts, exits 1 at once and prints
+  `The number of VMs exceeds the system limit (other running VMs:
+  sbx-probe-a, sbx-probe-b)`. `tart get NAME --format json` has `"OS":
+  "darwin"`, so the CLI counts running macOS VMs exactly; VMs of other
+  apps are caught by matching that message.
+- [x] **P6** Cirrus image defaults: login, sudo, SSH state, auto-login,
   screen lock; that SSH can be turned off and the password changed while
   `tart exec` keeps working.
-- [ ] **P7** Softnet with `--net-softnet-block=0.0.0.0/0`: is the gateway
+  **Result:** user `admin` (uid 501, `/bin/zsh`), password `admin`,
+  passwordless `sudo`, auto-login on (`/etc/kcpassword`), display sleep
+  off, FileVault off, Remote Login (SSH) on, Screen Sharing on (port
+  5900). macOS 26.6.2 with Xcode 27.2 at `/Applications/Xcode_27.2.app`;
+  53 GB free in the VM. The image also has Homebrew's `mise` 2026.10.24,
+  `claude` and `codex`, first on `PATH` in login shells (P13). The Tart
+  guest agent runs twice: a root daemon and a `--run-agent` in the
+  auto-login session, which runs `tart exec` commands as `admin`.
+  Provisioning turns SSH off (`launchctl disable`, port 22 closed after a
+  reboot), changes the password with `dscl . -passwd /Users/admin OLD NEW`
+  (without the old one it asks for it), moves the login keychain to it,
+  and keeps auto-login with `sysadminctl -autologin set`; after a reboot
+  the session starts and `tart exec` works. The new password is kept in
+  the VM only (`~/.sbx-tools/admin-password`, mode 600), so tools there
+  can unlock the login keychain. A script sent to `bash -s` must be one
+  function called with stdin closed: `sudo` and `sysadminctl` read stdin
+  and swallowed the next line (the provision id was never written).
+- [x] **P7** Softnet with `--net-softnet-block=0.0.0.0/0`: is the gateway
   still reachable (a listener on the gateway address)? DNS? Do
   `--net-softnet-allow` lists change with `--net-softnet-control-fd`?
   Which other host services answer on the gateway address?
-- [ ] **P8** The sign-in swap, the deciding probe. With a throwaway API
+  **Result:** each VM gets its own bridge with a random `/29` (for
+  example 192.168.47.88/29), gateway at the VM's address minus one, new
+  on every boot; the guest's DNS server is that gateway. With
+  `--net-softnet-block=0.0.0.0/0` alone, nothing answers, gateway and DNS
+  included. `--net-softnet-allow=@host` opens the gateway, and with it
+  every host service listening on all interfaces (here AirPlay receiver,
+  `rapportd`, Remote Management and OrbStack); the internet, the LAN and
+  the host's LAN address stay closed. Softnet's stateful rules narrow
+  that: `--net-softnet-allow=out proto tcp @host port 8999,out proto udp
+  @host port 53` lets the guest reach the listener on 8999 and DNS, and
+  nothing else on the host (8998 refused). The control channel works
+  (`--net-softnet-control-fd`, JSON-RPC): `softnet.policy.set` adding
+  `1.1.1.1/32` opened that address at once. So the default deny of Phase 4
+  is `block 0.0.0.0/0` plus the proxy port and DNS on `@host`; DNS stays a
+  known, small leak.
+- [x] **P8** The sign-in swap, the deciding probe. With a throwaway API
   key with the Developer role, in a VM: a mitmproxy-style proxy on the
   host, its CA trusted in the guest's System keychain. Record every host
   `xcodebuild -allowProvisioningUpdates` (with the key flags), `xcrun
@@ -261,100 +336,372 @@ afterwards (AGENTS.md cleanup). Record each answer next to its box.
   accepts the proxy's certificate (certificate pinning) and a token
   swapped from a placeholder-signed one. Check that macOS honours a
   name-constrained CA (a certificate outside the constraint is rejected).
-- [ ] **P9** `tart clone ghcr.io/…@sha256:<digest>`: pull by digest, and
+  **Result: the swap works for all three, no pinning.** mitmproxy on the
+  gateway with a P-256 CA constrained to `apple.com` and `.apple.com`,
+  trusted in the guest's System keychain, decrypting only `*.apple.com`;
+  the guest had a placeholder `.p8` under the real key ID; the proxy
+  re-signed each placeholder-signed JWT with the real key (same claims,
+  real `kid`). Hosts with a bearer token, all answered 2xx after the swap:
+  `api.appstoreconnect.apple.com` (`asc apps list`; claims `aud` as a
+  list, `exp`, `iat`, `iss`, 660 s), `appstoreconnect.apple.com`
+  (`notarytool history` at `/notary/v2/submissions`, claims `aud`, `exp`,
+  `iss`; and `xcodebuild` at `/xcbuild/QH65B2/listTeams.action`,
+  `/xcbuild/v1/certificates`, `/xcbuild/v1/bundleIds`,
+  `/xcbuild/v1/profiles`, claims `aud`, `exp`, `iat`, `iss`, 1200 s), and,
+  from `-exportArchive` (P12), `contentdelivery.itunes.apple.com`. Xcode
+  also sends `x-apple-baa-*` device attestation headers, which pass
+  through untouched. `xcodebuild -allowProvisioningUpdates` with the key
+  flags created an Apple Development certificate and a team profile and
+  the device build succeeded (the probe certificate was revoked
+  afterwards). macOS honours the name constraint: URLSession accepts the
+  CA for `api.appstoreconnect.apple.com` and rejects `example.org`
+  (-1202), and so does the system curl. It also rejects a proxied `www.apple.com`,
+  which Apple's own pinning covers; the developer hosts above are not
+  pinned. `ocsp2.apple.com` is fetched too, without a token. The swap
+  list is these three hosts; everything else is tunnelled.
+- [x] **P9** `tart clone ghcr.io/…@sha256:<digest>`: pull by digest, and
   what `tart list` shows as its source.
-- [ ] **P10** Why mise resolves `asc` `latest` to 7.18.3 when GitHub's
+  **Result:** `tart pull …@sha256:f8315a…` (the digest of
+  `macos-tahoe-xcode:27.2`, also `latest` on 2026-12-17) works; `tart
+  clone` of the same reference then copies from the cache (and would pull
+  first). `tart list --format json` shows the cached image as `Source:
+  "OCI"` with the full digest reference as its name; a clone is `Source:
+  "local"` and records no source, so the CLI keeps the digest in its own
+  state file.
+- [x] **P10** Why mise resolves `asc` `latest` to 7.18.3 when GitHub's
   latest release is 7.19.2 (cached list, prerelease flag or a minimum
   release age).
-- [ ] **P11** A mise shared install folder on a read-only virtiofs mount:
+  **Result:** a minimum release age. With `minimum_release_age` unset,
+  mise 2026.12.3 skips releases younger than about a day: in an isolated
+  mise home with an empty cache, on 2026-12-17 at 10:00 UTC, `mise
+  latest` gives 7.18.3 (published 45 hours before) and skips 7.19.0 to
+  7.19.2 (20 hours and less); with `MISE_MINIMUM_RELEASE_AGE=0s` it gives
+  7.19.2. The host's own `~/.config/mise/config.toml` sets `0s`, which is
+  why the host and the isolated test disagreed. Not a cache (a fresh
+  cache gives the same answer) and not a prerelease flag (7.19.2 is
+  GitHub's Latest). VMs keep mise's default: a day's delay on new agent
+  releases is a cheap guard against a bad or hijacked release, and the
+  user can set `minimum_release_age` in the VM.
+- [x] **P11** A mise shared install folder on a read-only virtiofs mount:
   does mise run tools from it and install missing ones into the VM's own
   folder? (MV8's later layer.)
-- [ ] **P12** Cloud-managed distribution certificates with an API key:
+  **Result:** yes, as mise's system folder. A host folder filled with
+  `MISE_DATA_DIR=DIR mise install jq@1.8.1` and mounted read-only at
+  `/usr/local/share/mise` shows as `jq 1.8.1 (system)` in the VM; `mise
+  which jq` and `jq` run from the share; a missing tool (`yq`) installs
+  into the VM's own `~/.local/share/mise`; `mise install` (all) says
+  everything is installed. One catch: `mise install jq@1.8.1`, naming a
+  tool the share holds, fails ("failed to rebuild system shims": mise
+  tries to publish into the read-only system folder). The layer stays a
+  later option; nothing in Phases 1 to 6 needs it.
+- [x] **P12** Cloud-managed distribution certificates with an API key:
   which role is needed, and does `xcodebuild -exportArchive` use them
   with the swapped key.
-- [ ] **P13** copilot, cursor-agent and opencode: first run through the
+  **Result:** `xcodebuild -exportArchive` (method `app-store-connect`,
+  automatic signing, key flags) asks for them through the swapped key:
+  `POST appstoreconnect.apple.com/xcbuild/v1/certificates` answers 403
+  and Xcode says "You haven't been given access to cloud-managed
+  distribution certificates. Please contact your team's Account Holder or
+  an Admin". The swap itself works (the same export also called
+  `contentdelivery.itunes.apple.com` and `api.appstoreconnect.apple.com`
+  with swapped tokens, 200). So cloud signing needs a key with the Admin
+  role (or the Account Holder's grant of that permission), which the
+  guide says; the Developer-role key gets development signing only.
+- [x] **P13** copilot, cursor-agent and opencode: first run through the
   lazy shim in the guest (F13 ran the other six on the host).
-- [ ] **P14** `asc` with `ASC_BEARER_TOKEN` set to a placeholder that is
+  **Result:** each installs on first use and runs: copilot 9 s,
+  cursor-agent 7 s, opencode 7 s; also in the VM docker-agent 8 s (it has
+  `docker-agent version`, not `--version`), omp 14 s, agy 4 s, codex 10 s,
+  claude 1 s, asc 3 s. Two traps, both fixed in provisioning: the image's
+  Homebrew `mise` (2026.10.24) came first on `PATH` in login shells and
+  rewrote the shims to point at itself, after which opencode and asc
+  failed (its older sigstore client can't fetch the TUF root); and
+  Homebrew's own `claude` and `codex` shadowed the shims. Provisioning now
+  removes Homebrew's mise and puts `~/.local/bin` and the shims first in
+  `~/.zprofile` as well as `~/.zshenv`.
+- [x] **P14** `asc` with `ASC_BEARER_TOKEN` set to a placeholder that is
   not a valid JWT, and to a JWT-shaped placeholder with a long expiry:
   does it send it unchanged, refuse it, or try to renew it?
+  **Result (asc 7.19.2):** it parses the token without checking the
+  signature. A non-JWT placeholder is refused before any request
+  ("token contains an invalid number of segments"); so are a JWT without
+  `exp` ("it has no expiry") and one whose `exp` has passed ("the App
+  Store Connect token expired"). A JWT-shaped token with an `exp` in the
+  future (tested: year 2100) is sent unchanged as `Authorization: Bearer`
+  to `api.appstoreconnect.apple.com` (Apple answered 401); asc never
+  tries to renew it. So the per-VM placeholder token must be a JWT with
+  a long `exp`: sbx-tools signs it with that VM's placeholder key and the
+  proxy recognises it by exact match (MV12, MV13).
 
 If P8 shows Xcode pins its certificates, MV13's fallback becomes the plan
 for Xcode, and this plan goes back to the owner before Phase 5.
 
 ### Phase 1: `sbx run macos` (MV1 to MV7)
 
-- [ ] `cli/src/macos.rs`: Tart detection, platform check, image pin
+- [x] `cli/src/macos.rs`: Tart detection, platform check, image pin
   (`MACOS_IMAGE`, `SBX_MACOS_IMAGE`), state file
   (`~/.cache/sbx-tools/macos/vms.json`), VM naming.
-- [ ] Golden VM: pull, clone, boot, run `macos/provision.sh` through
+  **Done** as `cli/src/macos/mod.rs` (`IMAGE` pins
+  `macos-tahoe-xcode:27.2` by digest). `TART_BIN` overrides `tart`;
+  `SBX_TOOLS_PLATFORM` stands in for the host in tests. The state file
+  holds the base VM (image, provisioning digest) and each VM (workspaces,
+  base, last synced config), changed under a `flock`.
+- [x] Golden VM: pull, clone, boot, run `macos/provision.sh` through
   `tart exec`, stop; rebuild when the digest or provisioning version
   changes.
-- [ ] `run macos`: clone or re-use, boot headless with Softnet and the
+  **Done:** built as `sbx-tools-macos-golden-build`, renamed when it
+  worked. The provisioning version is a digest of `provision.sh`, the
+  agent list and the mise checksum, so any change rebuilds. Found on the
+  way: `tart stop` lost the last writes of provisioning (the new
+  auto-login password and `admin-password` never reached the disk), so
+  every clone booted to a locked account and `tart exec` hung. Fixed with
+  `sync` at the end of provisioning and a `tart exec VM /bin/sync` (30 s
+  limit) before every `tart stop`.
+- [x] `run macos`: clone or re-use, boot headless with Softnet and the
   workspace `--dir`, wait for the guest agent, remount (P3), `tart exec
   -i -t` into a login zsh in the workspace. Same workspace argument syntax
   as `run` (`PATH[:TARGET][:ro]`).
-- [ ] The two-VM check (MV4) and a clear message when Tart is missing.
-- [ ] `sbx` shell function: route `run macos` (`setup.rs`, `shell-init`).
-- [ ] Tests with a fake `tart` (as `tests/sbx-tools*.test.sh` fake `sbx`):
+  **Done:** `tart run` is started in its own session (`setsid`), so the
+  VM keeps running when the shell ends, as a sandbox does; its output
+  goes to `~/.cache/sbx-tools/macos/NAME.log`. Each attach mounts the
+  shares by tag, renames the host after the VM (P2) and writes
+  `~/.sbx-tools/env.zsh` (`SBX_TOOLS_VM`). A VM keeps the workspaces it
+  was made with; a re-run that names others says so.
+- [x] The two-VM check (MV4) and a clear message when Tart is missing.
+  **Done:** counted before anything is cloned, from `tart list` and
+  `tart get` (`OS: darwin`); Tart's own refusal (P5) gets the same
+  advice. Softnet's setuid bit is checked before a boot, since Tart would
+  ask for a sudo password on a terminal it doesn't have.
+- [x] `sbx` shell function: route `run macos` (`setup.rs`, `shell-init`).
+  **Done** in `shell-init` (setup writes the `eval` line that loads it).
+- [x] Tests with a fake `tart` (as `tests/sbx-tools*.test.sh` fake `sbx`):
   argument building, re-attach, the limit, the platform refusal.
-- [ ] Check: on a real Mac, `sbx run macos` twice in one folder gives the
+  **Done:** `tests/sbx-tools-macos.test.sh`, 14 tests: platform and Tart
+  refusals, first run (base VM, clone, shares, attach, config in the VM's
+  home), re-attach, a stopped VM, a second folder, the limit (ours and
+  Tart's), foreign VMs, another folder's VM, ls/stop/rm, dry run, the
+  shell function.
+- [x] Check: on a real Mac, `sbx run macos` twice in one folder gives the
   same VM; in a second folder, a new VM without a pull.
+  **Result:** first run in a new folder, with the image already pulled:
+  prompt `admin@sbx-macos-my-app my-app %` after 135 s (base VM built and
+  provisioned, clone, boot, first config sync), in the workspace at its
+  host path, host skills in `~/.claude/skills`. Same folder again: 5.4 s,
+  same VM. A second folder: a new VM `sbx-macos-other-app` from the base
+  VM, no pull, 118 s (most of it the first copy of 4,667 config files,
+  P4). A third folder with two VMs running stopped before cloning, naming
+  them.
 
 ### Phase 2: tools and config (MV8 to MV10)
 
-- [ ] `macos/agents.mise.toml` (MV9), embedded and installed by
+- [x] `macos/agents.mise.toml` (MV9), embedded and installed by
   provisioning; a test that every agent in `agents::AGENTS` either has an
   entry or is listed as not available on macOS.
-- [ ] Config sync: stage every row with host config, mount read-only, run
+  **Done:** copied into `cli/src/macos/` by `scripts/sync-shared`, which
+  `--check`s it like the sync script. `macos::NOT_ON_MACOS` names
+  claude-acp and codex-acp (Linux templates of agents the VM installs
+  itself), devin, droid and kiro (no mise entry, open question 1) and
+  shell; the unit test checks every other row has a lazy entry.
+- [x] Config sync: stage every row with host config, mount read-only, run
   `sbx-config-sync.sh` on each `run macos`; `--sync`, `--no-sync` and
   `--with-credentials` as for `run`.
-- [ ] Check: in a new VM, each listed agent starts on first use (P13) and
+  **Done:** the rows of every agent the VM installs are staged into one
+  folder (`stage::stage_rows`), mounted read-only at
+  `/private/var/sbx-tools/host-config`; the sync script and the MCP merge
+  run through `tart exec` (`run::Guest::Tart`), the same code as for sbx's
+  own agents. The copy is skipped when a digest of the staged folders and
+  the `--sync` list matches the last sync (P4: 36 s each time otherwise).
+  `--with-credentials` stages the claude, omp and agy sign-ins into the
+  read-only `host-auth` share; the guest copies agy's token files into
+  place and runs `omp auth import`. Tests: `--no-sync`, `--sync mcp`, a
+  list change re-syncing, `--with-credentials` staging.
+- [x] Check: in a new VM, each listed agent starts on first use (P13) and
   sees the host skills and MCP servers.
+  **Result** (VM `sbx-macos-other-app`): every agent installed on first
+  use in 5 to 8 s and ran (claude 2.1.348, codex 0.178.0, copilot,
+  cursor-agent, opencode 2.5.1, omp 19.7.0, agy 1.5.32, docker-agent
+  1.171.0, asc 7.18.3). MCP servers: `claude mcp list` and `codex mcp
+  list` show the host's (scrubbed); `cursor-agent mcp list` shows them
+  "needs approval", as the CLI says; omp's and agy's files hold the host's
+  lists. Skills: 295 in `~/.claude/skills` and `~/.agents/skills`, 238 in
+  `~/.codex/skills`, 209 in `~/.cursor/skills`, 207 in `~/.gemini/skills`.
+  copilot and opencode have no servers on this host, so none arrived.
 
 ### Phase 3: management (MV3)
 
-- [ ] `sbx-tools macos ls|stop|rm|update`, touching only state-file VMs;
+- [x] `sbx-tools macos ls|stop|rm|update`, touching only state-file VMs;
   `rm` also removes the VM's staging folder.
-- [ ] Docs: a "macOS VMs" guide on the website (what it is, what it isn't
+  **Done:** `ls` shows status (`missing` when Tart lost it), workspace and
+  image, and marks VMs made from an older base; `stop` flushes the guest's
+  disk first; `rm` takes several names, refuses any not in the state file
+  before touching one, and removes the staging folder and log; `update`
+  rebuilds the base VM only when the image or provisioning changed. Fake
+  Tart tests: foreign VMs left alone, ls/stop/rm, update with a new
+  `SBX_MACOS_IMAGE` (the old VM stays, marked `(older base)`). On the real
+  Mac: `ls` listed the two VMs, `rm sbx-macos-third` removed one, `update`
+  said the base VM is up to date.
+- [x] Docs: a "macOS VMs" guide on the website (what it is, what it isn't
   compared with sbx sandboxes, the two-VM limit, disk use, the open
   network until Phase 4), the CLI reference, README and SKILL.md.
+  **Done:** `guides/macos-vms.md` (in the sidebar after the secrets
+  guide), `run macos` and `macos` in the CLI reference with `TART_BIN` and
+  `SBX_MACOS_IMAGE`, a README section, a SKILL.md section, AGENTS.md's
+  design-doc list. `check-docs.mjs` now reads `run macos`'s flags from
+  `cli/src/macos/mod.rs` and the `macos` subcommands, and `website.yml`
+  runs when that file changes.
 
 ### Phase 4: the host proxy and default-deny network (MV16)
 
-- [ ] `sbx-tools macos proxy`: started on demand by `run macos`, one per
+- [x] `sbx-tools macos proxy`: started on demand by `run macos`, one per
   host, listening only on the bridge gateway address; CONNECT tunnels by
   host name against the policy; logs host, method and status only.
-- [ ] VMs start with `--net-softnet-block=0.0.0.0/0`; provisioning sets
+  **Done, one per VM instead of one per host:** each VM has its own bridge
+  and gateway, new on every boot (P7), so `run macos` starts
+  `sbx-tools macos proxy NAME` (hidden, `cli/src/macos/proxy.rs`, std
+  threads only) bound to that VM's gateway, port 3128, answering only
+  that VM's address; it ends when the VM stops or its gateway goes. It
+  tunnels `CONNECT`, forwards plain HTTP (OCSP and CRLs are HTTP), answers
+  403 with the `policy allow` command for anything else, and logs time,
+  method, host, port and verdict to `~/.cache/sbx-tools/macos/NAME.proxy.log`.
+- [x] VMs start with `--net-softnet-block=0.0.0.0/0`; provisioning sets
   the guest's system proxy and the proxy variables.
-- [ ] `sbx-tools macos policy ls|allow|rm`; defaults from `shared/policy/`
+  **Done** with `--net-softnet-allow=out proto tcp @host port 3128,out
+  proto udp @host port 53` (P7: nothing else on the host answers). The
+  system proxy (`networksetup`, every enabled service, bypassing
+  `localhost` and `*.local`) and `HTTP(S)_PROXY`/`NO_PROXY` in
+  `~/.sbx-tools/env.zsh` are set on every attach, not at provisioning: the
+  gateway changes on every boot. The base VM is still provisioned with
+  open access (sbx-tools' own script, downloading mise). A VM booted by an
+  older sbx-tools is named on attach with how to restart it.
+- [x] `sbx-tools macos policy ls|allow|rm`; defaults from `shared/policy/`
   plus mise's and Apple's download hosts.
-- [ ] Check: a host not on the list fails from the guest (with and
+  **Done:** `macos/policy.txt` (Apple, mise and GitHub releases with the
+  sigstore TUF host mise's attestation check needs, npm, PyPI, Homebrew,
+  the agents' own services) plus `shared/policy/*.txt`, both embedded by
+  `scripts/sync-shared`; the user's changes in
+  `~/.config/sbx-tools/macos/policy.txt` (`HOST[:PORT]` adds,
+  `-HOST[:PORT]` takes a default out), read on every connection. Fake Tart
+  tests: allow/rm of own and default rules; a VM's proxy refusing then
+  allowing a host, refusing `CONNECT example.com`, never logging an
+  `Authorization` value, and ending with its VM.
+- [x] Check: a host not on the list fails from the guest (with and
   without the proxy variables); `mise` installs and `xcodebuild` builds
   still work.
+  **Result** (VM `sbx-macos-my-app`, restarted under the policy): without
+  the proxy variables `curl https://example.com` and even
+  `https://github.com` time out (Softnet drops them); with them,
+  example.com gets the proxy's 403 and github.com 200; URLSession (system
+  proxy) loses the connection to example.org and gets 200 from
+  github.com. `mise x yq@4.55.1` installed through the proxy in 5 s, and
+  `xcodebuild build` of a package depending on `apple/swift-argument-parser`
+  fetched it from GitHub and succeeded. Boot time depends on the host: 17
+  to 23 s on an idle Mac (P1), 1 to 2.5 minutes with a load average near
+  50, where the guest agent's user half started about a minute after the
+  login session; the boot timeout is now 10 minutes.
 
 ### Phase 5: App Store Connect key swap (MV11 to MV13)
 
-- [ ] CA with name constraints, created once per host; certificate
+- [x] CA with name constraints, created once per host; certificate
   installed by provisioning, private key in a host-only folder (mode 600).
-- [ ] `macos secret set-asc|ls|rm`; the per-VM placeholder; `ASC_*`
+  Result: `cli/src/macos/asc.rs` makes a P-256 CA in
+  `~/.config/sbx-tools/macos/` (`ca-key.pem` mode 600) that may sign only
+  for `appstoreconnect.apple.com` and `contentdelivery.itunes.apple.com`
+  and names under them. Provisioning trusts it in the System keychain; the
+  CA is part of the provisioning ID, so a new CA rebuilds the base VM. In
+  a VM, `security verify-cert -p basic` accepts a leaf it signed for
+  `api.appstoreconnect.apple.com` and rejects one for `example.com`
+  (`CSSMERR_TP_INVALID_CERTIFICATE`).
+- [x] `macos secret set-asc|ls|rm`; the per-VM placeholder; `ASC_*`
   variables at VM creation; the `xcodebuild` wrapper.
-- [ ] The swap in the proxy, for the hosts P8 found; refusal (403 with
+  Result: `set-asc` takes `--key-id`, `--issuer-id`, `--key-type` and one
+  of `--ref`, `--command`, `--file`, reads the key once to check it, and
+  stores only IDs and source in `secrets.toml` (mode 600). On each attach
+  a VM without a placeholder for the stored key ID gets one: a new P-256
+  key at `~/.sbx-tools/asc/AuthKey_<ID>.p8`, and `~/.sbx-tools/asc.zsh`
+  (sourced by `env.zsh`) with `ASC_KEY_ID`, `ASC_ISSUER_ID`,
+  `ASC_PRIVATE_KEY_PATH` and `ASC_BEARER_TOKEN` (a JWT the placeholder
+  signed, ten-year `exp` for P14). The state file keeps its public key and
+  the token's SHA-256. After `secret rm` the next attach removes both. A
+  VM from a base without the CA gets no placeholder and a note saying to
+  `rm` it. `~/.local/bin/xcodebuild` adds the three key flags when
+  `-allowProvisioningUpdates` is given without `-authenticationKeyPath`.
+- [x] The swap in the proxy, for the hosts P8 found; refusal (403 with
   one line in the log) for a token from another VM or signed by another
   key.
-- [ ] Tests: unit tests for JWT checks and re-signing (a test key, never
+  Result: on `CONNECT` to the three P8 hosts, with a key stored and a
+  placeholder for the VM, the proxy serves TLS with a leaf from the CA
+  (ALPN `http/1.1`), reads one request and decides: the placeholder token
+  gets standard claims; a JWT under the key ID that the VM's placeholder
+  signed, with `aud` `appstoreconnect-v1` and an `exp` at most 20 minutes
+  ahead, keeps its claims; both are re-signed with the real key (read
+  with `op read`, the command or the file; cached in memory five
+  minutes). A token under the key ID signed by anything else, or with bad
+  claims, gets a 403 and one `SWAP … refused: REASON` line; a token for
+  another key ID, or no token, goes through unchanged (MV13). The request
+  goes upstream over rustls with the public roots and `Connection:
+  close`; `Expect: 100-continue` is answered by the proxy. Logs carry
+  method, host, path and verdict, never a token. The proxy reads the key
+  with the environment of the `sbx run macos` that started it: a
+  service-account `op` needs `OP_SERVICE_ACCOUNT_TOKEN` there (seen in
+  the test run, where the proxy started without it and logged `op`'s
+  error and a refusal).
+- [x] Tests: unit tests for JWT checks and re-signing (a test key, never
   a real one); an end-to-end check with a throwaway Developer-role key:
   `asc apps list`, `xcodebuild -allowProvisioningUpdates` on a sample
   project, `notarytool history`. `grep -r` of the VM's disk finds no real
   key.
+  Result: seven unit tests in `asc.rs` (ES256 sign and verify, every
+  `decide` case, individual keys, `.p8` parsing, hosts, state round trip,
+  chunked bodies) and three in `tests/sbx-tools-macos.test.sh` (secret
+  storage; placeholder, CA, a 403 through the real TLS path, cleanup
+  after `secret rm`; a VM from an older base). End to end (2026-12-17,
+  throwaway team key, from a new base VM): `asc apps list` listed the
+  team's apps; `xcrun notarytool history` with the placeholder key read
+  the team's submissions; `xcodebuild -allowProvisioningUpdates` on a
+  new iOS app (no flags given) went through the wrapper, created an
+  "Apple Development: Created via API" certificate in the VM and built
+  (`listTeams`, `certificates`, `bundleIds`, `profiles` all swapped);
+  a forged token under the key ID got the 403. A byte scan of the
+  stopped VM's whole 140 GB disk image found no part of the real key
+  (three base64 chunks past the standard PKCS#8 header, and 20 bytes of
+  the DER). The certificate was revoked afterwards. Each VM makes its own
+  development certificate this way (Phase 6 documents revoking them).
 
 ### Phase 6: signing and Apple ID, opt-in (MV14)
 
-- [ ] `--with-signing` importing a `.p12` from a `--ref` or `--file` into
+- [x] `--with-signing` importing a `.p12` from a `--ref` or `--file` into
   the VM's login keychain, with a warning.
-- [ ] `sbx-tools macos gui NAME`: screen sharing for manual Apple ID
+  Result: one flag, `sbx run macos --with-signing P12`, where `P12` is an
+  `op://` reference (read with `op read`) or a path; the password comes
+  from `SBX_TOOLS_P12_PASSWORD` or a no-echo prompt on the terminal.
+  Password and `.p12` (base64) reach the VM on stdin, never in arguments;
+  a script unlocks the login keychain with the VM's admin password,
+  `security import`s with `-T` for `codesign`, `productsign`,
+  `productbuild` and `security`, sets the key partition list (so
+  `codesign` signs from `tart exec` with no prompt) and deletes the file.
+  The warning names the new identities. Tested in a VM: a self-signed
+  code signing identity imported, `codesign -s "sbx probe signing"` signed
+  a binary (`Authority=sbx probe signing`), a second import of the same
+  `.p12` succeeds, a wrong password stops with `MAC verification failed`
+  and "could not import the .p12 (wrong password?)".
+- [x] `sbx-tools macos gui NAME`: screen sharing for manual Apple ID
   sign-in.
-- [ ] Docs: per-VM development certificates and how to revoke them in the
+  Result: Softnet's default deny keeps the host off the VM's own Screen
+  Sharing (port 5900 closed from the host), so `gui` restarts the VM with
+  `--vnc-experimental` (Virtualization.framework's VNC server on the
+  host's loopback, with a one-off password), waits for the `vnc://` URL
+  in the VM's log, reconnects the proxy and runs the attach setup (the
+  gateway changes), then `open`s the URL in Screen Sharing. Tested: the
+  server answered `RFB 003.008`, a capture showed the auto-logged-in
+  desktop, and `asc apps list` still went through the swap. The VM keeps
+  the screen until it stops; the next start is headless.
+- [x] Docs: per-VM development certificates and how to revoke them in the
   Apple Developer site.
+  Result: the guide's "Signing" and "Screen" sections (per-VM "Created
+  via API" certificates, `asc certificates revoke` or the Developer site,
+  cloud-managed distribution needing the Admin role, the `--with-signing`
+  risk), the CLI reference for `macos gui` and `--with-signing`, the
+  README and the agent skill.
 
 ## Edge and failure cases
 
