@@ -122,6 +122,9 @@ comment.
 - [delegation-plan.md](delegation-plan.md): delegation with no setup,
   delegated agents driven over ACP, and answers in chats the user has open
   (proposed; extends D11).
+- [macos-vm-plan.md](macos-vm-plan.md): macOS VMs with Tart (`sbx run
+  macos`), outside sbx, with sbx-tools' security model carried over
+  (proposed).
 
 ## Decisions to confirm
 
