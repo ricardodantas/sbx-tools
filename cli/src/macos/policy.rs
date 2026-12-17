@@ -48,7 +48,9 @@ pub fn parse_rule(s: &str) -> Result<Rule> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
     if !ok {
-        bail!("{s}: expected a host name such as api.example.com or *.example.com, with an optional :PORT");
+        bail!(
+            "{s}: expected a host name such as api.example.com or *.example.com, with an optional :PORT"
+        );
     }
     Ok(Rule { host, port })
 }
@@ -85,7 +87,11 @@ fn user() -> (Vec<Rule>, Vec<Rule>) {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .unwrap_or_default();
     let (mut added, mut removed) = (Vec::new(), Vec::new());
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+    for line in text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
         match line.strip_prefix('-') {
             Some(r) => removed.extend(parse_rule(r).ok()),
             None => added.extend(parse_rule(line).ok()),
@@ -114,7 +120,11 @@ pub fn allows(rules: &[Rule], host: &str, port: u16) -> bool {
     rules.iter().any(|r| {
         r.port == port
             && match r.host.strip_prefix("*.") {
-                Some(d) => host.len() > d.len() + 1 && host.ends_with(d) && host[..host.len() - d.len()].ends_with('.'),
+                Some(d) => {
+                    host.len() > d.len() + 1
+                        && host.ends_with(d)
+                        && host[..host.len() - d.len()].ends_with('.')
+                }
                 None => r.host == host,
             }
     })
@@ -142,7 +152,11 @@ pub fn ls() -> Result<()> {
     let defaults = defaults();
     let (added, removed) = user();
     for r in load() {
-        let from = if defaults.contains(&r) { "default" } else { "added" };
+        let from = if defaults.contains(&r) {
+            "default"
+        } else {
+            "added"
+        };
         println!("{r}  {from}");
     }
     for r in removed.iter().filter(|r| defaults.contains(r)) {
@@ -193,7 +207,11 @@ mod tests {
 
     #[test]
     fn rules_parse_and_match() {
-        let rules = vec![parse_rule("*.apple.com").unwrap(), parse_rule("github.com:443").unwrap(), parse_rule("ocsp.example.org:80").unwrap()];
+        let rules = vec![
+            parse_rule("*.apple.com").unwrap(),
+            parse_rule("github.com:443").unwrap(),
+            parse_rule("ocsp.example.org:80").unwrap(),
+        ];
         assert!(allows(&rules, "api.appstoreconnect.apple.com", 443));
         assert!(allows(&rules, "API.Apple.com.", 443));
         assert!(!allows(&rules, "apple.com", 443));

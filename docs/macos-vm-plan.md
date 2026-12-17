@@ -1,6 +1,7 @@
 # Plan: macOS VMs (`sbx run macos`)
 
-Status: **proposed** (2026-12-17), nothing built. Written against Tart
+Status: **built** (2026-12-17): Phases 0 to 6 done, in CLI 1.28.0 to
+1.33.0; each phase's tasks carry their results. Written against Tart
 2.43.0, sbx v0.56.0, mise 2026.12.3, Xcode 27.3 on the host and sbx-tools
 CLI 1.21.0. Facts marked **verified** come from the code, from `--help` on
 an Apple Silicon host, from a test run on that host, or from vendor docs
@@ -94,8 +95,8 @@ Everything sbx gives a sandbox for free has to be rebuilt or dropped:
 What this repo already does, and how each rule carries over. The VM is a
 full virtual machine, so the boundary between the agent and the host is
 as strong as an sbx sandbox's. What is weaker is everything sbx's proxy
-did; until Phase 4 and Phase 5 are done, docs and the startup banner say
-so plainly. sbx-tools makes no security guarantee for these VMs (as for
+did; Phases 4 and 5 rebuilt the network policy and the key swap, and the
+docs say what still differs. sbx-tools makes no security guarantee for these VMs (as for
 sbx: AGENTS.md).
 
 | Rule in this repo | Where | In the macOS VM |
@@ -183,7 +184,7 @@ choices so far.
 | --- | --- | --- |
 | MV11 | Storing the key | `sbx-tools macos secret set-asc --key-id ID --issuer-id ID [--key-type team\|individual] (--ref op://… \| --command PATH \| --file PATH)`, modelled on `sbx secret set-custom`. sbx-tools stores only the IDs and the reference, in `~/.config/sbx-tools/macos/secrets.toml` (mode 600). The proxy reads the key when it needs to sign a token and keeps it in memory only. `secret ls` and `secret rm` as in sbx |
 | MV12 | What the VM gets | Two placeholders, both useless outside that VM. For `asc`: `ASC_BEARER_TOKEN` set to a placeholder token made for that VM, exactly as sbx custom secrets set `sbx-cs-…` (F17; if `asc` rejects it, P14, `asc` uses the placeholder key below). For clients that sign their own token (`xcodebuild`, `notarytool`, fastlane): a new P-256 key made for that VM, written as `~/.sbx-tools/asc/AuthKey_<ID>.p8`, with `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_PRIVATE_KEY_PATH` set. An `xcodebuild` wrapper ahead on `PATH` adds `-authenticationKeyPath/-ID/-IssuerID` when `-allowProvisioningUpdates` is passed and none are given. `notarytool` users pass `--key` themselves (documented) |
-| MV13 | The swap | The proxy decrypts only Apple's developer hosts (the list comes from probe P8). It swaps `Authorization: Bearer …` when the request comes from the VM's IP and the token is either that VM's placeholder token, or a JWT signed by that VM's placeholder key (checked: signature, `kid`, `aud`, an expiry of at most 20 minutes). It sends a new JWT signed with the real key (same claims for a JWT; standard claims for the placeholder token). Anything else passes through unchanged. If Xcode pins its certificates (P8), the swap can't work for Xcode: the fallback is `--with-asc-key`, an opt-in copy of the real key into that VM, with a warning, while `asc` and `notarytool` keep the swap |
+| MV13 | The swap | The proxy decrypts only Apple's developer hosts (the list comes from probe P8). It swaps `Authorization: Bearer …` when the request comes from the VM's IP and the token is either that VM's placeholder token, or a JWT signed by that VM's placeholder key (checked: signature, `kid`, `aud`, an expiry of at most 20 minutes). It sends a new JWT signed with the real key (same claims for a JWT; standard claims for the placeholder token). A token under the key's ID that fails those checks gets a 403 and one log line; a token for another key ID, or none, passes through unchanged. If Xcode pins its certificates (P8), the swap can't work for Xcode: the fallback is `--with-asc-key`, an opt-in copy of the real key into that VM, with a warning, while `asc` and `notarytool` keep the swap. (P8: no pinning, so no fallback was built) |
 | MV14 | Signing certificates | Simulator builds and tests need no signing. For device builds, Xcode creates an Apple Development certificate in the VM's keychain through the swapped key (once per VM; VMs persist until `rm`). `--with-signing` (opt-in) imports a host identity from a `--ref` / `--file` `.p12` instead. Distribution uses Apple's cloud-managed certificates where the key's role allows (probe P12). Apple ID sign-in in Xcode's Accounts settings is never automated: `sbx-tools macos gui NAME` gives screen sharing for the user to do it by hand |
 
 ### Network
@@ -600,27 +601,107 @@ for Xcode, and this plan goes back to the owner before Phase 5.
 
 ### Phase 5: App Store Connect key swap (MV11 to MV13)
 
-- [ ] CA with name constraints, created once per host; certificate
+- [x] CA with name constraints, created once per host; certificate
   installed by provisioning, private key in a host-only folder (mode 600).
-- [ ] `macos secret set-asc|ls|rm`; the per-VM placeholder; `ASC_*`
+  Result: `cli/src/macos/asc.rs` makes a P-256 CA in
+  `~/.config/sbx-tools/macos/` (`ca-key.pem` mode 600) that may sign only
+  for `appstoreconnect.apple.com` and `contentdelivery.itunes.apple.com`
+  and names under them. Provisioning trusts it in the System keychain; the
+  CA is part of the provisioning ID, so a new CA rebuilds the base VM. In
+  a VM, `security verify-cert -p basic` accepts a leaf it signed for
+  `api.appstoreconnect.apple.com` and rejects one for `example.com`
+  (`CSSMERR_TP_INVALID_CERTIFICATE`).
+- [x] `macos secret set-asc|ls|rm`; the per-VM placeholder; `ASC_*`
   variables at VM creation; the `xcodebuild` wrapper.
-- [ ] The swap in the proxy, for the hosts P8 found; refusal (403 with
+  Result: `set-asc` takes `--key-id`, `--issuer-id`, `--key-type` and one
+  of `--ref`, `--command`, `--file`, reads the key once to check it, and
+  stores only IDs and source in `secrets.toml` (mode 600). On each attach
+  a VM without a placeholder for the stored key ID gets one: a new P-256
+  key at `~/.sbx-tools/asc/AuthKey_<ID>.p8`, and `~/.sbx-tools/asc.zsh`
+  (sourced by `env.zsh`) with `ASC_KEY_ID`, `ASC_ISSUER_ID`,
+  `ASC_PRIVATE_KEY_PATH` and `ASC_BEARER_TOKEN` (a JWT the placeholder
+  signed, ten-year `exp` for P14). The state file keeps its public key and
+  the token's SHA-256. After `secret rm` the next attach removes both. A
+  VM from a base without the CA gets no placeholder and a note saying to
+  `rm` it. `~/.local/bin/xcodebuild` adds the three key flags when
+  `-allowProvisioningUpdates` is given without `-authenticationKeyPath`.
+- [x] The swap in the proxy, for the hosts P8 found; refusal (403 with
   one line in the log) for a token from another VM or signed by another
   key.
-- [ ] Tests: unit tests for JWT checks and re-signing (a test key, never
+  Result: on `CONNECT` to the three P8 hosts, with a key stored and a
+  placeholder for the VM, the proxy serves TLS with a leaf from the CA
+  (ALPN `http/1.1`), reads one request and decides: the placeholder token
+  gets standard claims; a JWT under the key ID that the VM's placeholder
+  signed, with `aud` `appstoreconnect-v1` and an `exp` at most 20 minutes
+  ahead, keeps its claims; both are re-signed with the real key (read
+  with `op read`, the command or the file; cached in memory five
+  minutes). A token under the key ID signed by anything else, or with bad
+  claims, gets a 403 and one `SWAP … refused: REASON` line; a token for
+  another key ID, or no token, goes through unchanged (MV13). The request
+  goes upstream over rustls with the public roots and `Connection:
+  close`; `Expect: 100-continue` is answered by the proxy. Logs carry
+  method, host, path and verdict, never a token. The proxy reads the key
+  with the environment of the `sbx run macos` that started it: a
+  service-account `op` needs `OP_SERVICE_ACCOUNT_TOKEN` there (seen in
+  the test run, where the proxy started without it and logged `op`'s
+  error and a refusal).
+- [x] Tests: unit tests for JWT checks and re-signing (a test key, never
   a real one); an end-to-end check with a throwaway Developer-role key:
   `asc apps list`, `xcodebuild -allowProvisioningUpdates` on a sample
   project, `notarytool history`. `grep -r` of the VM's disk finds no real
   key.
+  Result: seven unit tests in `asc.rs` (ES256 sign and verify, every
+  `decide` case, individual keys, `.p8` parsing, hosts, state round trip,
+  chunked bodies) and three in `tests/sbx-tools-macos.test.sh` (secret
+  storage; placeholder, CA, a 403 through the real TLS path, cleanup
+  after `secret rm`; a VM from an older base). End to end (2026-12-17,
+  throwaway team key, from a new base VM): `asc apps list` listed the
+  team's apps; `xcrun notarytool history` with the placeholder key read
+  the team's submissions; `xcodebuild -allowProvisioningUpdates` on a
+  new iOS app (no flags given) went through the wrapper, created an
+  "Apple Development: Created via API" certificate in the VM and built
+  (`listTeams`, `certificates`, `bundleIds`, `profiles` all swapped);
+  a forged token under the key ID got the 403. A byte scan of the
+  stopped VM's whole 140 GB disk image found no part of the real key
+  (three base64 chunks past the standard PKCS#8 header, and 20 bytes of
+  the DER). The certificate was revoked afterwards. Each VM makes its own
+  development certificate this way (Phase 6 documents revoking them).
 
 ### Phase 6: signing and Apple ID, opt-in (MV14)
 
-- [ ] `--with-signing` importing a `.p12` from a `--ref` or `--file` into
+- [x] `--with-signing` importing a `.p12` from a `--ref` or `--file` into
   the VM's login keychain, with a warning.
-- [ ] `sbx-tools macos gui NAME`: screen sharing for manual Apple ID
+  Result: one flag, `sbx run macos --with-signing P12`, where `P12` is an
+  `op://` reference (read with `op read`) or a path; the password comes
+  from `SBX_TOOLS_P12_PASSWORD` or a no-echo prompt on the terminal.
+  Password and `.p12` (base64) reach the VM on stdin, never in arguments;
+  a script unlocks the login keychain with the VM's admin password,
+  `security import`s with `-T` for `codesign`, `productsign`,
+  `productbuild` and `security`, sets the key partition list (so
+  `codesign` signs from `tart exec` with no prompt) and deletes the file.
+  The warning names the new identities. Tested in a VM: a self-signed
+  code signing identity imported, `codesign -s "sbx probe signing"` signed
+  a binary (`Authority=sbx probe signing`), a second import of the same
+  `.p12` succeeds, a wrong password stops with `MAC verification failed`
+  and "could not import the .p12 (wrong password?)".
+- [x] `sbx-tools macos gui NAME`: screen sharing for manual Apple ID
   sign-in.
-- [ ] Docs: per-VM development certificates and how to revoke them in the
+  Result: Softnet's default deny keeps the host off the VM's own Screen
+  Sharing (port 5900 closed from the host), so `gui` restarts the VM with
+  `--vnc-experimental` (Virtualization.framework's VNC server on the
+  host's loopback, with a one-off password), waits for the `vnc://` URL
+  in the VM's log, reconnects the proxy and runs the attach setup (the
+  gateway changes), then `open`s the URL in Screen Sharing. Tested: the
+  server answered `RFB 003.008`, a capture showed the auto-logged-in
+  desktop, and `asc apps list` still went through the swap. The VM keeps
+  the screen until it stops; the next start is headless.
+- [x] Docs: per-VM development certificates and how to revoke them in the
   Apple Developer site.
+  Result: the guide's "Signing" and "Screen" sections (per-VM "Created
+  via API" certificates, `asc certificates revoke` or the Developer site,
+  cloud-managed distribution needing the Admin role, the `--with-signing`
+  risk), the CLI reference for `macos gui` and `--with-signing`, the
+  README and the agent skill.
 
 ## Edge and failure cases
 

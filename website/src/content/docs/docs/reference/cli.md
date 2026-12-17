@@ -164,7 +164,7 @@ ignored with a warning; `sbx rm` it and run again to change them. See
 ## sbx-tools run macos
 
 ```console
-$ sbx-tools run macos [--name NAME] [--sync LIST] [--no-sync] [--with-credentials] [--dry-run] [PATH[:TARGET][:ro]...]
+$ sbx-tools run macos [--name NAME] [--sync LIST] [--no-sync] [--with-credentials] [--with-signing P12] [--dry-run] [PATH[:TARGET][:ro]...]
 ```
 
 Opens a login zsh in a macOS VM, in your project, on a Mac with Apple
@@ -190,6 +190,7 @@ $ sbx-tools run macos . ../shared:ro        # the project, plus a read-only fold
 | `--sync LIST` | `skills,agents,mcp`, or `SBX_TOOLS_SYNC` | As for [`run`](#sbx-tools-run), for every agent the VM installs |
 | `--no-sync` | Off | Same as `--sync none` |
 | `--with-credentials` | Off | Your claude, omp and agy sign-ins and MCP secrets should go into the VM |
+| `--with-signing P12` | Off | A signing identity of yours should go into the VM's login keychain: a `.p12` as an `op://` reference or a path; its password from `SBX_TOOLS_P12_PASSWORD` or a prompt. The VM then holds its private key |
 | `--dry-run` | Off | To see the `tart` commands first; it still stages your config |
 
 Plain arguments are workspaces, as for `run`: each is mounted at its host
@@ -203,9 +204,11 @@ making anything; [`macos stop`](#sbx-tools-macos-stop) one first.
 ```console
 $ sbx-tools macos ls
 $ sbx-tools macos stop NAME
+$ sbx-tools macos gui NAME
 $ sbx-tools macos rm NAME...
 $ sbx-tools macos update [--dry-run]
 $ sbx-tools macos policy ls|allow|rm [HOST...]
+$ sbx-tools macos secret set-asc|ls|rm
 ```
 
 Each command touches only VMs sbx-tools made, listed in
@@ -222,6 +225,13 @@ VM made from a base VM that has since been rebuilt.
 
 Stops a VM after flushing its disk. `sbx run macos` in its folder starts
 it again.
+
+### sbx-tools macos gui
+
+Shows a VM's screen in Screen Sharing, for what only a person can do
+there, such as signing in to Xcode with an Apple ID. The VM restarts with
+a screen served on this Mac only (shells open in it end), and keeps it
+until it stops; the next `run macos` after a stop starts it headless.
 
 ### sbx-tools macos rm
 
@@ -255,6 +265,30 @@ under `example.com`); `rm` takes one of yours out, or a default (listed as
 `removed (a default)` until you `allow` it again). Your changes are in
 `~/.config/sbx-tools/macos/policy.txt` and apply at once to every running
 VM. A request to any other host gets a 403 that names the `allow` command.
+
+### sbx-tools macos secret
+
+```console
+$ sbx-tools macos secret set-asc --key-id ID [--issuer-id ID] [--key-type team|individual] (--ref REF | --command PATH | --file PATH)
+$ sbx-tools macos secret ls
+$ sbx-tools macos secret rm asc
+```
+
+Where to read your App Store Connect API key (`.p8`). sbx-tools stores
+the IDs and the source in `~/.config/sbx-tools/macos/secrets.toml` (mode
+600), never the key; `set-asc` reads the key once to check it. Every VM
+then gets a placeholder key and token of its own, and its proxy signs
+App Store Connect tokens with the real key (see
+[macOS VMs](/docs/guides/macos-vms/#app-store-connect)).
+
+| Flag | Default | Use it when |
+| --- | --- | --- |
+| `--key-id` | Required | The key's ID |
+| `--issuer-id` | None | A team key: its issuer ID (required for team keys) |
+| `--key-type` | `team` | `individual` for an individual key |
+| `--ref` | None | The key is in 1Password: an `op://` reference, read with your `op` |
+| `--command` | None | A program prints the key |
+| `--file` | None | The key is a file on your Mac |
 
 ## sbx-tools setup
 

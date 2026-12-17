@@ -163,6 +163,12 @@ enum MacosAction {
         #[arg(value_name = "NAME")]
         name: String,
     },
+    /// Show a macOS VM's screen in Screen Sharing (restarts it with one),
+    /// to sign in to Xcode with an Apple ID by hand
+    Gui {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
     /// Stop and delete macOS VMs sbx-tools made, with their staged config
     Rm {
         #[arg(value_name = "NAME", required = true)]
@@ -179,9 +185,48 @@ enum MacosAction {
         #[command(subcommand)]
         action: PolicyAction,
     },
+    /// Keys macOS VMs use without ever holding them
+    Secret {
+        #[command(subcommand)]
+        action: SecretAction,
+    },
     /// A VM's egress proxy (started by `run macos`)
     #[command(hide = true)]
     Proxy {
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum SecretAction {
+    /// Store where to read your App Store Connect API key (.p8); VMs then
+    /// sign in with a placeholder the proxy swaps for it
+    #[command(group = clap::ArgGroup::new("source").required(true).args(["reference", "command", "file"]))]
+    SetAsc {
+        /// The key's ID (10 characters)
+        #[arg(long)]
+        key_id: String,
+        /// The issuer ID (team keys)
+        #[arg(long)]
+        issuer_id: Option<String>,
+        /// team or individual
+        #[arg(long, default_value = "team")]
+        key_type: String,
+        /// A 1Password reference to the .p8 (op://...), read with your op
+        #[arg(long = "ref", value_name = "REF")]
+        reference: Option<String>,
+        /// A program that prints the .p8
+        #[arg(long, value_name = "PATH")]
+        command: Option<String>,
+        /// The .p8 file
+        #[arg(long, value_name = "PATH")]
+        file: Option<String>,
+    },
+    /// List the stored keys (IDs and where they are read from, never a key)
+    Ls,
+    /// Forget a stored key (asc)
+    Rm {
         #[arg(value_name = "NAME")]
         name: String,
     },
@@ -295,12 +340,33 @@ fn real_main() -> Result<()> {
         Cmd::Macos { action } => match action {
             MacosAction::Ls => macos::ls(),
             MacosAction::Stop { name } => macos::stop_vm(&name),
+            MacosAction::Gui { name } => macos::gui(&name),
             MacosAction::Rm { names } => macos::rm(&names),
             MacosAction::Update { dry_run } => macos::update(dry_run),
             MacosAction::Policy { action } => match action {
                 PolicyAction::Ls => macos::policy_ls(),
                 PolicyAction::Allow { hosts } => macos::policy_allow(&hosts),
                 PolicyAction::Rm { hosts } => macos::policy_rm(&hosts),
+            },
+            MacosAction::Secret { action } => match action {
+                SecretAction::SetAsc {
+                    key_id,
+                    issuer_id,
+                    key_type,
+                    reference,
+                    command,
+                    file,
+                } => {
+                    let source = match (reference, command, file) {
+                        (Some(r), _, _) => macos::SecretSource::Ref(r),
+                        (_, Some(c), _) => macos::SecretSource::Command(c),
+                        (_, _, Some(f)) => macos::SecretSource::File(f),
+                        _ => anyhow::bail!("set-asc needs --ref, --command or --file"),
+                    };
+                    macos::secret_set_asc(&key_id, issuer_id.as_deref(), &key_type, source)
+                }
+                SecretAction::Ls => macos::secret_ls(),
+                SecretAction::Rm { name } => macos::secret_rm(&name),
             },
             MacosAction::Proxy { name } => macos::serve_proxy(&name),
         },

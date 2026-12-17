@@ -147,7 +147,10 @@ pub fn ensure(name: &str) -> Result<Ipv4Addr> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    bail!("the proxy for {name} did not start; its log: {}", log.display())
+    bail!(
+        "the proxy for {name} did not start; its log: {}",
+        log.display()
+    )
 }
 
 /// Whether VM `name` still runs.
@@ -272,7 +275,8 @@ pub fn read_head(r: &mut impl BufRead) -> Result<Head> {
             break;
         }
         if let Some((k, v)) = h.split_once(':') {
-            head.headers.push((k.trim().to_string(), v.trim().to_string()));
+            head.headers
+                .push((k.trim().to_string(), v.trim().to_string()));
         }
     }
     Ok(head)
@@ -306,7 +310,9 @@ impl Head {
 pub fn host_port(s: &str, default: u16) -> Option<(String, u16)> {
     if let Some(rest) = s.strip_prefix('[') {
         let (h, p) = rest.split_once(']')?;
-        let port = p.strip_prefix(':').map_or(Some(default), |p| p.parse().ok())?;
+        let port = p
+            .strip_prefix(':')
+            .map_or(Some(default), |p| p.parse().ok())?;
         return Some((h.to_string(), port));
     }
     match s.rsplit_once(':') {
@@ -319,7 +325,11 @@ fn deny(mut client: TcpStream, host: &str, port: u16) -> Result<()> {
     let body = format!(
         "sbx-tools: {host}:{port} is not in this VM's network policy. On the host: \
          sbx-tools macos policy allow {host}{}\n",
-        if port == 443 { String::new() } else { format!(":{port}") }
+        if port == 443 {
+            String::new()
+        } else {
+            format!(":{port}")
+        }
     );
     write!(
         client,
@@ -373,6 +383,17 @@ fn handle(client: TcpStream, ctx: &Ctx) -> Result<()> {
         if !policy::allows(&rules, &host, port) {
             ctx.log(&format!("CONNECT {host}:{port} deny"));
             return deny(client, &host, port);
+        }
+        // App Store Connect, with a key stored and a placeholder in this
+        // VM: decrypt and swap the token (Phase 5); `intercept` makes its
+        // own upstream connection.
+        if super::asc::swaps(&host, port)
+            && let Some(swap) = super::asc::Swap::for_vm(&ctx.vm)
+        {
+            ctx.log(&format!("CONNECT {host}:{port} allow"));
+            let mut c = client.try_clone()?;
+            c.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
+            return super::asc::intercept(client, &buffered, &host, &swap, &|l| ctx.log(l));
         }
         let upstream = match connect(&host, port) {
             Ok(s) => s,

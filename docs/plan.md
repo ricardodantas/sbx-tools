@@ -1503,6 +1503,28 @@ Plan: [macos-vm-plan.md](macos-vm-plan.md), Phase 4 (MV16).
   which lets through the hosts in the policy (`sbx-tools macos policy
   ls|allow|rm`). One proxy per VM, since each VM has its own gateway.
 
+### Phase 28: App Store Connect key swap in macOS VMs (CLI 1.32.0)
+
+Plan: [macos-vm-plan.md](macos-vm-plan.md), Phase 5 (MV11 to MV13).
+
+- `sbx-tools macos secret set-asc|ls|rm` stores the key IDs and where to
+  read the `.p8` (`op read`, a command, a file), never the key. Each VM
+  gets a placeholder key and token; its proxy decrypts only App Store
+  Connect's hosts, with a host CA limited to them by name constraints, and
+  re-signs placeholder tokens with the real key. `asc`, `notarytool` and
+  `xcodebuild -allowProvisioningUpdates` work this way, with no Apple key
+  in the VM.
+
+### Phase 29: signing and screens for macOS VMs (CLI 1.33.0)
+
+Plan: [macos-vm-plan.md](macos-vm-plan.md), Phase 6 (MV14).
+
+- `sbx run macos --with-signing P12` imports a signing identity into the
+  VM's login keychain, opt-in and with a warning. `sbx-tools macos gui
+  NAME` restarts a VM with a loopback-only screen and opens it in Screen
+  Sharing, for an Apple ID sign-in in Xcode. The docs cover the per-VM
+  development certificates Xcode makes and how to revoke them.
+
 ## Lessons carried over from `sandbox-dev`
 
 `sandbox-dev` was the first attempt: one big image (Homebrew + mise + every

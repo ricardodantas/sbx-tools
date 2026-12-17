@@ -8,9 +8,13 @@
 //! shared at the host's path and the staged host config shared read-only.
 //! Only VMs recorded in the state file are ever stopped or removed.
 
+mod asc;
 mod policy;
 mod proxy;
 
+pub use asc::{
+    Source as SecretSource, ls as secret_ls, rm as secret_rm, set_asc as secret_set_asc,
+};
 pub use policy::{allow as policy_allow, ls as policy_ls, rm as policy_rm};
 pub use proxy::serve as serve_proxy;
 
@@ -316,15 +320,24 @@ impl Share {
 
 /// `tart run` for VM `name`, detached from this terminal: the VM keeps
 /// running after the shell ends, as an sbx sandbox does. Output goes to
-/// `log`. `deny` starts it with Softnet's default deny (Phase 4).
+/// `log`. `net` is Softnet's default deny with the proxy (Phase 4).
+/// `screen` gives it a screen on a VNC server on this Mac's loopback
+/// (`--vnc-experimental`, Virtualization.framework's own), for
+/// `macos gui`; otherwise it runs headless.
 fn boot(
     name: &str,
     shares: &[Share],
     net: &[String],
     log: &Path,
+    screen: bool,
     dry_run: bool,
 ) -> Result<Option<Child>> {
-    let mut args = vec!["run".to_string(), "--no-graphics".into()];
+    let display = if screen {
+        "--vnc-experimental"
+    } else {
+        "--no-graphics"
+    };
+    let mut args = vec!["run".to_string(), display.into()];
     args.extend(net.iter().cloned());
     args.extend(shares.iter().map(Share::arg));
     args.push(name.into());
@@ -457,9 +470,11 @@ fn now() -> u64 {
 
 /// What the base VM is built from: the image and a digest of everything
 /// provisioning puts in it.
+/// The proxy CA it trusts (Phase 5) is part of it: a new CA rebuilds it.
 fn provision_id() -> String {
+    let ca = asc::ensure_ca().unwrap_or_default();
     let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
-    for part in [PROVISION, AGENTS_TOML, MISE_SHA256] {
+    for part in [PROVISION, AGENTS_TOML, MISE_SHA256, &ca] {
         ctx.update(part.as_bytes());
         ctx.update(b"\0");
     }
@@ -490,7 +505,7 @@ fn provision_script() -> String {
         )),
         q(MISE_SHA256),
         q(AGENTS_TOML),
-        q(""),
+        q(&asc::ensure_ca().unwrap_or_default()),
         q(&provision_id()),
         PROVISION
     )
@@ -504,6 +519,8 @@ pub fn shell_quote(s: &str) -> String {
 /// Make sure the base VM exists and is current: pull the image (once),
 /// clone it, boot it, provision it and stop it (MV6, MV7).
 fn ensure_golden(dry_run: bool) -> Result<()> {
+    // The base VM trusts the proxy CA (Phase 5): make it first.
+    asc::ensure_ca()?;
     let list = tart_list()?;
     let state = read_state()?;
     if golden_current(&state) && tart_vm(&list, GOLDEN).is_some() {
@@ -530,7 +547,7 @@ fn ensure_golden(dry_run: bool) -> Result<()> {
     }
     tart(&["clone", &img, BUILD], dry_run)?;
     let log = vm_log(BUILD)?;
-    let mut child = boot(BUILD, &[], &["--net-softnet".into()], &log, dry_run)?;
+    let mut child = boot(BUILD, &[], &["--net-softnet".into()], &log, false, dry_run)?;
     if dry_run {
         println!(
             "+ '{}' 'exec' '-i' '{BUILD}' '/bin/bash' '-s' '<macos/provision.sh>'",
@@ -581,6 +598,8 @@ pub struct RunArgs {
     pub name: Option<String>,
     pub sync: Option<Parts>,
     pub with_credentials: bool,
+    /// `--with-signing`: a `.p12` (`op://` reference or path) to import.
+    pub signing: Option<String>,
     pub dry_run: bool,
 }
 
@@ -601,11 +620,22 @@ pub fn parse(args: &[String]) -> Result<RunArgs> {
                 r.name = Some(args.get(i).context("--name needs a value")?.clone());
             }
             "--dry-run" => r.dry_run = true,
+            "--with-signing" => {
+                i += 1;
+                r.signing = Some(
+                    args.get(i)
+                        .context("--with-signing needs a .p12: an op:// reference or a path")?
+                        .clone(),
+                );
+            }
+            _ if a.starts_with("--with-signing=") => {
+                r.signing = Some(a["--with-signing=".len()..].to_string());
+            }
             _ if a.starts_with("--sync=") => r.sync = Some(Parts::parse(&a["--sync=".len()..])?),
             _ if a.starts_with("--name=") => r.name = Some(a["--name=".len()..].to_string()),
             _ if a.starts_with('-') => bail!(
                 "sbx run macos: unknown option {a} (it takes workspace paths, --name, --sync, \
-                 --no-sync, --with-credentials and --dry-run)"
+                 --no-sync, --with-credentials, --with-signing and --dry-run)"
             ),
             _ => r.paths.push(a.into()),
         }
@@ -810,7 +840,92 @@ fn env_zsh(name: &str, proxy: Option<&str>) -> String {
         }
         env.push_str("export NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1\n");
     }
+    // The App Store Connect placeholder, when there is one (Phase 5).
+    env.push_str("[ -r \"$HOME/.sbx-tools/asc.zsh\" ] && . \"$HOME/.sbx-tools/asc.zsh\"\n");
     env
+}
+
+/// Run `script` in VM `name` with `input` on stdin.
+fn exec_with_input(name: &str, script: &str, input: &[u8]) -> Result<bool> {
+    let mut p = Command::new(tart_bin())
+        .args(["exec", "-i", name, "/bin/sh", "-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .with_context(|| format!("cannot run {}", tart_bin()))?;
+    p.stdin.take().context("no stdin")?.write_all(input)?;
+    Ok(p.wait()?.success())
+}
+
+/// Give VM `name` its App Store Connect placeholder when a key is stored
+/// (MV12): a P-256 key under the real key ID, written as
+/// `~/.sbx-tools/asc/AuthKey_<ID>.p8`, and `~/.sbx-tools/asc.zsh` with the
+/// `ASC_*` variables and the placeholder token. Without a stored key,
+/// takes them out again.
+fn setup_asc(name: &str) -> Result<()> {
+    let Some(secret) = asc::load_secret() else {
+        if read_state()?["vms"][name]["asc"].is_object() {
+            exec_with_input(
+                name,
+                "rm -f \"$HOME/.sbx-tools/asc.zsh\"; rm -rf \"$HOME/.sbx-tools/asc\"",
+                b"",
+            )?;
+            update_state(|s| {
+                if let Some(v) = s["vms"][name].as_object_mut() {
+                    v.remove("asc");
+                }
+                Ok(())
+            })?;
+        }
+        return Ok(());
+    };
+    let current = asc::Placeholder::from_json(&read_state()?["vms"][name]["asc"]);
+    if current.is_some_and(|p| p.key_id == secret.key_id) {
+        return Ok(());
+    }
+    if !exec_with_input(name, "test -s \"$HOME/.sbx-tools/proxy-ca.pem\"", b"")? {
+        crate::log(&format!(
+            "{name} was made from a base VM without the proxy CA, so App Store Connect sign-in \
+             can't work there; for it: sbx-tools macos rm {name}, then run again"
+        ));
+        return Ok(());
+    }
+    let (pkcs8, token, ph) = asc::new_placeholder(&secret)?;
+    let id = &secret.key_id;
+    let key_ok = exec_with_input(
+        name,
+        &format!(
+            "umask 077 && mkdir -p \"$HOME/.sbx-tools/asc\" && cat > \"$HOME/.sbx-tools/asc/AuthKey_{id}.p8\""
+        ),
+        asc::to_pem(&pkcs8).as_bytes(),
+    )?;
+    let mut vars = format!(
+        "export ASC_KEY_ID={}\nexport ASC_PRIVATE_KEY_PATH=\"$HOME/.sbx-tools/asc/AuthKey_{id}.p8\"\nexport ASC_BEARER_TOKEN={}\n",
+        shell_quote(id),
+        shell_quote(&token)
+    );
+    if !secret.issuer_id.is_empty() {
+        vars.push_str(&format!(
+            "export ASC_ISSUER_ID={}\n",
+            shell_quote(&secret.issuer_id)
+        ));
+    }
+    let env_ok = exec_with_input(
+        name,
+        "umask 077 && cat > \"$HOME/.sbx-tools/asc.zsh\"",
+        vars.as_bytes(),
+    )?;
+    if !(key_ok && env_ok) {
+        bail!("could not give {name} its App Store Connect placeholder");
+    }
+    update_state(|s| {
+        s["vms"][name]["asc"] = ph.to_json();
+        Ok(())
+    })?;
+    crate::log(&format!(
+        "{name} signs in to App Store Connect as key {id}, through the proxy; the key itself stays on this Mac"
+    ));
+    Ok(())
 }
 
 fn guest_setup(
@@ -1096,7 +1211,7 @@ pub fn cmd_run(args: &[String]) -> Result<()> {
     let shares = all_shares(&workspaces, &config, &auth);
     let log = vm_log(&name)?;
     if !running_now {
-        let mut child = boot(&name, &shares, &proxy::net_args(), &log, r.dry_run)?;
+        let mut child = boot(&name, &shares, &proxy::net_args(), &log, false, r.dry_run)?;
         if !r.dry_run {
             wait_ready(&name, child.as_mut(), &log)?;
             // The VM keeps running when this process execs into the shell.
@@ -1122,7 +1237,19 @@ pub fn cmd_run(args: &[String]) -> Result<()> {
         let gw = proxy::ensure(&name)?;
         Some(format!("http://{gw}:{}", proxy::port()))
     };
-    guest_setup(&name, &shares, r.with_credentials, proxy_url.as_deref(), r.dry_run)?;
+    guest_setup(
+        &name,
+        &shares,
+        r.with_credentials,
+        proxy_url.as_deref(),
+        r.dry_run,
+    )?;
+    if !r.dry_run {
+        setup_asc(&name)?;
+    }
+    if let Some(src) = &r.signing {
+        import_signing(&name, src, r.dry_run)?;
+    }
     let digest = staging_digest(&[&config, &auth], parts, r.with_credentials);
     sync_config(&name, parts, r.with_credentials, &digest, r.dry_run)?;
 
@@ -1151,6 +1278,213 @@ pub fn cmd_run(args: &[String]) -> Result<()> {
     }
     let err = Command::new(&cmd[0]).args(&cmd[1..]).exec();
     Err(err).with_context(|| format!("cannot run {}", tart_bin()))
+}
+
+/// Import a signing identity (`.p12`) into VM `name`'s login keychain
+/// (MV14, opt-in). Unlike the App Store Connect key, `codesign` needs the
+/// private key itself, so this copies it into the VM: anything there can
+/// sign as that identity until the VM is removed. The `.p12` comes from
+/// `op read` or a file; its password from `SBX_TOOLS_P12_PASSWORD` or a
+/// prompt. Both reach the VM on stdin and only the keychain keeps them.
+fn import_signing(name: &str, source: &str, dry_run: bool) -> Result<()> {
+    if dry_run {
+        println!(
+            "+ '{}' 'exec' '-i' '{name}' '/bin/bash' '-c' '<import the .p12 into the login keychain>'",
+            tart_bin()
+        );
+        return Ok(());
+    }
+    let p12 = if source.starts_with("op://") {
+        let out = Command::new("op")
+            .args(["read", source])
+            .stdin(Stdio::null())
+            .stderr(Stdio::inherit())
+            .output()
+            .context("cannot run op (1Password CLI) to read the .p12")?;
+        if !out.status.success() {
+            bail!("op read failed for the .p12");
+        }
+        out.stdout
+    } else {
+        std::fs::read(source).with_context(|| format!("cannot read {source}"))?
+    };
+    let password = match std::env::var("SBX_TOOLS_P12_PASSWORD") {
+        Ok(p) => p,
+        Err(_) => read_secret_line("password of the .p12 (empty for none): ")?,
+    };
+    if password.contains('\n') {
+        bail!("the .p12 password has a line break");
+    }
+    use base64::Engine;
+    let input = format!(
+        "{password}\n{}\n",
+        base64::engine::general_purpose::STANDARD.encode(&p12)
+    );
+    let script = r#"set -eu
+IFS= read -r pw
+umask 077
+mkdir -p "$HOME/.sbx-tools"
+f="$HOME/.sbx-tools/signing.p12"
+trap 'rm -f "$f"' EXIT
+base64 -D > "$f"
+kc="$HOME/Library/Keychains/login.keychain-db"
+admin="$(cat "$HOME/.sbx-tools/admin-password")"
+ids() { security find-identity -p codesigning "$kc" | sed -n 's/^ *[0-9]*) [0-9A-F]* "\(.*\)".*/\1/p' | sort -u; }
+before="$(ids)"
+security unlock-keychain -p "$admin" "$kc"
+if ! out="$(security import "$f" -k "$kc" -P "$pw" -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/productbuild -T /usr/bin/security 2>&1)"; then
+  case "$out" in *"already exists"*) ;; *) printf '%s\n' "$out" >&2; exit 1 ;; esac
+fi
+security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$admin" "$kc" > /dev/null
+comm -13 <(printf '%s\n' "$before") <(ids)
+"#;
+    let mut p = Command::new(tart_bin())
+        .args(["exec", "-i", name, "/bin/bash", "-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("cannot run {}", tart_bin()))?;
+    p.stdin
+        .take()
+        .context("no stdin")?
+        .write_all(input.as_bytes())?;
+    let out = p.wait_with_output()?;
+    if !out.status.success() {
+        bail!("could not import the .p12 into {name} (wrong password?)");
+    }
+    let ids = String::from_utf8_lossy(&out.stdout);
+    let ids: Vec<&str> = ids.lines().filter(|l| !l.is_empty()).collect();
+    crate::log(&format!(
+        "WARNING: {name}'s keychain now holds the private key of {}: anything running in \
+         that VM can sign as it, until sbx-tools macos rm {name}",
+        if ids.is_empty() {
+            "the .p12".to_string()
+        } else {
+            ids.join(", ")
+        }
+    ));
+    Ok(())
+}
+
+/// Read a line from the terminal without echo.
+fn read_secret_line(prompt: &str) -> Result<String> {
+    use std::io::BufRead;
+    let tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .context("no terminal to ask for the .p12 password; set SBX_TOOLS_P12_PASSWORD")?;
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&tty);
+    // SAFETY: plain termios calls on a terminal this function opened.
+    let mut term: libc::termios = unsafe { std::mem::zeroed() };
+    let saved = unsafe { libc::tcgetattr(fd, &mut term) } == 0;
+    if saved {
+        let mut quiet = term;
+        quiet.c_lflag &= !libc::ECHO;
+        unsafe { libc::tcsetattr(fd, libc::TCSANOW, &quiet) };
+    }
+    let mut w = &tty;
+    write!(w, "{prompt}")?;
+    w.flush()?;
+    let mut line = String::new();
+    let read = std::io::BufReader::new(&tty).read_line(&mut line);
+    if saved {
+        unsafe { libc::tcsetattr(fd, libc::TCSANOW, &term) };
+    }
+    writeln!(w)?;
+    read?;
+    Ok(line.trim_end_matches(['\n', '\r']).to_string())
+}
+
+/// `sbx-tools macos gui NAME`: show VM `name`'s screen, for what can only
+/// be done by hand there, like signing in to Xcode with an Apple ID
+/// (MV14). Softnet keeps the host out of the VM's own Screen Sharing, so
+/// the VM restarts with Virtualization.framework's VNC server on this
+/// Mac's loopback, and Screen Sharing opens it. It keeps the screen until
+/// it stops; the next start is headless again.
+pub fn gui(name: &str) -> Result<()> {
+    check_platform()?;
+    check_tart()?;
+    let state = read_state()?;
+    let rec = ours(&state, name)?;
+    let list = tart_list()?;
+    let vm = tart_vm(&list, name).with_context(|| format!("Tart has no VM called {name}"))?;
+    if vm.running {
+        crate::log(&format!(
+            "restarting {name} with a screen (shells open in it end; run sbx run macos again)"
+        ));
+        stop(name, None)?;
+    } else {
+        let up = running_macos(&list);
+        if up.len() >= 2 {
+            bail!(
+                "two macOS VMs are running ({}), and macOS allows two at once. Stop one \
+                 first: sbx-tools macos stop NAME",
+                up.join(", ")
+            );
+        }
+    }
+    check_softnet()?;
+    let workspaces = shares_of(&rec)?;
+    let dir = run::cache_dir()?.join(name);
+    let (config, auth) = (dir.join("config"), dir.join("auth"));
+    for d in [&dir, &config, &auth] {
+        stage::private_dir(d)?;
+    }
+    let shares = all_shares(&workspaces, &config, &auth);
+    let log = vm_log(name)?;
+    let mut child = boot(name, &shares, &proxy::net_args(), &log, true, false)?;
+    let url = wait_vnc_url(&log, child.as_mut())?;
+    wait_ready(name, child.as_mut(), &log)?;
+    std::mem::forget(child);
+    update_state(|s| {
+        s["vms"][name]["net"] = json!(NET);
+        Ok(())
+    })?;
+    let gw = proxy::ensure(name)?;
+    let proxy_url = format!("http://{gw}:{}", proxy::port());
+    guest_setup(name, &shares, false, Some(&proxy_url), false)?;
+    setup_asc(name)?;
+    let open = std::env::var("SBX_TOOLS_OPEN").unwrap_or_else(|_| "open".into());
+    let opened = Command::new(&open)
+        .arg(&url)
+        .stdin(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    crate::log(&format!(
+        "{name}'s screen {}: {url} (this Mac only). Sign in to Xcode there with \
+         Xcode > Settings > Accounts. It keeps the screen until it stops (sbx-tools macos stop \
+         {name}); the next start is headless.",
+        if opened {
+            "is open in Screen Sharing"
+        } else {
+            "is at"
+        }
+    ));
+    Ok(())
+}
+
+/// The `vnc://` URL `tart run --vnc-experimental` prints.
+fn wait_vnc_url(log: &Path, mut child: Option<&mut Child>) -> Result<String> {
+    let start = Instant::now();
+    loop {
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        if let Some(url) = text.split_whitespace().find(|w| w.starts_with("vnc://")) {
+            return Ok(url.to_string());
+        }
+        if let Some(c) = child.as_deref_mut()
+            && c.try_wait()?.is_some()
+        {
+            bail!(
+                "tart run ended before the screen was up:\n{}",
+                log_tail(log)
+            );
+        }
+        if start.elapsed() > Duration::from_secs(120) {
+            bail!("no screen after 2 minutes; the VM's log: {}", log.display());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 /// How VMs boot now: Softnet's default deny with the proxy (MV16). A VM

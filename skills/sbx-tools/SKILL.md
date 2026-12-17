@@ -101,17 +101,33 @@ cursor-agent, opencode, agy, omp, docker-agent) and `asc` install on
 first use inside it; kiro, devin and droid aren't available there.
 
 - Options: `--name NAME`, `--sync LIST`, `--no-sync`,
-  `--with-credentials`, `--dry-run`, and workspaces as
+  `--with-credentials`, `--with-signing P12`, `--dry-run`, and workspaces as
   `PATH[:TARGET][:ro]`. No other flag: there is no `sbx create`.
 - At most two macOS VMs run at once; with two up, `run macos` names them
   and stops. Stop one with `sbx-tools macos stop NAME`.
-- `sbx-tools macos ls`, `stop NAME`, `rm NAME...` and `update` (rebuild
+- `sbx-tools macos ls`, `stop NAME`, `gui NAME`, `rm NAME...` and `update` (rebuild
   the base VM) touch only VMs sbx-tools made. Never `tart delete` a VM
   for the user.
 - The VM reaches only hosts in the network policy, through a proxy on the
   host. A 403 from the proxy names the host: the user runs
   `sbx-tools macos policy allow HOST` on the host (`policy ls` lists the
   hosts, `policy rm HOST` takes one out).
+- App Store Connect (`asc`, `xcodebuild -allowProvisioningUpdates`,
+  `xcrun notarytool`): the user stores where to read the `.p8` once, on
+  the host: `sbx-tools macos secret set-asc --key-id ID --issuer-id ID
+  --ref op://...` (or `--command PATH`, `--file PATH`; `secret ls`,
+  `secret rm asc`). The VM gets a placeholder key and `ASC_KEY_ID`,
+  `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY_PATH`, `ASC_BEARER_TOKEN`; the proxy
+  swaps its tokens for the real key's. Never copy the real key into the
+  VM. `notarytool` needs `--key "$ASC_PRIVATE_KEY_PATH" --key-id
+  "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID"`.
+- Signing: simulator builds need none; `xcodebuild
+  -allowProvisioningUpdates` makes a per-VM development certificate
+  through the key. `sbx run macos --with-signing P12` (`op://` or a path,
+  password in `SBX_TOOLS_P12_PASSWORD` or prompted) copies an identity's
+  private key into the VM: only when the user asks. An Apple ID sign-in in
+  Xcode is the user's to do: `sbx-tools macos gui NAME` (restarts the VM
+  with a screen in Screen Sharing). Never sign in for them.
 
 ## Credentials
 

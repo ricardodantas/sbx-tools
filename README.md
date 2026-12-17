@@ -562,7 +562,12 @@ It needs Tart and Softnet (setuid root) installed, and about 78 GB of disk
 for the Xcode image, pulled once; each project's VM is a copy-on-write
 clone of a base VM. macOS allows two macOS VMs at once. The VM reaches
 only the hosts in its network policy, through a proxy on your Mac
-(`sbx-tools macos policy allow HOST` adds one). Details, and what differs from
+(`sbx-tools macos policy allow HOST` adds one). An App Store Connect key
+stays on your Mac too: `sbx-tools macos secret set-asc` says where to read
+it, and the proxy signs the VM's App Store Connect tokens with it.
+`sbx-tools macos gui NAME` shows a VM's screen, for an Apple ID sign-in
+in Xcode; `--with-signing P12` puts a signing identity in its keychain.
+Details, and what differs from
 a sandbox: [macOS VMs](https://sbxtools.dev/docs/guides/macos-vms/); the
 design: [docs/macos-vm-plan.md](docs/macos-vm-plan.md).
 

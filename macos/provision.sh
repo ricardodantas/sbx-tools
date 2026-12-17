@@ -72,6 +72,25 @@ main() {
   # shellcheck disable=SC2016
   put_block "$HOME/.zshrc" 'eval "$("$HOME/.local/bin/mise" activate zsh)"'
 
+  # xcodebuild -allowProvisioningUpdates signs in with the VM's App Store
+  # Connect placeholder key when no key flags are given; the proxy swaps
+  # its tokens for the real key's (Phase 5). Otherwise the real one runs
+  # untouched.
+  cat > "$HOME/.local/bin/xcodebuild" <<'WRAP'
+#!/bin/sh
+# sbx-tools: adds this VM's App Store Connect key flags to
+# `xcodebuild -allowProvisioningUpdates` when none are given.
+real=/usr/bin/xcodebuild
+case " $* " in *" -allowProvisioningUpdates "*) ;; *) exec "$real" "$@" ;; esac
+case " $* " in *" -authenticationKeyPath "*) exec "$real" "$@" ;; esac
+if [ -z "${ASC_PRIVATE_KEY_PATH:-}" ] || [ -z "${ASC_KEY_ID:-}" ]; then exec "$real" "$@"; fi
+if [ -n "${ASC_ISSUER_ID:-}" ]; then
+  exec "$real" "$@" -authenticationKeyPath "$ASC_PRIVATE_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+fi
+exec "$real" "$@" -authenticationKeyPath "$ASC_PRIVATE_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID"
+WRAP
+  chmod 755 "$HOME/.local/bin/xcodebuild"
+
   log "creating the agent shims"
   "$HOME/.local/bin/mise" reshim
 

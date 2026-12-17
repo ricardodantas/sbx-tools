@@ -34,6 +34,7 @@ case "\$cmd" in
   run)
     for a; do n="\$a"; done
     if [ -f "$T/tart-run-fails" ]; then cat "$T/tart-run-fails"; exit 1; fi
+    case " \$* " in *" --vnc-experimental "*) echo "VNC server is running at vnc://:pw@127.0.0.1:5999" ;; esac
     touch "\$d/run/\$n"
     while [ -f "\$d/run/\$n" ]; do sleep 0.1; done ;;
   stop) rm -f "\$d/run/\$1" ;;
@@ -48,7 +49,10 @@ case "\$cmd" in
       shift 2; mkdir -p "$T/vm/\$n"
       HOME="$T/vm/\$n" SBX_HOST_CONFIG="$T/cache/sbx-tools/\$n/config" exec "\$@"
     fi
-    case "\$1" in /bin/bash) cat > "$T/last-script" ;; esac ;;
+    case "\$1" in
+      /bin/bash) cat > "$T/last-script" ;;
+      /bin/sh) mkdir -p "$T/vm/\$n"; HOME="$T/vm/\$n" exec "\$@" ;;
+    esac ;;
 esac
 exit 0
 SH
@@ -73,7 +77,7 @@ mac_env() {
 }
 mac() {
   [ -n "${PROXY_PORT:-}" ] || PROXY_PORT="$(free_port)"
-  (cd "$T/ws/My Project" && SBX_TOOLS_SYNC= mac_env "$SCRIPT" "$@" < /dev/null)
+  (cd "$T/ws/My Project" && SBX_TOOLS_SYNC='' mac_env "$SCRIPT" "$@" < /dev/null)
 }
 
 ws() { (cd "$T/ws/My Project" && pwd -P); }
@@ -312,6 +316,121 @@ test_policy_allow_and_rm() {
   [[ "$out" == *"not in the policy"* ]] || fail "$out"
   out="$(mac macos policy allow 'http://x.com' 2>&1)" && fail "took a URL"
   true
+}
+
+# A throwaway P-256 key standing in for an App Store Connect .p8.
+fake_p8() {
+  python3 - "$1" <<'PY'
+import subprocess, sys
+key = subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout"], capture_output=True, check=True).stdout
+p8 = subprocess.run(["openssl", "pkcs8", "-topk8", "-nocrypt"], input=key, capture_output=True, check=True).stdout
+open(sys.argv[1], "wb").write(p8)
+PY
+}
+
+test_secret_set_asc_stores_only_ids_and_where_to_read_the_key() {
+  fake_tart; fake_home
+  fake_p8 "$T/AuthKey.p8"
+  mac macos secret set-asc --key-id ABC123DEF4 --issuer-id 00000000-0000-0000-0000-000000000000 --file "$T/AuthKey.p8" 2>/dev/null || fail "set-asc failed"
+  f="$T/config/sbx-tools/macos/secrets.toml"
+  assert_contains "$f" 'key_id = "ABC123DEF4"'
+  assert_contains "$f" "value = \"$T/AuthKey.p8\""
+  assert_not_contains "$f" "PRIVATE KEY"
+  [ "$(stat -f %Lp "$f" 2>/dev/null || stat -c %a "$f")" = 600 ] || fail "secrets.toml not 600"
+  mac macos secret ls > "$T/ls" 2>&1
+  assert_contains "$T/ls" "asc  key ABC123DEF4"
+  assert_not_contains "$T/ls" "PRIVATE"
+  # A source that doesn't give a key is refused when it is set.
+  echo nothing > "$T/bad.p8"
+  out="$(mac macos secret set-asc --key-id ABC123DEF4 --issuer-id x --file "$T/bad.p8" 2>&1)" && fail "took a bad key"
+  [[ "$out" == *"not a .p8 key"* ]] || fail "$out"
+  mac macos secret rm asc 2>/dev/null || fail "rm failed"
+  assert_no_file "$f"
+}
+
+test_a_vm_gets_a_placeholder_the_proxy_swaps() {
+  fake_tart; fake_home
+  fake_p8 "$T/AuthKey.p8"
+  mac macos secret set-asc --key-id ABC123DEF4 --issuer-id 00000000-0000-0000-0000-000000000000 --file "$T/AuthKey.p8" 2>/dev/null || fail "set-asc failed"
+  vm="$T/vm/sbx-macos-my-project"
+  mkdir -p "$vm/.sbx-tools" && echo ca > "$vm/.sbx-tools/proxy-ca.pem"
+  mac run macos > "$T/out" 2>&1 || { cat "$T/out"; fail "run failed"; }
+  # The CA went into provisioning; its key stayed in the host folder.
+  ca="$T/config/sbx-tools/macos/ca.pem"
+  assert_file "$T/config/sbx-tools/macos/ca-key.pem"
+  [ "$(stat -f %Lp "$T/config/sbx-tools/macos/ca-key.pem" 2>/dev/null || stat -c %a "$T/config/sbx-tools/macos/ca-key.pem")" = 600 ] || fail "CA key not 600"
+  openssl x509 -in "$ca" -noout -text | grep -q 'Permitted' || fail "CA without name constraints"
+  # The VM got a placeholder key under the real key ID, and the variables.
+  assert_contains "$vm/.sbx-tools/asc/AuthKey_ABC123DEF4.p8" "BEGIN PRIVATE KEY"
+  cmp -s "$vm/.sbx-tools/asc/AuthKey_ABC123DEF4.p8" "$T/AuthKey.p8" && fail "the real key went into the VM"
+  assert_contains "$vm/.sbx-tools/asc.zsh" "export ASC_KEY_ID='ABC123DEF4'"
+  assert_contains "$T/tart-calls" '.sbx-tools/asc.zsh'
+  assert_contains "$T/out" "signs in to App Store Connect as key ABC123DEF4"
+  # The proxy decrypts App Store Connect with the CA's certificate. With
+  # the real key unreadable, the placeholder token gets a clear 403, and
+  # nothing leaves this Mac.
+  token="$(sed -n "s/^export ASC_BEARER_TOKEN='\(.*\)'$/\1/p" "$vm/.sbx-tools/asc.zsh")"
+  [ -n "$token" ] || fail "no placeholder token"
+  mv "$T/AuthKey.p8" "$T/gone.p8"
+  code="$(curl -s -o "$T/body" -w '%{http_code}' --cacert "$ca" \
+    -x "http://127.0.0.1:$PROXY_PORT" -H "Authorization: Bearer $token" https://api.appstoreconnect.apple.com/v1/apps)"
+  assert_eq "$code" 403
+  assert_contains "$T/body" "cannot read the App Store Connect key on the host"
+  log="$T/cache/sbx-tools/macos/sbx-macos-my-project.proxy.log"
+  assert_contains "$log" "SWAP GET api.appstoreconnect.apple.com/v1/apps refused"
+  assert_not_contains "$log" "$token"
+  # A second attach keeps the placeholder.
+  sha="$(jq -r '.vms["sbx-macos-my-project"].asc.token_sha' "$T/cache/sbx-tools/macos/vms.json")"
+  [ "${#sha}" = 64 ] || fail "placeholder not recorded"
+  mac run macos > /dev/null 2>&1 || fail "second run failed"
+  assert_eq "$(jq -r '.vms["sbx-macos-my-project"].asc.token_sha' "$T/cache/sbx-tools/macos/vms.json")" "$sha"
+  # Forgetting the key takes the placeholder out at the next attach.
+  mac macos secret rm asc 2>/dev/null
+  mac run macos > /dev/null 2>&1 || fail "third run failed"
+  assert_no_file "$vm/.sbx-tools/asc.zsh"
+  assert_no_file "$vm/.sbx-tools/asc/AuthKey_ABC123DEF4.p8"
+  "$T/tart" stop sbx-macos-my-project
+}
+
+test_a_vm_from_an_older_base_gets_no_placeholder() {
+  fake_tart; fake_home
+  fake_p8 "$T/AuthKey.p8"
+  mac macos secret set-asc --key-id ABC123DEF4 --issuer-id x-y --file "$T/AuthKey.p8" 2>/dev/null || fail "set-asc failed"
+  mac run macos > "$T/out" 2>&1 || { cat "$T/out"; fail "run failed"; }
+  assert_contains "$T/out" "without the proxy CA"
+  assert_no_file "$T/vm/sbx-macos-my-project/.sbx-tools/asc.zsh"
+  "$T/tart" stop sbx-macos-my-project
+}
+
+test_with_signing_imports_a_p12_into_the_login_keychain() {
+  fake_tart; fake_home
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/id.key" -out "$T/id.pem" -days 2 \
+    -subj "/CN=sbx probe signing" -addext extendedKeyUsage=codeSigning > /dev/null 2>&1
+  openssl pkcs12 -export -inkey "$T/id.key" -in "$T/id.pem" -passout pass:pw -out "$T/id.p12" > /dev/null 2>&1
+  SBX_TOOLS_P12_PASSWORD=pw mac run macos --with-signing "$T/id.p12" > "$T/out" 2>&1 || { cat "$T/out"; fail "run failed"; }
+  assert_contains "$T/tart-calls" "security import"
+  # The password and the .p12 went on stdin, not in the arguments.
+  assert_eq "$(sed -n 1p "$T/last-script")" pw
+  assert_eq "$(sed -n 2p "$T/last-script")" "$(base64 < "$T/id.p12" | tr -d '\n')"
+  assert_not_contains "$T/tart-calls" "$(sed -n 2p "$T/last-script" | cut -c1-40)"
+  assert_contains "$T/out" "WARNING: sbx-macos-my-project's keychain now holds the private key"
+  "$T/tart" stop sbx-macos-my-project
+  out="$(mac run macos --with-signing 2>&1)" && fail "took --with-signing without a value"
+  [[ "$out" == *"--with-signing needs a .p12"* ]] || fail "$out"
+}
+
+test_gui_restarts_the_vm_with_a_screen_and_opens_it() {
+  fake_tart; fake_home
+  mac run macos > /dev/null 2>&1 || fail "run failed"
+  printf '#!/bin/sh\necho "$@" > "%s/opened"\n' "$T" > "$T/open"; chmod +x "$T/open"
+  SBX_TOOLS_OPEN="$T/open" mac macos gui sbx-macos-my-project > "$T/out" 2>&1 || { cat "$T/out"; fail "gui failed"; }
+  assert_contains "$T/out" "restarting sbx-macos-my-project with a screen"
+  assert_contains "$T/tart-calls" "run --vnc-experimental"
+  assert_contains "$T/opened" "vnc://:pw@127.0.0.1:5999"
+  assert_contains "$T/out" "Xcode > Settings > Accounts"
+  "$T/tart" stop sbx-macos-my-project
+  out="$(mac macos gui some-other-vm 2>&1)" && fail "gui on a VM sbx-tools didn't make"
+  [[ "$out" == *"not a VM sbx-tools made"* ]] || fail "$out"
 }
 
 test_rejects_sbx_create_flags() {
