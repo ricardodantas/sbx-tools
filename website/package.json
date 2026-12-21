@@ -21,13 +21,13 @@
     "@astrojs/starlight": "0.43.3",
     "@fontsource-variable/martian-mono": "5.3.1",
     "@tailwindcss/vite": "4.3.5",
-    "astro": "7.5.1",
+    "astro": "7.5.2",
     "tailwindcss": "4.3.5"
   },
   "packageManager": "pnpm@12.29.0",
   "devDependencies": {
     "@astrojs/check": "0.9.12",
     "linkinator": "8.1.0",
-    "typescript": "6.0.3"
+    "typescript": "7.1.2"
   }
 }
