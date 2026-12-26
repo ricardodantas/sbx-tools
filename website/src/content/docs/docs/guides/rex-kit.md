@@ -140,6 +140,9 @@ template's full reference:
 $ sbx run ghcr.io/ricardodantas/sbx-tools/omp:1 --kit ghcr.io/ricardodantas/sbx-tools/rex:1
 ```
 
+That sandbox has no mise kit. If you want it, add
+`--kit ghcr.io/ricardodantas/sbx-tools/mise:1` too.
+
 ### Open shells only
 
 ```console
@@ -239,7 +242,7 @@ Other problems:
 - **`sbx run` says the sandbox already exists.** Leave out `--kit`. If the
   sandbox was made without the kit,
   [make it again](#add-it-to-a-sandbox-you-already-have).
-- **`unknown agent "omp"`.** Plain sbx got the command. See
+- **`"omp" is not an existing sandbox, known agent…`.** Plain sbx got the command. See
   [Use another agent](#use-another-agent).
 - **sbx refuses the kit's source.** Run `sbx-tools setup`.
 - **A new tab opens a shell, not the agent.** Check that the sandbox is in the

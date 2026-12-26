@@ -439,7 +439,11 @@ and the kit's name.
   opens the sandbox, then `pnpm check` and `scripts/test`.
 
   **Result so far (2026-12-26; released `rex:1`, sbx v0.57.0, a build of CLI
-  1.34.0).** Still to run: the `omp` commands as the guide prints them.
+  1.34.0).** Every example with the kit was run. `omp` ran with a throwaway
+  folder over its kept sign-ins. Not run, because they change the owner's setup:
+  `sbx settings set ssh.agentForwardingEnabled false`, and `sbx setup ssh` and
+  `sbx-tools setup` again. sbx-tools ran without config sync and delegation;
+  its default form was a dry run.
 
   - Right as written: `rex hosts add` and `remove`, `ssh NAME.sbx whoami`
     (`agent`), `rex version`, `rex.autostart=false`, and `init` with both kits.
@@ -447,8 +451,9 @@ and the kit's name.
   - Wrong, now corrected in the guide and the draft below:
     - `sbx rm` fails on a running sandbox, and the kit keeps it running:
       `sbx stop` first. `sbx rm` then asks for confirmation.
-    - Plain sbx says `unknown agent "omp"`: the short name needs sbx-tools
-      (`agy` not tried).
+    - Plain `sbx run omp` and `sbx run agy` fail (`"omp" is not an existing
+      sandbox, known agent…`): the short names need sbx-tools. The full image
+      reference works with plain sbx, without the mise kit.
     - Plain sbx refuses `--kit` on an existing sandbox; sbx-tools 1.34.0
       re-attaches. Come back with `sbx run claude`, no `--kit`.
     - Only sbx-tools adds the mise kit; plain sbx doesn't.
