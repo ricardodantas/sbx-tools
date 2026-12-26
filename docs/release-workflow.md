@@ -16,7 +16,8 @@ workflows.
 ## Images (`release.yml`)
 
 A push to `main` releases every image whose folder changed in that push:
-`kits/mise/` → `mise`, `templates/omp/` → `omp`, `templates/agy/` → `agy`,
+`kits/mise/` → `mise`, `kits/rex/` → `rex`, `templates/omp/` → `omp`,
+`templates/agy/` → `agy`,
 `templates/claude-acp/` → `claude-acp`, `templates/codex-acp/` →
 `codex-acp`.
 A `shared/` change reaches the templates through `scripts/sync-shared`, so it
@@ -26,7 +27,7 @@ from the image's newest `X.Y.Z` tag: `1.0.0` for the first release, then
 say), run it by hand; it bumps the same way:
 
 ```console
-$ gh workflow run release.yml -f image=omp     # or mise, agy, claude-acp, codex-acp, all
+$ gh workflow run release.yml -f image=omp     # or mise, rex, agy, claude-acp, codex-acp, all
 ```
 
 ### What gets published
@@ -57,9 +58,10 @@ was an image release (no assets) it fell back to a stale version list.
 
 ### Release notes
 
-Written by the workflow: the image reference, digest and `sbx run` command,
-the compressed size per platform, and the commits since the image's previous
-tag that touched its folder or `shared/`. For `claude-acp` and `codex-acp`,
+Written by the workflow: the `sbx run` command, the digest, the compressed
+size per platform, and the commits since the image's previous tag that touched
+its folder or, for a template, `shared/`. `mise` and `rex` are mixins, so their
+command is `sbx run claude --kit IMAGE`. For `claude-acp` and `codex-acp`,
 also the upstream versions inside: the adapter and Claude Agent SDK pins
 and `claude --version` from the built image, or the Codex pin with
 `codex --version` and the codex-acp tag and commit.
@@ -81,6 +83,7 @@ compressed layers per platform and fails when over budget.
    ```console
    $ sbx settings set kit.allowedSources '["docker.io/","dhi.io/","ghcr.io/ricardodantas/sbx-tools/"]'
    $ sbx run ghcr.io/ricardodantas/sbx-tools/<image>:<version>
+   $ sbx run claude --kit ghcr.io/ricardodantas/sbx-tools/<image>:<version>   # mise, rex
    ```
 
    `kit.allowedSources` replaces the whole list, so keep `docker.io/` in it.

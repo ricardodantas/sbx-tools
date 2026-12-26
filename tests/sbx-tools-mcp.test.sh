@@ -816,11 +816,13 @@ mcp_rex() {
     "$SCRIPT" mcp --rex --allow-root "$T/roots/allowed" 2>/dev/null
 }
 
-# rex_line LOG: wait up to 5 seconds for a `rex:` line in LOG, then print
-# the `rex:` lines. The pane opens beside the run, not before it.
+# rex_line LOG: wait up to 5 seconds for a `rex:` note in LOG, then print
+# each note, from `rex:` to the end of its line. The pane opens beside the
+# run, not before it, so a note can land inside an answer that is still
+# streaming ("ANSrex: ..."): don't expect it at the start of a line.
 rex_line() {
-  for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^rex: ' "$1" 2>/dev/null && break; sleep 0.5; done
-  grep '^rex: ' "$1" || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q 'rex: ' "$1" 2>/dev/null && break; sleep 0.5; done
+  grep -o 'rex: .*' "$1" || true
 }
 
 # no_leftovers: every pane has ended and no process still uses $T: fails,

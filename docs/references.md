@@ -95,6 +95,11 @@ sbx 0.56 sandboxes.
   <https://mise.jdx.dev/dev-tools/system-installs.html>
 - Oh My Pi releases (`omp-linux-<arch>`, `SHA256SUMS.txt`):
   <https://github.com/can1357/oh-my-pi/releases>
+- Rex docs: <https://www.superlogical.com/rex/docs>; stable releases with
+  their commits and digests:
+  <https://blob.superlogical.com/api/releases/rex/stable>
+- The kit the `rex` kit is adapted from (MIT):
+  <https://github.com/dirien/rex-sandbox-kit>
 - `docker/metadata-action` (`type=semver` with `value`):
   <https://github.com/docker/metadata-action>
 - `docker/build-push-action`: <https://github.com/docker/build-push-action>

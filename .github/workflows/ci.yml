@@ -39,13 +39,15 @@ jobs:
           # Docs and the website have their own workflow (website.yml).
           code=false
           grep -qvE '^(docs/|website/)|\.md$' <<< "$changed" && code=true
-          all="mise omp agy claude-acp codex-acp"
+          all="mise rex omp agy claude-acp codex-acp"
           # shared/ is copied into the templates; these files build them all.
           if grep -qE '^(shared/|scripts/image-size$|\.github/workflows/ci\.yml$)' <<< "$changed"; then
             images="$all"
           else
             images=""
-            grep -q '^kits/mise/' <<< "$changed" && images+=" mise"
+            for k in mise rex; do
+              grep -q "^kits/$k/" <<< "$changed" && images+=" $k"
+            done
             for t in omp agy claude-acp codex-acp; do
               grep -q "^templates/$t/" <<< "$changed" && images+=" $t"
             done
@@ -97,8 +99,8 @@ jobs:
       - id: dir
         run: |
           case "$IMAGE" in
-            mise) echo "dir=kits/mise" >> "$GITHUB_OUTPUT" ;;
-            *)    echo "dir=templates/$IMAGE" >> "$GITHUB_OUTPUT" ;;
+            mise|rex) echo "dir=kits/$IMAGE" >> "$GITHUB_OUTPUT" ;;
+            *)        echo "dir=templates/$IMAGE" >> "$GITHUB_OUTPUT" ;;
           esac
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -117,6 +119,18 @@ jobs:
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
       - name: Size budget
         run: scripts/image-size "$REF" "$IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The kit's folders replace the workload's own, so /etc or /usr with
+      # any mode but 0755 breaks every sandbox made with it.
+      - name: Folder modes
+        if: matrix.image == 'rex'
+        run: |
+          set -euo pipefail
+          docker export "$(docker create "$REF" none)" | tar -tv > overlay.txt
+          cat overlay.txt
+          grep -q ' etc/profile.d/zz-sbx-rex.sh$' overlay.txt
+          if grep '^d' overlay.txt | grep -v '^drwxr-xr-x'; then
+            echo "::error::these folders must be 0755"; exit 1
+          fi
       # Each agent and its adapter start and print a version, on both
       # platforms, with no network and no sign-in (plan P24).
       - name: Smoke test

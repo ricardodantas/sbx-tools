@@ -62,6 +62,7 @@ holds the same numbers.
 | Image | Measured (amd64 / arm64) | Budget | Where the size goes |
 | --- | --- | --- | --- |
 | `sbx-tools/mise` (overlay only) | 267 / 260 MB | 350 MB | mise and the baked runtimes |
+| `sbx-tools/rex` (overlay only) | 8 / 8 KB | 1 MB | three small files and a licence; the Rex binary (48 MB) is downloaded by each sandbox, never shipped. 1 MB is the smallest budget the script can express |
 | `sbx-tools/agy` (base + overlay) | 154 / 145 MB | 250 MB | base plus the `agy` binary |
 | `sbx-tools/omp` (base + overlay) | 290 / 278 MB | 320 MB | base plus `omp` and `agy` (Claude Code was dropped: about 150 MB) |
 | `sbx-tools/claude-acp` (base + overlay) | 225 / 225 MB | 270 MB | base plus the claude-agent-acp release archive: the adapter and the Claude Code it runs, both Bun single-file builds (not stripped) |

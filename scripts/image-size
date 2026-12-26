@@ -4,7 +4,7 @@
 #
 #   scripts/image-size <image-ref> <name>
 #
-# <name> is mise, omp, agy, claude-acp or codex-acp; budgets are below and
+# <name> is mise, rex, omp, agy, claude-acp or codex-acp; budgets are below and
 # in docs/image-size.md.
 # Needs `docker buildx imagetools` and `jq`.
 set -euo pipefail
@@ -12,6 +12,7 @@ set -euo pipefail
 budget_mb() {
   case "$1" in
     mise) echo 350 ;;
+    rex)  echo 1 ;;
     omp)  echo 320 ;;
     agy)  echo 250 ;;
     claude-acp) echo 270 ;;
