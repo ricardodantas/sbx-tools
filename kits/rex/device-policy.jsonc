@@ -1,0 +1,12 @@
+// Rex device policy, shipped by the sbx rex kit as /etc/rex/device-policy.jsonc.
+// Meant to keep Rex in the sandbox reachable over ssh only.
+//
+// Rex 1.0.1, the version the kit installs, does not read this file, so today
+// it turns nothing off. Later versions do (docs/kits/rex.md). The agent has
+// sudo, so it could remove the file in any version.
+{
+  "version": 1,
+  "managed_by": "sbx-tools rex kit",
+  // Turns off Tailscale, plain TCP listeners and pairing.
+  "allow_remote_access": false
+}

@@ -14,7 +14,7 @@ on:
       image:
         description: Image to release
         type: choice
-        options: [all, mise, omp, agy, claude-acp, codex-acp]
+        options: [all, mise, rex, omp, agy, claude-acp, codex-acp]
 
 permissions: {}
 
@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT" = workflow_dispatch ]; then
-            if [ "$INPUT" = all ]; then images="mise omp agy claude-acp codex-acp"; else images="$INPUT"; fi
+            if [ "$INPUT" = all ]; then images="mise rex omp agy claude-acp codex-acp"; else images="$INPUT"; fi
           else
             if [[ "$BEFORE" =~ ^0*$ ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
               changed=$(git ls-files kits templates)
@@ -52,12 +52,12 @@ jobs:
               changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- kits templates)
             fi
             images=""
-            grep -q '^kits/mise/' <<< "$changed" && images+=" mise"
+            for k in mise rex; do grep -q "^kits/$k/" <<< "$changed" && images+=" $k"; done
             for t in omp agy claude-acp codex-acp; do grep -q "^templates/$t/" <<< "$changed" && images+=" $t"; done
           fi
           entries=()
           for image in $images; do
-            case "$image" in mise) dir=kits/mise ;; *) dir=templates/$image ;; esac
+            case "$image" in mise|rex) dir=kits/$image ;; *) dir=templates/$image ;; esac
             prev=$(git tag -l "$image-v*" --sort=-v:refname | grep -E "^$image-v[0-9]+\.[0-9]+\.[0-9]+$" | head -n1 || true)
             if [ -z "$prev" ]; then
               version=1.0.0
@@ -197,11 +197,16 @@ jobs:
         run: |
           set -euo pipefail
           range="${PREV:+$PREV..}HEAD"
+          # A kit is added to an agent's sandbox, and has no shared/ copies.
+          case "$DIR" in
+            kits/*) run="sbx run claude --kit $REF:$VERSION"; paths=("$DIR") ;;
+            *)      run="sbx run $REF:$VERSION"; paths=("$DIR" shared/) ;;
+          esac
           {
             echo "## Image"
             echo
             echo '```console'
-            echo "sbx run $REF:$VERSION"
+            echo "$run"
             echo '```'
             echo
             echo "Digest: \`$DIGEST\`"
@@ -218,7 +223,7 @@ jobs:
             fi
             echo "## Changes"
             echo
-            git log --format='- %s (%h)' "$range" -- "$DIR" shared/ || true
+            git log --format='- %s (%h)' "$range" -- "${paths[@]}" || true
           } > notes.md
           gh release create "$TAG" --title "$IMAGE $VERSION" --notes-file notes.md \
             --target "$GITHUB_SHA" --latest=false

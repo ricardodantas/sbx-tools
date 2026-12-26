@@ -1,0 +1,111 @@
+# syntax=docker/sandbox-kit:3
+#
+# sbx rex kit: makes a sandbox a Rex host, as a mixin.
+#   sbx run claude --kit ghcr.io/ricardodantas/sbx-tools/rex:1
+#   then add ssh://<sandbox>.sbx as a host in Rex (needs `sbx setup ssh`)
+# Design, and what the sandbox can do to your Mac: docs/kits/rex.md
+#
+# Based on https://github.com/dirien/rex-sandbox-kit, Copyright (c) 2026
+# Engin Diri, MIT (LICENSE.rex-sandbox-kit).
+schemaVersion: "3"
+kind: mixin
+displayName: Rex server
+description: >-
+  Opens the sandbox in Rex over ssh. Downloads a pinned, checksummed Rex CLI
+  when the sandbox is created (Rex is commercial and not part of this image),
+  starts the sandbox's agent in new tabs, and keeps the sandbox running
+  between connections.
+sourceUrl: https://github.com/ricardodantas/sbx-tools
+licenses: [Apache-2.0, MIT]
+version: "${{ kit.args.version }}"
+provides: ["rex@${{ kit.args.rex_version }}"]
+
+# The pin (rex_*) is fixed when the kit is built; the install hook gets it as
+# arguments. Change all four together: docs/kits/rex.md.
+args:
+  version:
+    default: "0.0.0-dev"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+    description: Release version of this kit (set by the release workflow)
+    buildArg: KIT_VERSION
+  rex_version:
+    default: "1.0.1"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+    description: Rex release (stable channel) installed when a sandbox is created
+    buildArg: REX_VERSION
+  rex_commit:
+    default: "fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0"
+    pattern: '^[0-9a-f]{40}$'
+    description: The commit in that release's download URL
+    buildArg: REX_COMMIT
+  rex_sha256_amd64:
+    default: "5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac"
+    pattern: '^[0-9a-f]{64}$'
+    description: sha256 of rex-linux-amd64.tar.gz for that release
+    buildArg: REX_SHA256_AMD64
+  rex_sha256_arm64:
+    default: "8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea"
+    pattern: '^[0-9a-f]{64}$'
+    description: sha256 of rex-linux-arm64.tar.gz for that release
+    buildArg: REX_SHA256_ARM64
+  autostart:
+    default: "true"
+    enum: ["true", "false"]
+    description: Start the sandbox's agent in the first terminal of each new Rex tab
+    env: SBX_REX_AUTOSTART
+
+capabilities:
+  # Only for the download: Rex reaches the sandbox over sbx's ssh, not the
+  # network. blob redirects to dl. In both phases, since the startup hook
+  # downloads again if the binary went missing.
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      install:
+        allow: &download
+          - blob.superlogical.com:443
+          - dl.superlogical.com:443
+      runtime:
+        allow: *download
+
+  # Without it the sandbox stops when nothing is attached, and every Rex
+  # session in it ends.
+  - type: com.docker.sandbox/long-running@1
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: [/usr/local/bin/rex-install, prepare]
+          user: "0"
+          description: Set REX_BROWSER=off for the Rex server, and make ~/.local/bin
+        - command: >-
+            /usr/local/bin/rex-install download ${{ kit.args.rex_version }}
+            ${{ kit.args.rex_commit }} ${{ kit.args.rex_sha256_amd64 }}
+            ${{ kit.args.rex_sha256_arm64 }}
+          user: agent
+          description: Download the pinned Rex, check its sha256 and install it
+      startup:
+        # Does nothing while the binary is there. Never fails the start.
+        - command: >-
+            /usr/local/bin/rex-install download ${{ kit.args.rex_version }}
+            ${{ kit.args.rex_commit }} ${{ kit.args.rex_sha256_amd64 }}
+            ${{ kit.args.rex_sha256_arm64 }} || true
+          user: agent
+          background: true
+          description: Install Rex again if it went missing
+
+  - type: com.docker.sandbox/agent-context@2
+    optional: true
+    config:
+      filename: REX.md
+      directory: /home/agent/.config/sbx
+      content: |
+        ## Rex
+
+        This sandbox is a Rex host: the user opens terminals here from the Rex
+        app on their own machine, over ssh. The server and its sessions run
+        as your user (`~/.local/bin/rex`).
+
+        - Don't stop, restart or replace the Rex server, and don't close
+          sessions, tabs or panes you didn't open: they are the user's.
+        - The Rex app is on the user's machine, outside this sandbox. Don't
+          use `rex open`, `rex-open` or `rex -C ... do` unless the user asks.

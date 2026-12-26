@@ -1,0 +1,79 @@
+#!/bin/sh
+# rex-install: the sbx rex kit's hooks. The arguments of `download` come from
+# the pin in kits/rex/rex.yaml.
+#
+#   rex-install prepare      root, once, at create: sets REX_BROWSER=off for
+#                            the Rex server and makes ~/.local/bin
+#   rex-install download VERSION COMMIT SHA256_AMD64 SHA256_ARM64
+#                            the agent user: puts that Rex build in
+#                            ~/.local/bin, unless a rex is already there
+#
+# Rex is commercial, so the image never carries it. The archive is checked
+# against its digest before it is unpacked, and the binary moves into place
+# only once it has run here, so a failure leaves nothing behind.
+#
+# Adapted from install-rex.sh in https://github.com/dirien/rex-sandbox-kit,
+# Copyright (c) 2026 Engin Diri, MIT (LICENSE.rex-sandbox-kit).
+#
+# Paths can be overridden for tests: SBX_REX_ENVIRONMENT (default
+# /etc/environment), SBX_REX_AGENT_HOME (default /home/agent).
+set -eu
+
+die() { printf 'rex-install: %s\n' "$*" >&2; exit 1; }
+
+prepare() {
+  file="${SBX_REX_ENVIRONMENT:-/etc/environment}"
+  home="${SBX_REX_AGENT_HOME:-/home/agent}"
+  # The Rex server sees a variable set here (PAM), but not one set in
+  # /etc/sandbox-persistent.sh. Appended, since the file is the workload's.
+  if ! grep -qxF 'REX_BROWSER=off' "$file" 2>/dev/null; then
+    [ -e "$file" ] || { : > "$file"; chmod 0644 "$file"; }
+    # $(...) drops a final newline, so this is empty when the file ends in one.
+    [ -z "$(tail -c 1 "$file")" ] || echo >> "$file"
+    echo 'REX_BROWSER=off' >> "$file"
+  fi
+  # Another kit's host mount can leave ~/.local root-owned.
+  mkdir -p "$home/.local/bin"
+  chown agent:agent "$home/.local" "$home/.local/bin"
+}
+
+download() {
+  version="$1" commit="$2"
+  bin="$HOME/.local/bin"
+  if [ ! -f "$bin/rex" ] || [ ! -x "$bin/rex" ]; then
+    case "$(uname -m)" in
+      x86_64)        arch=amd64 sum="$3" ;;
+      aarch64|arm64) arch=arm64 sum="$4" ;;
+      *) die "no Rex build for $(uname -m)" ;;
+    esac
+    mkdir -p "$bin"
+    # Beside the target, so the last step is a rename.
+    tmp="$(mktemp -d "$bin/.rex-install.XXXXXX")"
+    trap 'rm -rf "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    # blob.superlogical.com redirects to dl.superlogical.com.
+    curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 20 --retry 3 --retry-delay 2 \
+      -o "$tmp/rex.tar.gz" \
+      "https://blob.superlogical.com/download/rex/stable/$commit/rex-linux-$arch.tar.gz" \
+      || die "could not download Rex $version"
+    printf '%s  %s\n' "$sum" "$tmp/rex.tar.gz" | sha256sum -c - >/dev/null 2>&1 \
+      || die "the Rex $version download does not match its pinned sha256; not installed"
+    tar -xzf "$tmp/rex.tar.gz" -C "$tmp" rex || die "could not unpack Rex $version"
+    chmod 0755 "$tmp/rex"
+    "$tmp/rex" version >/dev/null 2>&1 \
+      || die "Rex $version does not run in this sandbox (it needs glibc); not installed"
+    mv -f "$tmp/rex" "$bin/rex"
+    printf 'rex-install: installed Rex %s in %s\n' "$version" "$bin"
+  fi
+  # The archive holds only rex; under this name it opens links.
+  if [ ! -e "$bin/rex-open" ] && [ ! -L "$bin/rex-open" ]; then
+    ln -s rex "$bin/rex-open"
+  fi
+}
+
+case "${1:-}" in
+  prepare)  prepare ;;
+  download) shift; [ $# -eq 4 ] || die "download takes VERSION COMMIT SHA256_AMD64 SHA256_ARM64"
+            download "$@" ;;
+  *)        die "usage: rex-install prepare | download VERSION COMMIT SHA256_AMD64 SHA256_ARM64" ;;
+esac
