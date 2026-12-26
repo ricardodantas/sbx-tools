@@ -229,16 +229,33 @@ blocks() {
 
 # Start a login shell as Rex does, in $DIR (default: the home folder), with
 # only the variables given here. It reads the snippet from its profile, not
-# from a prompt: bash has other flags in $- by then. PATH is set in the
-# profile because the machine's own /etc/profile runs first.
+# from a prompt: bash has other flags in $- by then.
+#
+# A login shell reads the machine's own /etc/profile first, and nothing turns
+# that off for the profile phase alone. So the test's profile undoes what it
+# can leave behind (variables, traps, bash's prompt hooks), and only then
+# opens $T/out and $T/err, so nothing printed before counts. systemd's
+# profile.d/80-systemd-osc-context.sh, for one, prints an escape sequence at
+# every prompt. A login shell started inside this one opens them again, so
+# send its own output to /dev/null.
 login_shell() { # [NAME=VALUE...] -- [SHELL-ARG...]
   local vars=() dir="${DIR:-$T/home}"
   while [ "$1" != -- ]; do vars+=("$1"); shift; done
   shift
-  printf "PATH='%s'\n. '%s'\n" "$T/bin:$PATH" "$SNIPPET" > "$T/home/.profile"
+  {
+    cat <<'SH'
+trap - EXIT
+unset ENV
+if [ -n "${BASH_VERSION:-}" ]; then trap - DEBUG; unset PROMPT_COMMAND PS0; fi
+SH
+    printf 'export %q\n' "PATH=$T/bin:$PATH" ${vars[@]+"${vars[@]}"}
+    printf 'exec >> %q 2>> %q\n' "$T/out" "$T/err"
+    printf '. %q\n' "$SNIPPET"
+  } > "$T/home/.profile"
+  : > "$T/out"; : > "$T/err"
   (cd "$dir" && env -i T="$T" PWD="$dir" HOME="$T/home" PATH="$T/bin:$PATH" \
     SBX_REX_ENVIRON="$T/environ" REX_BLOCK="$ME" ${vars[@]+"${vars[@]}"} \
-    "$SH" -l "$@" > "$T/out" 2> "$T/err")
+    "$SH" -l "$@" > /dev/null 2>&1)
 }
 
 # Open a terminal and type the given lines.
@@ -315,7 +332,7 @@ snippet_autostart_true_starts_the_agent() {
 
 snippet_agent_starts_once_per_terminal() {
   sandbox claude
-  terminal -- ". '$SNIPPET'" "echo pwd | '$SH' -l -i"
+  terminal -- ". '$SNIPPET'" "echo pwd | '$SH' -l -i > /dev/null 2>&1"
   assert_eq "$(cat "$T/out")" "$T/project"
   assert_eq "$(grep -c . "$T/started")" 1 "expected starts"
 }
@@ -331,7 +348,7 @@ snippet_agent_that_fails_leaves_a_shell() {
 # nothing either.
 snippet_command_terminal_starts_no_agent() {
   sandbox claude
-  login_shell -- -i -c "pwd; echo pwd | '$SH' -l -i"
+  login_shell -- -i -c "pwd; echo pwd | '$SH' -l -i > /dev/null 2>&1"
   assert_eq "$(cat "$T/out")" "$(printf '%s\n%s' "$T/project" "$T/project")"
   assert_no_file "$T/started"
 }
