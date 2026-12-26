@@ -373,27 +373,35 @@ Done when each box has its result next to it and the owner has seen P1.
 Merging releases `rex` 1.0.0. The owner then sets the new GHCR package to
 **Public**. Done when a clean machine can pull `rex:1`.
 
+Result (2026-12-26): `rex` 1.0.0 is released (PR #54), and its manifest
+downloads from GHCR without signing in.
+
 ### Phase 2: drop `--rex` (CLI 1.34.0)
 
-- [ ] **2.1** `run.rs`: `--rex` prints one line (ignored; use the `rex` kit
+- [x] **2.1** `run.rs`: `--rex` prints one line (ignored; use the `rex` kit
   to open a sandbox in Rex; link to the guide) and sets nothing. It must not
   fall through to `sbx create`. Remove `RunArgs::rex` and the `rex`
   parameter of `delegation_reg::extra_args`.
-- [ ] **2.2** `main.rs`: `rex` in `McpServeArgs` gets `hide = true` and is
+- [x] **2.2** `main.rs`: `rex` in `McpServeArgs` gets `hide = true` and is
   ignored, with a line on stderr (stdout is the protocol).
-- [ ] **2.3** `mcp.rs`: remove `RexPane`, `TabCommand`, `rex()`,
+- [x] **2.3** `mcp.rs`: remove `RexPane`, `TabCommand`, `rex()`,
   `rex_allowed`, `RexFailure`, `oldest_session`, the `REX_*` constants,
   `start_pane`/`end_pane`, `ChatTarget::Opening`, and `Sink`'s view with
   `TerminalSafe` if nothing else uses it. `mode: "chat"` with no open chat
   always gives today's refusal.
-- [ ] **2.4** `init.rs`: add `rex` to `NAMED_KITS`. The interactive picker
+- [x] **2.4** `init.rs`: add `rex` to `NAMED_KITS`. The interactive picker
   preselects **every** named kit today, so make `mise` the only default.
-- [ ] **2.5** Tests: remove the pane and chat-opener tests and the fake
+- [x] **2.5** Tests: remove the pane and chat-opener tests and the fake
   `rex`. Add: `run --rex` prints the note and reaches neither `sbx create`
   nor the registration; `mcp --caller X --rex` starts and answers
   `tools/list`; refresh still handles a registration with `--rex`; `init
   --kit rex`; `rex` not preselected.
-- [ ] **2.6** Bump `cli/Cargo.toml`.
+- [x] **2.6** Bump `cli/Cargo.toml`.
+
+  Result (2026-12-26): `scripts/test` passes. `mcp refresh` keeps `--rex` in a
+  registration that has it (RK8: unchanged arguments); `run --ask` registers
+  again without it. `SBX_REX_KIT` overrides the kit's reference, as
+  `SBX_MISE_KIT` does.
 
 Done when `rg -i '\brex\b' cli/src` finds only the ignored flag, its note
 and the kit's name.

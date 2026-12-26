@@ -65,6 +65,21 @@ test_reregisters_an_old_binary_with_the_same_args() {
   assert_not_contains "$T/sbx-calls" "mcp rm"
 }
 
+# --rex does nothing now, but the registrations that `run --rex` made keep
+# it: refresh changes no arguments, and the server accepts the flag.
+test_a_registration_with_rex_is_refreshed_like_any_other() {
+  setup
+  mkdir -p "$T/sandboxes"; touch "$T/sandboxes/claude-app" "$T/sandboxes/omp-app"
+  reg sbx-tools-claude-app local "$(old_binary)" mcp --caller claude-app --rex
+  reg sbx-tools-omp-app local "$T/bin/sbx-tools" mcp --caller omp-app --rex
+  reg sbx-tools-omp-old local "$T/bin/sbx-tools" mcp --caller omp-old --rex
+  sbxt mcp refresh > "$T/out"
+  assert_eq "$(adds)" "mcp add sbx-tools-claude-app --command $T/bin/sbx-tools --args mcp,--caller,claude-app,--rex"
+  assert_contains "$T/sbx-calls" "mcp load sbx-tools-claude-app --sandbox claude-app"
+  assert_contains "$T/out" "sbx-tools-omp-app: up to date"
+  assert_eq "$(grep '^mcp rm' "$T/sbx-calls")" "mcp rm --force sbx-tools-omp-old"
+}
+
 # The registrations `sbx-tools run` makes, one per sandbox (plan 1.3).
 test_removes_a_sandboxs_registration_once_the_sandbox_is_gone() {
   setup
