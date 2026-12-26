@@ -1,6 +1,6 @@
 ---
 name: sbx-tools
-description: Run any Docker Sandboxes agent (claude, codex, copilot, opencode and the rest, or the omp and agy templates) with the user's skills, subagents and MCP servers, using sbx-tools. Use when the user wants to start or re-attach to an `sbx run <agent>` sandbox, bring their skills, subagents or MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), or let an agent in a sandbox use API keys it never sees (sbx custom secrets, `sbx secret set-custom`), or open a macOS VM with Xcode for Apple-platform work (`sbx run macos`, `sbx-tools macos`).
+description: Run any Docker Sandboxes agent (claude, codex, copilot, opencode and the rest, or the omp and agy templates) with the user's skills, subagents and MCP servers, using sbx-tools. Use when the user wants to start or re-attach to an `sbx run <agent>` sandbox, bring their skills, subagents or MCP servers into one, install or set up sbx-tools, write a project's sbxenv.yaml, get a Claude subscription or agy sign-in working in a sandbox, hand a task to another agent in its own sandbox (sbx-tools mcp, `delegate`), let an agent in a sandbox use API keys it never sees (sbx custom secrets, `sbx secret set-custom`), open a sandbox in the Rex terminal app (the `rex` kit), or open a macOS VM with Xcode for Apple-platform work (`sbx run macos`, `sbx-tools macos`).
 ---
 
 # sbx-tools
@@ -87,6 +87,32 @@ https://sbxtools.dev/docs/reference/agents/.
 - `--with-credentials` copies the host's agent sign-ins into the sandbox.
   Pass it only when the user asks for it.
 
+## Open a sandbox in Rex
+
+The `rex` kit makes a sandbox a remote host for the Rex terminal app. It is
+opt-in: add it only when the user asks to open a sandbox in Rex, and first
+tell them what https://sbxtools.dev/docs/guides/rex-kit/ opens with. Code in
+`claude` and `codex` sandboxes can list the keys in the host's SSH agent, with
+or without the kit (sbx setting `ssh.agentForwardingEnabled`), and Remote
+Control in Rex should stay off while connected.
+
+1. `sbx setup ssh`, once per machine (it adds an include to `~/.ssh/config`).
+2. `sbx run AGENT --kit ghcr.io/ricardodantas/sbx-tools/rex:1`. Kits are added
+   only at creation, so leave `--kit` out to come back to it. A sandbox made
+   without the kit needs `sbx stop NAME` and `sbx rm NAME` first, which
+   deletes its chat history: ask the user. `omp` and `agy` need sbx-tools
+   (the shell hook or `sbx-tools run`); plain sbx doesn't know them.
+3. The user adds `ssh://NAME.sbx` as a remote host in Rex, with NAME from
+   `sbx ls` (capitals and some characters in the folder name change).
+
+A new tab starts the agent in claude, codex, omp and agy sandboxes
+(`--kit-arg rex.autostart=false` gives shells only). The sandbox keeps running
+until `sbx stop NAME`, and `sbx rm` refuses it while it runs. After a stop,
+connecting starts a new agent in every restored tab, and old chats aren't
+resumed. An agent in a Rex tab can't be asked questions by other agents:
+that needs a chat opened with `sbx run AGENT`. The kit doesn't show delegated
+runs: `tail -f ~/.cache/sbx-tools/delegations/<run name>.log` on the host does.
+
 ## macOS VMs
 
 sbx sandboxes are Linux. For Xcode, simulators, `xcodebuild`,
@@ -150,8 +176,8 @@ first use inside it; kiro, devin and droid aren't available there.
 ## Project file
 
 `sbx-tools init --yes --agent omp` writes `sbxenv.yaml` (default kit:
-mise; `--kit REF` repeatable, `--no-kits`, `--name`, `--force`). Without
-`--yes` it asks interactively, so use `--yes` when you run it yourself.
+mise; `--kit REF` repeatable, with `mise` and `rex` as short names,
+`--no-kits`, `--name`, `--force`). Without `--yes` it asks interactively, so use `--yes` when you run it yourself.
 For omp and agy the file copies the host config before each start; for
 sbx's own agents it only adds the kits (their copy runs after the sandbox
 starts, where `sbx env run` has no host step), so use `sbx run AGENT` when
@@ -173,8 +199,8 @@ include `delegate`, `delegation_result`, `list_delegations` and
 `remove_delegation`. If they don't, the user opens the sandbox again with
 `sbx-tools run`.
 
-For a sandbox made with plain sbx, or for `--allow-root`,
-`--allow-sandbox` and `--rex`, the user registers one shared server:
+For a sandbox made with plain sbx, or for `--allow-root` and
+`--allow-sandbox`, the user registers one shared server:
 `sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev`,
 then starts the caller with `--static-mcp sbx-tools` or
 `sbx mcp load sbx-tools --sandbox <name>`. After an
@@ -247,10 +273,7 @@ Inside the calling sandbox, the MCP tools:
    back to you, or pass a question on a second time, is refused: answer
    the question you were asked instead. A chat opened with `--live`
    (claude, codex, opencode) gets the question through the agent's own
-   path instead of typing; nothing changes for you. If your sandbox was
-   started with `--rex` on a Mac, `mode: "chat"` with no chat open opens
-   one for the user in a Rex tab ("Opening a codex chat for the user ...");
-   the question waits there until the user has pressed Enter in it once.
+   path instead of typing; nothing changes for you.
 2. `delegation_result` {name, wait_seconds ≤ 40}: poll until the answer
    comes back. "still working" means call it again (it shows the end of
    the run's transcript). sbx's gateway drops calls that take longer than
@@ -314,4 +337,4 @@ Inside the sandbox:
   task has to run on the host.
 - sbx-tools no longer passes a 1Password token in and the mise kit has no
   `op`; don't try to sign in to 1Password in the sandbox.
-  `--no-op-token` is accepted and ignored.
+  `--no-op-token` is accepted and ignored, and so is `--rex`.

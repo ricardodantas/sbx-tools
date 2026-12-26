@@ -4,7 +4,7 @@
 source "$(dirname "$0")/lib.sh"
 SCRIPT="${SBX_TOOLS:-$ROOT/cli/target/debug/sbx-tools}"
 
-init() { (cd "$T/proj" && env -u SBX_OMP_KIT -u SBX_AGY_KIT -u SBX_MISE_KIT "$SCRIPT" init "$@" </dev/null); }
+init() { (cd "$T/proj" && env -u SBX_OMP_KIT -u SBX_AGY_KIT -u SBX_MISE_KIT -u SBX_REX_KIT "$SCRIPT" init "$@" </dev/null); }
 
 test_template_agent_gets_config_sync() {
   mkdir -p "$T/proj"
@@ -28,6 +28,22 @@ test_builtin_agent_gets_kits_only() {
   assert_contains "$f" '- "docker/extra:1"'
   assert_not_contains "$f" lifecycle
   assert_no_file "$T/proj/.sbx"
+}
+
+test_rex_kit_by_name() {
+  mkdir -p "$T/proj"
+  init --agent claude --kit mise --kit rex --yes 2>/dev/null
+  assert_contains "$T/proj/sbxenv.yaml" '- "ghcr.io/ricardodantas/sbx-tools/mise:1"'
+  assert_contains "$T/proj/sbxenv.yaml" '- "ghcr.io/ricardodantas/sbx-tools/rex:1"'
+}
+
+# The rex kit is opt-in: it keeps the sandbox running and connects it to an
+# app on the host.
+test_rex_kit_is_not_a_default() {
+  mkdir -p "$T/proj"
+  init --agent claude --yes 2>/dev/null
+  assert_contains "$T/proj/sbxenv.yaml" 'sbx-tools/mise:1'
+  assert_not_contains "$T/proj/sbxenv.yaml" rex
 }
 
 test_no_kits() {

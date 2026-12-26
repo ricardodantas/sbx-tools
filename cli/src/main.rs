@@ -52,10 +52,8 @@ enum Cmd {
     /// other agent's question is typed into this chat; also
     /// SBX_TOOLS_CHAT=0), --ask NAME (this agent may also ask sandbox NAME's
     /// chat), --live (claude, codex, opencode: questions reach the chat
-    /// through the agent's own path; also SBX_TOOLS_LIVE=1), --rex (runs in
-    /// Rex panes; on a Mac, a missing chat opens in a Rex tab), --name NAME,
-    /// --dry-run. Every other flag goes
-    /// to `sbx create`; plain
+    /// through the agent's own path; also SBX_TOOLS_LIVE=1), --name NAME,
+    /// --dry-run. Every other flag goes to `sbx create`; plain
     /// arguments are workspace paths (PATH[:TARGET][:ro]); arguments after
     /// `--` go to the agent.
     #[command(disable_help_flag = true)]
@@ -86,7 +84,8 @@ enum Cmd {
         /// Agent: omp, agy, or one of sbx's agents such as claude (kits only)
         #[arg(long)]
         agent: Option<String>,
-        /// Kit to add: `mise`, or any kit reference (repeatable)
+        /// Kit to add: `mise`, `rex` (open the sandbox in Rex), or any kit
+        /// reference (repeatable)
         #[arg(long = "kit")]
         kits: Vec<String>,
         /// Add no kits (the default is mise)
@@ -276,9 +275,9 @@ struct McpServeArgs {
     /// flag, every delegation gets a new dlg- sandbox of its own.
     #[arg(long = "allow-sandbox", value_name = "NAME")]
     allow_sandboxes: Vec<String>,
-    /// Show each delegated run in a Rex pane, a tab in the Rex session
-    /// sbx-tools (Rex for Mac, or a Rex app connected to this host)
-    #[arg(long)]
+    /// Ignored: registrations made up to 1.33.0 may still pass it, and
+    /// their servers must start.
+    #[arg(long, hide = true)]
     rex: bool,
     /// The sandbox this server serves: set by `sbx-tools run` in each
     /// sandbox's own registration (sbx-tools-SANDBOX). Tasks default to
@@ -402,12 +401,16 @@ fn real_main() -> Result<()> {
         Cmd::Mcp {
             action: None,
             serve: s,
-        } => mcp::serve(mcp::Options {
-            allow_roots: s.allow_roots,
-            allow_sandboxes: s.allow_sandboxes,
-            rex: s.rex,
-            caller: s.caller,
-        }),
+        } => {
+            if s.rex {
+                log(run::REX_NOTE);
+            }
+            mcp::serve(mcp::Options {
+                allow_roots: s.allow_roots,
+                allow_sandboxes: s.allow_sandboxes,
+                caller: s.caller,
+            })
+        }
         Cmd::Setup {
             no_modify_rc,
             no_sbx_settings,

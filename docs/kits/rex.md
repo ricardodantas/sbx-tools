@@ -8,7 +8,8 @@ there, and quitting the agent leaves a shell.
 
 Based on [`dirien/rex-sandbox-kit`](https://github.com/dirien/rex-sandbox-kit)
 at `58c1288` (MIT, Copyright (c) 2026 Engin Diri). The decisions and probe
-results are in [rex-kit-plan.md](../rex-kit-plan.md).
+results are in [rex-kit-plan.md](../rex-kit-plan.md). The user guide is
+<https://sbxtools.dev/docs/guides/rex-kit/>.
 
 ```console
 $ sbx setup ssh                      # once: adds an include to ~/.ssh/config
@@ -91,8 +92,8 @@ plan for the pairs that were tried.
 ## Hooks
 
 The order of `--kit` flags doesn't matter. sbx runs the kits' hooks in the
-order of their full references, so this kit's can run before or after mise's
-and use nothing from it.
+order of their full references. The published kit's run after mise's; from a
+local folder they can run before. They use nothing from it.
 
 `install`, once per sandbox. A failure fails `sbx create`:
 
@@ -157,7 +158,10 @@ and `false`.
   restored tab starts a new agent. The old chat is not resumed.
 - A chat in a Rex tab is not in `sbx-tools run`'s terminal relay, so other
   agents can't ask questions in it (plan DL6).
-- Existing sandboxes don't get the kit. Kits are added at create.
+- Existing sandboxes don't get the kit. Kits are added at create, and plain
+  sbx refuses `--kit` for a sandbox that exists.
+- `sbx rm` refuses a running sandbox, and this kit keeps it running: `sbx stop`
+  it first.
 
 ## Checked
 
@@ -176,6 +180,17 @@ A second tab also started the agent, and a login shell inside a pane didn't.
 `rex.autostart=false` (tried with `claude`) gave shells in the project. The
 hooks worked before mise's; run by hand after mise's, they worked too.
 
-Not checked: the Rex app with this kit (the plan's probes used the app with an
-earlier one), Rex for iOS, amd64, signed-in `omp` and `agy`, and the hook order
-of the published image.
+**The released kit** (`rex:1`, 1.0.0), also on 2026-12-26, with sbx v0.57.0 and
+a build of CLI 1.34.0: the commands in the
+[guide](https://sbxtools.dev/docs/guides/rex-kit/) were run, except the ones
+that change the Mac's own setup (listed in step 3.7 of the plan). mise's install hook
+ran before both of this kit's for `claude`, `codex`, `omp` and `agy`, even with
+`--kit rex` first. Quitting to a shell was run for `claude` only; `omp` and
+`agy` started at their setup and sign-in screens. The sandbox still ran a
+minute after the first terminal's agent was quit. Results: step 3.7 of the
+plan.
+
+The owner opened a `claude` sandbox made with the released kit in Rex for Mac.
+
+Not checked: the Rex app with the other agents and this kit, Rex for iOS,
+amd64, and signed-in `omp` and `agy`.

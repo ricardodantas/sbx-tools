@@ -40,6 +40,7 @@ reasons below applies.
 | --- | --- | --- |
 | `SBX_BIN` | `sbx` | Your `sbx` isn't on `PATH`, or you want sbx-tools to call a wrapper or another build |
 | `SBX_OMP_KIT`, `SBX_AGY_KIT`, `SBX_MISE_KIT` | `ghcr.io/ricardodantas/sbx-tools/<image>:1` | You want a pinned release (such as `omp:1.2.0`) instead of the newest `1.x` |
+| `SBX_REX_KIT` | `ghcr.io/ricardodantas/sbx-tools/rex:1` | [`init --kit rex`](#sbx-tools-init) should write another reference, such as a pinned release |
 | `SBX_<AGENT>_KIT` for sbx's agents, such as `SBX_CLAUDE_KIT` (`-` becomes `_`: `SBX_DOCKER_AGENT_KIT`) | The agent's name: sbx's own agent | You start one of sbx's agents from another kit |
 | `SBX_TOOLS_SYNC` | `skills,agents,mcp` | You want another default for `run --sync`, for example `skills,agents,mcp,rules`. `--sync` and `--no-sync` win over it |
 | `SBX_TOOLS_DELEGATE` | Unset: every new sandbox can [delegate](/docs/guides/delegation/) | `0` turns delegation off for every `run`, like `--no-delegate` |
@@ -58,7 +59,7 @@ $ SBX_OMP_KIT=ghcr.io/ricardodantas/sbx-tools/omp:1.2.0 sbx-tools run omp --name
 ## sbx-tools run
 
 ```console
-$ sbx-tools run AGENT [--name NAME] [--with-credentials] [--sync LIST] [--no-sync] [--no-mise] [--no-delegate] [--no-chat] [--ask NAME]... [--live] [--rex] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
+$ sbx-tools run AGENT [--name NAME] [--with-credentials] [--sync LIST] [--no-sync] [--no-mise] [--no-delegate] [--no-chat] [--ask NAME]... [--live] [--dry-run] [SBX_CREATE_FLAGS...] [PATH[:TARGET][:ro]...] [-- AGENT_ARGS...]
 ```
 
 Use it to work in a project with an agent in a sandbox that has your host
@@ -108,7 +109,6 @@ skipped.
 | `--no-chat` | Off: for omp, agy, claude, codex and copilot in a terminal, `sbx run` runs on a pseudo-terminal sbx-tools owns, so other agents' questions can be typed into this chat ([how](/docs/guides/delegation/#follow-it-in-a-chat)) | You want `sbx run` started exactly as before, or nothing typed into this chat. `SBX_TOOLS_CHAT=0` does the same for every run |
 | `--ask NAME` | Off: this sandbox's agent may ask open chats on the same project only | This agent should also ask sandbox `NAME`, a chat on another project (repeat the flag for more). It becomes `--allow-sandbox NAME` in this sandbox's delegation server, so with no chat of `NAME` open, a task runs in that sandbox headless. On an existing sandbox it registers the server again and reloads it |
 | `--live` | Off: other agents' questions are typed into this chat | For claude (and claude-acp), codex (and codex-acp) and opencode: a question reaches this chat through the agent's own way in instead of being typed ([what it changes](/docs/guides/delegation/#live-paths-with---live)). Other agents print one line and keep the typing. `SBX_TOOLS_LIVE=1` does the same for every run |
-| `--rex` | Off | You want this sandbox's delegated runs in Rex panes, and, on a Mac with Rex for Mac, a `delegate` with `mode` `chat` to open a missing chat for you in a Rex tab ([how](/docs/guides/delegation/#follow-it-in-a-chat)). It becomes `--rex` in the sandbox's delegation server; on an existing sandbox it registers the server again and reloads it |
 | `--dry-run` | Off | You want to see the `sbx` commands (name, kits, mounts) before anything is created. It still copies your config, and says how much (files, folders and MiB, against the 20,000 and 256 MiB a stage may copy), but runs no host program (`omp auth export`) |
 
 `--no-op-token` is still accepted so old scripts keep working, and
@@ -116,6 +116,12 @@ ignored: it prints a note. From 1.17.0 to 1.20.0 it kept a 1Password
 service account token out of a new sandbox; since 1.21.0 sbx-tools passes
 no token in. Give agents API keys as
 [sbx custom secrets](/docs/guides/secrets/).
+
+`--rex` is accepted and ignored in the same way, here and in a delegation
+server registered with it. Up to 1.33.0 it showed delegated runs in Rex on the
+host; to watch a run now, [follow its
+log](/docs/guides/delegation/#follow-a-run-on-the-host). To open a sandbox in
+Rex, create it with [the Rex kit](/docs/guides/rex-kit/).
 
 `--dry-run` prints each command quoted, one per line. From `my-project`,
 with your home folder in place of `$HOME` and the full path of the
@@ -390,6 +396,7 @@ $ sbx-tools init                                          # asks
 $ sbx-tools init --agent omp --yes                        # omp plus the mise kit, no questions
 $ sbx-tools init --agent claude --name claude-api --yes   # fixed sandbox name
 $ sbx-tools init --agent codex --no-kits --yes            # the agent alone
+$ sbx-tools init --agent claude --kit mise --kit rex --yes   # a sandbox you can open in Rex
 $ sbx-tools init --agent agy --yes -o sbxenv.agy.yaml     # a second file next to the first
 $ sbx-tools init --agent omp --yes --force                # replace an existing sbxenv.yaml
 $ sbx-tools init --agent omp --yes ../api                 # write into another folder
@@ -406,7 +413,7 @@ writes.
 | Flag | Default | Use it when |
 | --- | --- | --- |
 | `--agent AGENT` | Asked; required without a terminal | Always with `--yes`. `omp` or `agy` bring your host config; a built-in sbx agent (`claude`, `codex`, `copilot`, `cursor`, `devin`, `docker-agent`, `droid`, `kiro`, `opencode`, `shell`) gets only the kits |
-| `--kit KIT` | `mise` | You want other or more kits. `mise` becomes its full reference; any other value is written as given. Repeatable |
+| `--kit KIT` | `mise` | You want other or more kits. `mise` and `rex` ([the Rex kit](/docs/guides/rex-kit/)) become their full references; any other value is written as given. Repeatable |
 | `--no-kits` | Off | You want no kits at all. Can't be combined with `--kit` |
 | `--name NAME` | Asked, suggesting `<agent>-<folder>`; left out of the file with `--yes` | You want a fixed sandbox name instead of sbx's default |
 | `-y`, `--yes` | Off: asks in a terminal | Scripts, CI, or an agent running it for you |
@@ -490,8 +497,8 @@ of yours that the caller names. You don't run it yourself, and you rarely
 register it: [`run`](#sbx-tools-run) registers one per sandbox it makes,
 `sbx-tools-<sandbox>`, which works in that sandbox's own workspaces
 ([how](/docs/guides/delegation/#how-its-set-up)). Register it yourself, as
-above, for a sandbox `run` didn't make, or for `--allow-root`,
-`--allow-sandbox` and `--rex`; then give a sandbox the server, at
+above, for a sandbox `run` didn't make, or for `--allow-root` and
+`--allow-sandbox`; then give a sandbox the server, at
 creation or later:
 
 ```console
@@ -504,14 +511,12 @@ $ sbx mcp load sbx-tools --sandbox omp-my-project
 | `--caller SANDBOX` | None | Set by [`run`](#sbx-tools-run) in each sandbox's own registration, `sbx-tools-<SANDBOX>`; you rarely give it yourself. The server reads `SANDBOX`'s workspaces with `sbx inspect`: a task without `workspace` works in its primary one, and may use its writable ones |
 | `--allow-root DIR` | None: every delegation gets an empty scratch folder (without `--caller`) | Delegated agents should work on your projects. They may use any folder inside `DIR`. Repeatable |
 | `--allow-sandbox NAME` | None: `delegate` refuses a `sandbox` argument | Tasks may run in `NAME`, a sandbox you made, when the caller names it, with that sandbox's agent, config, sign-ins and MCP servers. Names starting with `dlg-` are refused. Repeatable |
-| `--rex` | Off | You want to watch each delegated run in a Rex pane: a tab named for the sandbox in the Rex session `sbx-tools` (reserved for sbx-tools), made on first use, opened without taking focus. Shows in Rex for Mac; on Linux, where Rex is only a server, only in a Rex app connected to that server. Needs `rex` on `PATH`; if no pane opens, the run's log has a `rex:` line saying why and runs still work. With `--caller`, on a Mac, `mode: "chat"` with no open chat also opens one for the user in a Rex tab |
 
 `--args` takes the server's arguments as one comma-separated list:
 
 ```console
 $ sbx mcp add sbx-tools --command sbx-tools --args mcp                                          # scratch folders only
 $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--allow-root,$HOME/work
-$ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--rex
 $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--allow-sandbox,omp-sbx
 ```
 

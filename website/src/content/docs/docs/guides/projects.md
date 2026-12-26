@@ -22,7 +22,7 @@ no file.
 | Option | Use it when | Without it |
 | --- | --- | --- |
 | `--agent AGENT` | Always with `--yes`: `omp`, `agy`, or one of sbx's agents such as `claude` (kits only; see [What the file does](#what-the-file-does)) | You pick from a list; with `--yes` or no terminal, `init` stops and asks for it |
-| `--kit KIT` | You want a kit other than mise, or more than one. Repeat it; `mise` is short for the mise kit | The mise kit only |
+| `--kit KIT` | You want a kit other than mise, or more than one. Repeat it; `mise` and `rex` are short for [the mise kit](/docs/guides/mise-kit/) and [the Rex kit](/docs/guides/rex-kit/) | The mise kit only |
 | `--no-kits` | The project needs no kits (can't be combined with `--kit`) | The mise kit |
 | `--name NAME` | Everyone should get the same sandbox name | No `name:` in the file; `sbx env run` uses `<agent>-<folder>` |
 | `-y`, `--yes` | Scripts, agents, or when you already passed every flag | It asks for each choice in a terminal |
@@ -58,6 +58,16 @@ keep it:
 ```console
 $ sbx-tools init --agent omp --kit mise --kit ghcr.io/example/my-kit:1 --yes
 ```
+
+### Let people open the sandbox in Rex
+
+```console
+$ sbx-tools init --agent claude --kit mise --kit rex --yes
+```
+
+Read [what the sandbox can do to your
+Mac](/docs/guides/rex-kit/#what-the-sandbox-can-do-to-your-mac) first: it
+applies to everyone who opens the sandbox in Rex.
 
 ### Use one of sbx's agents without kits
 

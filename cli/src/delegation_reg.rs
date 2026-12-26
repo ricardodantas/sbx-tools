@@ -31,17 +31,11 @@ pub fn name_for(sandbox: &str) -> String {
 }
 
 /// The server's flags after `--caller` from `sbx-tools run`: each sandbox
-/// given with `--ask NAME` (DL8) as an allowed one, and `--rex` (panes, and
-/// a chat opened for the user in a Rex tab, DL11).
-pub fn extra_args(asks: &[String], rex: bool) -> Vec<String> {
-    let mut extra = Vec::new();
-    for a in asks {
-        extra.extend(["--allow-sandbox".to_string(), a.clone()]);
-    }
-    if rex {
-        extra.push("--rex".into());
-    }
-    extra
+/// given with `--ask NAME` (DL8) as an allowed one.
+pub fn extra_args(asks: &[String]) -> Vec<String> {
+    asks.iter()
+        .flat_map(|a| ["--allow-sandbox".to_string(), a.clone()])
+        .collect()
 }
 
 /// The server's arguments in that registration: the caller, then `extra`
@@ -232,10 +226,9 @@ fn loaded_servers(sandbox: &str) -> Option<Vec<String>> {
 /// On re-attach: a sandbox made before delegation was on by default (or
 /// with it off) gets its registration and loads it, once, with one line
 /// saying so. A sandbox that already loads it, or the old shared
-/// registration, is left alone, unless `--ask` or `--rex` ask for other
-/// flags than its registration has: then it is registered again and loaded
-/// again (registering again makes sbx refuse its tools until it is
-/// reloaded, F4).
+/// registration, is left alone, unless `--ask` asks for other flags than
+/// its registration has: then it is registered again and loaded again
+/// (registering again makes sbx refuse its tools until it is reloaded, F4).
 pub fn ensure_loaded(sandbox: &str, extra: &[String]) -> Result<()> {
     let name = name_for(sandbox);
     let loaded = loaded_servers(sandbox).context("sbx inspect failed")?;
@@ -351,7 +344,7 @@ mod tests {
         assert_eq!(judge(Some(&ours), "claude-web", &[]), Registration::Add);
         assert_eq!(judge(None, "claude-app", &[]), Registration::Add);
         // Other --ask names: registered again.
-        let extra = extra_args(&words(&["codex-web"]), false);
+        let extra = extra_args(&words(&["codex-web"]));
         assert_eq!(judge(Some(&ours), "claude-app", &extra), Registration::Add);
         let with = words(&[
             "/x/sbx-tools",
@@ -382,7 +375,7 @@ mod tests {
             ["mcp", "--caller", "claude-my-app"]
         );
         assert_eq!(
-            args_for("claude-my-app", &extra_args(&words(&["a", "b"]), true)),
+            args_for("claude-my-app", &extra_args(&words(&["a", "b"]))),
             [
                 "mcp",
                 "--caller",
@@ -390,8 +383,7 @@ mod tests {
                 "--allow-sandbox",
                 "a",
                 "--allow-sandbox",
-                "b",
-                "--rex"
+                "b"
             ]
         );
         assert_eq!(

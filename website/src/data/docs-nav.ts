@@ -15,6 +15,7 @@ export const docsNav = [
       "docs/guides/running-agents",
       "docs/guides/projects",
       "docs/guides/mise-kit",
+      "docs/guides/rex-kit",
       "docs/guides/config-sync",
       "docs/guides/delegation",
       "docs/guides/secrets",

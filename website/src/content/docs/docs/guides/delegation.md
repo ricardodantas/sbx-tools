@@ -155,7 +155,6 @@ $ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev
 | --- | --- | --- |
 | `--allow-root DIR` | Delegated agents should work on your real projects under `DIR`. Repeat it for more folders | Every delegation through this registration works in an empty scratch folder, and a `workspace` argument is refused |
 | `--allow-sandbox NAME` | Tasks may run in `NAME`, a sandbox you made yourself, when the caller names it. Repeat it for more sandboxes | `delegate` refuses a `sandbox` argument and always uses its own `dlg-` sandboxes |
-| `--rex` | You want to watch each run live in a Rex pane, a tab in the `sbx-tools` session: in Rex for Mac, or from a Rex app connected to a Linux host (below) | Runs only write to a log file (below) |
 
 `--args` is one comma-separated list, so repeat the flag inside it:
 
@@ -172,42 +171,6 @@ reviews of text you paste into the task), leave the roots out:
 ```console
 $ sbx mcp add sbx-tools --command sbx-tools --args mcp
 ```
-
-**Watch runs in Rex.** `--rex` opens a Rex pane on the host for each
-delegated run, so it needs `rex` on the host's `PATH`:
-
-```console
-$ sbx mcp add sbx-tools --command sbx-tools --args mcp,--allow-root,$HOME/dev,--rex
-```
-
-Where you see the pane depends on the host:
-
-- **macOS with Rex for Mac.** The app runs the Rex server on your Mac, so
-  the pane opens in the app.
-- **Linux.** Rex ships only the server for Linux (a Linux app isn't out
-  yet). The pane opens on that machine's server and shows only in a Rex app
-  on another computer connected to it, such as Rex for Mac with the Linux
-  machine added as a host. With no app connected, nobody sees it. FreeBSD
-  and Windows are the same, apart from the Windows app in alpha for testers.
-
-The panes go to a Rex session of their own, `sbx-tools`, whatever other
-sessions you have. The first run makes it; each run then gets a tab named
-for its sandbox (`dlg-omp-myproject`), opened without taking focus, and the
-tab closes when the run ends. Rex keeps the session, empty, between runs;
-close it whenever you like, and the next run makes it again.
-
-The session name `sbx-tools` is **reserved** for sbx-tools: it only adds
-tabs there, and when two sessions share the name it uses the oldest. Don't
-name a session of your own `sbx-tools`.
-
-For a sandbox's own server, `sbx run AGENT --rex` adds `--rex` to its
-registration (`sbx-tools-<sandbox>`); on a sandbox that already has one,
-it registers it again and reloads it.
-
-When no pane opens, because `rex` isn't on `PATH` or fails (for example,
-no Rex server is running and autostart is off), the run's log (below) gets
-one line that says why, such as `rex: not found on PATH`, and the run goes
-on as usual.
 
 **Change the flags later.** Remove the registration and add it again:
 
@@ -489,19 +452,9 @@ always runs in a sandbox of their own.
   `headless`.
 
 With no chat open, the task runs in a sandbox of its own, as described
-next, and the answer ends with how to open one for the next question.
-
-**A new chat in Rex, on a Mac.** When the asking agent's sandbox was
-started with `--rex` (`sbx run claude --rex`), a `delegate` with `mode`
-`chat` and no chat of that agent open opens one for you: a tab named for
-the sandbox (`codex-my-app`) in Rex's `sbx-tools` session, running
-`sbx-tools run codex` in your project folder, as if you had typed it. The
-question is typed into that chat once it is ready and you have pressed
-Enter in it once (the same rule as any chat: first-run screens are behind
-you). On Linux, or a Mac without Rex for Mac, nothing changes: `mode`
-`chat` with no open chat is refused, and `auto` runs the agent in a
-sandbox of its own. What the server may do in Rex is fixed in code (see
-[How it stays contained](#how-it-stays-contained)).
+next, and the answer ends with how to open one for the next question. With
+`mode` `chat` the task is refused instead, and the error says how to open
+one.
 
 ### Live paths with `--live`
 
@@ -577,20 +530,18 @@ The raw ACP messages go beside it, in `dlg-omp-myproject.acp.jsonl` (up to
 The answer returned to the caller keeps the last 100,000 characters of the
 answer; the log keeps everything.
 
-With `--rex`, the pane shows the output with terminal control sequences
-removed, so a delegated agent can't change your terminal (titles,
-clipboard, screen). It stops following the log when the run ends.
+A transcript has terminal control characters removed. A headless run's log
+doesn't: it is the agent's raw output, so `tail -f` passes its escape
+sequences to your terminal, and those can change the title, the screen or, in
+some terminals, the clipboard. `less +F` follows the log too, and shows them
+as text (unless your `LESS` variable has `-r` or `-R`):
+
+```console
+$ less +F ~/.cache/sbx-tools/delegations/dlg-cursor-myproject.log
+```
 
 ## How it stays contained
 
-- **Rex.** No sandbox gets the Rex socket. Only the server on the host
-  runs `rex`, and only three commands: `ls --json`, and a new tab in the
-  `sbx-tools` session (`window new` or `new sbx-tools --window`) that runs
-  either the run's log pane or `sbx-tools run AGENT FOLDER`, the agent from
-  the list of agents with a chat and the folder from the caller's own
-  registration, never text from the caller. It never types into, reads or
-  closes a tab (`send`, `send-key`, `capture`); any other command is
-  refused before `rex` runs.
 - Each agent and workspace pair gets its own sandbox (`dlg-<agent>-<folder>`)
   and keeps it between tasks, so later tasks can build on earlier work. One
   task runs per sandbox at a time. A sandbox is only reused for the folder

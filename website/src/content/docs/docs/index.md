@@ -59,6 +59,7 @@ brings. Add `--dry-run` to see the `sbx` commands first.
 | Name | Type | What it does |
 | --- | --- | --- |
 | `mise` | kit (mixin) | Adds mise and a baked toolchain to any sandbox. See [the mise kit](/docs/guides/mise-kit/). |
+| `rex` | kit (mixin) | Makes a sandbox a host you can open in the Rex terminal app. Opt-in. See [the Rex kit](/docs/guides/rex-kit/), which starts with the risks. |
 | `omp` | template (workload) | Runs Oh My Pi, with `agy` installed too, and your host omp and agy config. |
 | `agy` | template (workload) | Runs the Google Antigravity CLI with your host agy config. |
 | `claude-acp`, `codex-acp` | templates (workload) | Claude Code and Codex with their ACP adapters, which [delegation](/docs/guides/delegation/) drives; your host config as for `claude` and `codex`. |

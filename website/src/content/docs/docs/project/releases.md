@@ -78,7 +78,7 @@ You don't tag anything. What you merge decides what is released:
   as for a newer base image, a maintainer runs the workflow by hand:
 
   ```console
-  $ gh workflow run release.yml -f image=omp     # or mise, agy, claude-acp, codex-acp, all
+  $ gh workflow run release.yml -f image=omp     # or mise, rex, agy, claude-acp, codex-acp, all
   ```
 
 - **A CLI change.** Bump `version` in `cli/Cargo.toml` in the same pull

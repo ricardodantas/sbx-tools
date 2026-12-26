@@ -92,15 +92,47 @@ test_live_is_parsed_and_explained() {
   assert_not_contains "$T/calls" "--bg"
 }
 
-# --ask and --rex go into the sandbox's own registration, not sbx create.
-test_ask_and_rex_go_into_the_registration() {
+# --ask goes into the sandbox's own registration, not sbx create.
+test_ask_goes_into_the_registration() {
   fake_home; fake_sbx; DELEGATE=1
-  kits run claude --ask codex-api --rex
-  assert_contains "$T/calls" "mcp add sbx-tools-claude-my-project --command $SCRIPT --args mcp,--caller,claude-my-project,--allow-sandbox,codex-api,--rex"
+  kits run claude --ask codex-api
+  assert_contains "$T/calls" "mcp add sbx-tools-claude-my-project --command $SCRIPT --args mcp,--caller,claude-my-project,--allow-sandbox,codex-api"
   assert_not_contains "$T/calls" "create --name claude-my-project --ask"
-  ! grep -q '^create.*--rex' "$T/calls" || fail "--rex reached sbx create"
   kits run claude --ask dlg-x 2> "$T/err" && fail "a dlg- name was accepted"
   assert_contains "$T/err" "--ask dlg-x: names starting with dlg- are the sandboxes this server creates itself"
+}
+
+# --rex stays accepted so old scripts keep working: it changes nothing and
+# says so once on stderr.
+test_run_rex_is_ignored_with_a_note() {
+  fake_home; fake_sbx; DELEGATE=1
+  kits run claude --rex --cpus 2 > "$T/out" 2> "$T/err"
+  assert_eq "$(grep '^mcp add' "$T/calls")" \
+    "mcp add sbx-tools-claude-my-project --command $SCRIPT --args mcp,--caller,claude-my-project"
+  assert_contains "$T/calls" "create --name claude-my-project --cpus 2 "
+  assert_contains "$T/calls" "run --name claude-my-project"
+  assert_not_contains "$T/calls" "--rex"
+  assert_eq "$(grep -c -- '--rex' "$T/err")" 1
+  assert_contains "$T/err" "--rex is ignored"
+  assert_contains "$T/err" "https://sbxtools.dev/docs/guides/rex-kit/"
+  assert_not_contains "$T/out" "--rex"
+}
+
+# A sandbox whose registration has --rex from before: attaching leaves the
+# registration alone, with --rex or without. --ask registers it again,
+# without --rex.
+test_run_reattach_with_a_rex_registration() {
+  fake_home; fake_sbx; DELEGATE=1
+  jq -cn --arg w "$T/ws/My Project" '{workspace:$w, mcp_servers:["sbx-tools-claude-my-project"]}' > "$T/exists"
+  echo '{"name":"sbx-tools-claude-my-project","type":"local","command":["/x/sbx-tools","mcp","--caller","claude-my-project","--rex"]}' > "$T/sbx-mcp"
+  kits run claude 2> "$T/err"
+  kits run claude --rex 2> "$T/err"
+  assert_not_contains "$T/calls" "mcp add"
+  assert_not_contains "$T/calls" "mcp load"
+  assert_not_contains "$T/err" "sbx create flags"
+  kits run claude --ask codex-api 2> "$T/err"
+  assert_eq "$(grep '^mcp add' "$T/calls")" \
+    "mcp add sbx-tools-claude-my-project --command $SCRIPT --args mcp,--caller,claude-my-project,--allow-sandbox,codex-api"
 }
 
 test_run_keeps_a_registration_that_already_works() {

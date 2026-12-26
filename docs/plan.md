@@ -153,10 +153,10 @@ expensive after.
 | D8 | GHCR package visibility | Public. GHCR creates new packages as private, so flip each one to public once after its first publish. |
 | D9 | `sbx run omp` / `sbx run agy` (asked for during phase 2) | `sbx` can't do this itself: `kit.shortcuts.*` only exists for its built-in agent names (`sbx settings set kit.shortcuts.omp …` fails with "setting not defined"), and a bare `omp` is read as a sandbox name. So `sbx-tools shell-init` prints a shell function `sbx` that sends `sbx run omp|agy …` to `sbx-tools run` and everything else to the real `sbx`, unchanged. Opt-in, one line in the shell rc. |
 | D10 | Host CLI language (asked for during phase 2) | Rust, as one `sbx-tools` binary: `run` (stage config, create, attach), `stage`, `shell-init`, and `init`, which writes an `sbxenv.yaml` interactively (pick agent and kits) or from flags. A POSIX sh `sbx-tools` script was the prototype and the behaviour spec; its tests were ported, and it was deleted in 5.3 once the Rust CLI passed them. The generated `sbxenv.yaml` uses `lifecycle.initialize` (a host command) to run `sbx-tools stage`, so `sbx env run` also gets the config sync. |
-| D11 | Agents in one sandbox driving agents in another (asked for during phase 4, via Rex) | Phases 6, 10 and 11 (Phase 10: the task can go to any agent sbx runs, not only omp and agy; Phase 11: into a sandbox the user already has, opt-in with `--allow-sandbox`). Use sbx's MCP gateway: every sandbox gets `MCP_GATEWAY_URL` (no setup; checked in a probe sandbox), and a server registered with `sbx mcp add --command` runs on the **host**. A small host-side MCP server with narrow tools (start a sandboxed agent, send it a prompt, read its result) can open a Rex pane on the host so you can watch. Rejected: baking Rex into the templates or giving a sandbox the Rex socket (Rex runs any command on the host, so the sandbox is gone), and a Rex server per sandbox (sandboxes can't reach each other without publishing host ports, and any one could then type into another). |
+| D11 | Agents in one sandbox driving agents in another (asked for during phase 4, via Rex) | Phases 6, 10 and 11 (Phase 10: the task can go to any agent sbx runs, not only omp and agy; Phase 11: into a sandbox the user already has, opt-in with `--allow-sandbox`). Use sbx's MCP gateway: every sandbox gets `MCP_GATEWAY_URL` (no setup; checked in a probe sandbox), and a server registered with `sbx mcp add --command` runs on the **host**. A small host-side MCP server with narrow tools (start a sandboxed agent, send it a prompt, read its result) can open a Rex pane on the host so you can watch (that pane was removed in CLI 1.34.0, phase 30). Rejected: baking Rex into the templates or giving a sandbox the Rex socket (Rex runs any command on the host, so the sandbox is gone), and a Rex server per sandbox (sandboxes can't reach each other without publishing host ports, and any one could then type into another). |
 | D12 | CLI name (asked for after the first CLI release) | `sbx-tools`, renamed from `sbx-kits`: the binary, the crate, the Homebrew formula, the MCP server name and the cache folder (`~/.cache/sbx-tools`). The repo followed (`ricardodantas/sbx-tools`; GitHub redirects the old URL). The images moved too, to `ghcr.io/ricardodantas/sbx-tools/<image>` from 1.3.0 (GHCR can't rename a package, so 1.0.0 to 1.2.0 were published under `ghcr.io/ricardodantas/sbx/<image>`; those packages were deleted on 2026-12-14). `kit.allowedSources` needs the new prefix. CLI 1.0.0, released mid-rename, points at the deleted image names; use 1.1.0 or later. |
 | D13 | Agents using secrets (asked for after phase 9; changed in CLI 1.17.0 and again in 1.21.0) | **sbx custom secrets, no `op` in the sandbox.** The user stores each API key on the host with `sbx secret set-custom --host HOST --env VAR --ref op://...` (or `--value-stdin`, `--command`); the sandbox only sees an `sbx-cs-…` placeholder and sbx's proxy swaps the real value into the request headers to that host. sbx-tools passes nothing for it and works the same for every agent. Only HTTP headers are covered: database passwords over TCP, SSH keys and files stay with the user, on the host. From CLI 1.17.0 to 1.20.0 sbx-tools passed a 1Password service account token in (`-e OP_SERVICE_ACCOUNT_TOKEN`) and the mise kit installed `op`; dropped in 1.21.0 because `op` decrypts locally, so the agent could read the token and every secret it reached (phase 16). Rejected: 1Password Connect (keeps the token on the host, but two more containers to run), varlock's broker (the same as custom secrets with more setup). Before 1.17.0 it was a host-side MCP server, `sbx-tools op-mcp`, that never returned a value (removed in 1.17.0, its leftovers in 1.18.0). `--no-op-token` is still accepted, ignored, with a note. Guide: [secrets.md](secrets.md). |
-| D14 | Opening a sandbox in Rex (asked for in December 2026) | **A `rex` mixin, `kits/rex/`, opt-in.** The sandbox runs the Rex server and the user's Rex app connects over `sbx setup ssh`. The Rex binary is commercial, so each sandbox downloads a pinned build and checks its SHA-256; the image never holds it. It is never a default: it keeps the sandbox running, and it puts the Rex app on the Mac behind a server the agent controls (phase 30, gate accepted by the owner on 2026-12-26). Adapted from `dirien/rex-sandbox-kit` (MIT). The CLI's `--rex`, which did something else (delegated runs in Rex panes on the host), goes in a later change. Design: [kits/rex.md](kits/rex.md). |
+| D14 | Opening a sandbox in Rex (asked for in December 2026) | **A `rex` mixin, `kits/rex/`, opt-in.** The sandbox runs the Rex server and the user's Rex app connects over `sbx setup ssh`. The Rex binary is commercial, so each sandbox downloads a pinned build and checks its SHA-256; the image never holds it. It is never a default: it keeps the sandbox running, and it puts the Rex app on the Mac behind a server the agent controls (phase 30, gate accepted by the owner on 2026-12-26). Adapted from `dirien/rex-sandbox-kit` (MIT). The CLI's `--rex`, which did something else (delegated runs in Rex panes on the host), was dropped in CLI 1.34.0: accepted and ignored. Design: [kits/rex.md](kits/rex.md). |
 
 ## Phases
 
@@ -440,6 +440,8 @@ leave green.
   running at <socket>, and autostart is disabled` and the run answered.
   `REX_RUNTIME_DIR` does not isolate a scratch server on macOS: `rex`
   still reached the app's server, so use `-S`.
+  *Superseded (CLI 1.34.0):* the panes are gone and `--rex` is ignored
+  (phase 30). Follow a run with `tail -f` on its log.
 - [x] **6.2** The templates register the gateway (`MCP_GATEWAY_URL`) with omp
   and agy at launch, so host-registered MCP servers reach them.
   *Result:* `sbx-launch` adds an `sbx-gateway` entry to
@@ -632,6 +634,7 @@ leave green.
   - **Rex.** The pane follows a separate view of the log with control
     characters removed (ESC, CSI and OSC introducers, BEL, other C0, DEL,
     C1; newline and tab stay), and stops following it when the run ends.
+    (The pane and this view were removed in CLI 1.34.0, phase 30.)
 
   *Result:* `tests/sbx-tools-mcp.test.sh` (27 tests) has a stateful fake
   `sbx` (create records the workspace, inspect prints it) and covers each
@@ -1456,6 +1459,9 @@ P17).
 
 Plan: [delegation-plan.md](delegation-plan.md), Phase 8 (DL11).
 
+**Superseded:** removed in CLI 1.34.0 (phase 30). `mode: "chat"` with no open
+chat is refused on every host.
+
 - `sbx-tools run --rex` puts `--rex` in the sandbox's registration. On a
   Mac, `mode: "chat"` with no open chat then opens one in a tab of Rex's
   `sbx-tools` session (`sbx-tools run AGENT FOLDER`) and asks it there.
@@ -1532,9 +1538,9 @@ Plan: [macos-vm-plan.md](macos-vm-plan.md), Phase 6 (MV14).
   Sharing, for an Apple ID sign-in in Xcode. The docs cover the per-VM
   development certificates Xcode makes and how to revoke them.
 
-### Phase 30: the `rex` kit (D14)
+### Phase 30: the `rex` kit, and `--rex` dropped (D14, CLI 1.34.0)
 
-Plan: [rex-kit-plan.md](rex-kit-plan.md), Phases 0 and 1. Design:
+Plan: [rex-kit-plan.md](rex-kit-plan.md), Phases 0 to 3. Design:
 [kits/rex.md](kits/rex.md).
 
 What the probes found (2026-12-25 and 2026-12-26; P1 to P7 in that plan):
@@ -1562,6 +1568,24 @@ What building it found (2026-12-26):
   tests now run every snippet case in both shells.
 - Release notes told people to `sbx run` the mise mixin; for `mise` and `rex`
   they now print `sbx run claude --kit IMAGE`.
+
+Dropping `--rex` (2026-12-26, CLI 1.34.0, Phase 2 of that plan):
+
+- sbx-tools no longer runs `rex`: no panes for delegated runs, and no chat
+  opened in a Rex tab. `mode: "chat"` with no open chat is always refused.
+- `run` and `mcp` still accept `--rex`, ignore it and print a note, because
+  existing registrations carry it. `mcp refresh` leaves it in place; `run --ask`
+  registers again without it.
+- `sbx-tools init --kit rex` adds the kit (`SBX_REX_KIT` overrides its
+  reference). The picker preselects only `mise`.
+
+The docs (Phase 3 of that plan): a guide at `/docs/guides/rex-kit/`
+that opens with what the sandbox can do to the Mac, and no page that presents
+`--rex` as a feature. Its examples were run against the released kit and
+corrected (3.7), and mise's install hook does run before the kit's. The owner
+opened a `claude` sandbox made with the released kit in Rex for Mac. Found on
+the way: a headless run's log holds the agent's raw output. The pane removed its
+control characters; `tail -f` doesn't, and the delegation guide says so.
 
 ## Lessons carried over from `sandbox-dev`
 

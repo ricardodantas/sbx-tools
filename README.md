@@ -96,6 +96,7 @@ sandbox. Other ways to install are [below](#install).
 | Name | Type | What it does |
 | --- | --- | --- |
 | [`mise`](docs/kits/mise.md) | kit (mixin) | Adds [mise](https://mise.jdx.dev) and a small baked toolchain (node, pnpm, bun, python, uv, go, gh, ripgrep, fd, fzf, just) to any sandbox. Writes a `.mise.toml` into projects that have none, and installs what the project asks for. Extra tools install on first use into a cache shared across sandboxes. |
+| [`rex`](docs/kits/rex.md) | kit (mixin) | Makes a sandbox a host you can open in [Rex](https://www.superlogical.com/rex/docs), a commercial terminal app, with the agent in each new tab. Opt-in: read [what the sandbox can do to your Mac](https://sbxtools.dev/docs/guides/rex-kit/#what-the-sandbox-can-do-to-your-mac) first. |
 | [`omp`](docs/templates/omp.md) | template (workload) | Runs [Oh My Pi](https://github.com/can1357/oh-my-pi) as the agent, with `agy` installed too. Brings in your host omp and agy config (MCP servers, skills, agents, settings), and uses the Claude subscription or Anthropic key stored in `sbx`. |
 | [`agy`](docs/templates/agy.md) | template (workload) | Runs the Google Antigravity CLI as the agent, with your host agy config brought in the same way. |
 | [`claude-acp`](docs/templates/claude-acp.md), [`codex-acp`](docs/templates/codex-acp.md) | templates (workload) | Claude Code and Codex with their ACP adapters, which delegation drives; kept on every upstream release by a watcher workflow. |
@@ -435,11 +436,8 @@ quiet, only printable text, one question at a time; `--no-chat` (or
 `SBX_TOOLS_CHAT=0`) turns it off, and `--ask NAME` lets an agent ask a chat
 on another project. `--live` (claude, codex, opencode) hands the question
 to the agent's own way in (`claude --resume`, `codex queue`,
-`opencode run --session`) instead of typing it. On a Mac with Rex,
-`sbx run claude --rex` lets claude open a missing chat for you in a Rex
-tab (`mode: "chat"`); the server only ever opens tabs there, never types
-into or reads one. With no chat open, the task runs in a sandbox of its
-own, as below.
+`opencode run --session`) instead of typing it. With no chat open,
+the task runs in a sandbox of its own, as below.
 
 omp, agy, claude, codex and copilot run over
 [ACP](https://agentclientprotocol.com) (claude and codex in this project's
@@ -455,13 +453,8 @@ your prompt. It has no MCP servers, so it can't delegate further. A sandbox
 is only reused for the folder it was made for. The tools never run a host
 command and only touch sandboxes for folders the server allows. The host
 runs at most 4 delegated tasks at once and keeps at most 12 delegated
-sandboxes. Add `--rex` to
-watch each run in a Rex pane: a tab named for the sandbox in a Rex session
-of its own, `sbx-tools`, opened without taking focus. That works with Rex
-for Mac. On Linux, Rex is only a server, so the pane shows only in a Rex app
-on another computer connected to it. If no pane opens (`rex` missing or
-failing), the run's log says why in a `rex:` line and the run goes on as
-usual.
+sandboxes. To watch a run, follow its log:
+`tail -f ~/.cache/sbx-tools/delegations/dlg-omp-myproject.log`.
 
 **Use a sandbox you already have.** Register the server with
 `--allow-sandbox NAME` (repeatable), then ask, for example, "ask omp-sbx to
@@ -542,6 +535,31 @@ on the host. sbx-tools no longer passes a 1Password token into sandboxes
 [secrets guide](docs/secrets.md) covers the details, how to check it
 works, and why `op` no longer runs in the sandbox.
 
+### Open a sandbox in Rex
+
+[Rex](https://www.superlogical.com/rex/docs) is a commercial terminal app by
+Superlogical. The `rex` kit makes a sandbox a host in it: a new tab starts the
+agent in your project, a split gives you a shell, and the sandbox keeps running
+until `sbx stop`.
+
+Before you connect: code in `claude` and `codex` sandboxes can list the keys in
+your Mac's SSH agent, with or without the kit
+(`sbx settings set ssh.agentForwardingEnabled false` blocks new connections to
+it), and Remote Control in Rex should stay off. The
+[guide](https://sbxtools.dev/docs/guides/rex-kit/) says why, and what wasn't
+tested.
+
+```console
+$ sbx setup ssh      # once
+$ sbx run claude --kit ghcr.io/ricardodantas/sbx-tools/rex:1
+```
+
+Then add `ssh://claude-my-project.sbx` as a remote host in Rex (`sbx ls` shows
+the name). Come back with `sbx run claude`, without `--kit`. To remove the
+sandbox, `sbx stop` it before `sbx rm`: the kit keeps it running. The kit is
+adapted from [`dirien/rex-sandbox-kit`](https://github.com/dirien/rex-sandbox-kit)
+(MIT).
+
 ### macOS VMs (`sbx run macos`)
 
 sbx sandboxes are Linux. For Xcode work, on a Mac with Apple silicon,
@@ -589,6 +607,7 @@ Or copy the folder into your agent's skills folder (for Claude Code,
 
 ```text
 kits/mise/          the mise mixin kit
+kits/rex/           the rex mixin kit
 templates/omp/      the omp workload kit
 templates/agy/      the agy workload kit
 shared/             base Dockerfile, network allow lists and in-sandbox
@@ -613,8 +632,8 @@ reference). The files below are the design and contributor docs.
 - [Plan](docs/plan.md): goals, decisions, phases and what each one found
 - [Image size](docs/image-size.md): size rules and budgets
 - [Config sync](docs/config-sync.md): how host agent config reaches the sandbox
-- [mise kit](docs/kits/mise.md), [omp template](docs/templates/omp.md),
-  [agy template](docs/templates/agy.md)
+- [mise kit](docs/kits/mise.md), [rex kit](docs/kits/rex.md),
+  [omp template](docs/templates/omp.md), [agy template](docs/templates/agy.md)
 - [Releases and CI](docs/release-workflow.md): automatic image and CLI
   releases (GHCR, GitHub, Homebrew tap, crates.io) and CI
 - [API keys for agents](docs/secrets.md): sbx custom secrets

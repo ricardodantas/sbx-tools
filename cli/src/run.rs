@@ -26,13 +26,13 @@ pub fn sbx_bin() -> String {
     std::env::var("SBX_BIN").unwrap_or_else(|_| "sbx".into())
 }
 
-/// The kit `sbx create` gets for TEMPLATE: this repo's published image for
-/// its templates and mise, else sbx's own agent of that name.
+/// The kit reference for NAME: this repo's published image for its kits and
+/// templates, else sbx's own agent of that name.
 /// `SBX_<NAME>_KIT` (upper case, `-` as `_`) overrides either.
 pub fn kit_ref(template: &str) -> String {
     let var = format!("SBX_{}_KIT", template.to_uppercase().replace('-', "_"));
     std::env::var(var).unwrap_or_else(|_| {
-        if template == "mise" || stage::TEMPLATES.contains(&template) {
+        if crate::init::NAMED_KITS.contains(&template) || stage::TEMPLATES.contains(&template) {
             format!("ghcr.io/ricardodantas/sbx-tools/{template}:{KITS_VERSION}")
         } else {
             template.into()
@@ -171,6 +171,12 @@ const NO_OP_TOKEN_NOTE: &str = "--no-op-token is ignored: sbx-tools no longer pa
      token into sandboxes; give agents API keys as sbx custom secrets instead \
      (https://sbxtools.dev/docs/guides/secrets/)";
 
+/// The note `--rex` prints, for `run` and `mcp`. Up to 1.33.0 the delegation
+/// server showed runs in Rex panes with it; the flag is still accepted, and
+/// ignored, so scripts and sbx's MCP registrations that pass it keep working.
+pub const REX_NOTE: &str = "--rex is ignored: sbx-tools no longer runs Rex; to open a sandbox in \
+     Rex, create it with the rex kit (https://sbxtools.dev/docs/guides/rex-kit/)";
+
 #[derive(Debug, Default)]
 pub struct RunArgs {
     pub with_credentials: bool,
@@ -183,9 +189,6 @@ pub struct RunArgs {
     /// `--no-chat`: start `sbx run` as before, without the terminal relay
     /// (DL6).
     pub no_chat: bool,
-    /// `--rex`: this sandbox's delegation server shows runs in Rex panes and
-    /// may open a chat for the user in a Rex tab (DL11).
-    pub rex: bool,
     /// `--live` (or `SBX_TOOLS_LIVE=1`): start the agent so a question
     /// reaches this chat through the agent's own mechanism (DL22).
     pub live: bool,
@@ -222,7 +225,6 @@ fn parse(args: &[String]) -> Result<RunArgs> {
             "--no-delegate" => r.no_delegate = true,
             "--no-chat" => r.no_chat = true,
             "--live" => r.live = true,
-            "--rex" => r.rex = true,
             "--ask" => {
                 i += 1;
                 r.ask
@@ -230,6 +232,7 @@ fn parse(args: &[String]) -> Result<RunArgs> {
             }
             _ if a.starts_with("--ask=") => r.ask.push(a["--ask=".len()..].to_string()),
             "--no-op-token" => crate::log(NO_OP_TOKEN_NOTE),
+            "--rex" => crate::log(REX_NOTE),
             "--dry-run" => r.dry_run = true,
             "--name" => {
                 i += 1;
@@ -790,7 +793,7 @@ pub fn prepare(template: &str, r: &RunArgs) -> Result<(String, bool)> {
         if delegation_reg::skipped(template, r).is_none()
             && delegation_reg::ensure_registered(
                 &name,
-                &delegation_reg::extra_args(&r.ask, r.rex),
+                &delegation_reg::extra_args(&r.ask),
                 r.dry_run,
             )?
         {
@@ -873,8 +876,7 @@ pub fn cmd_run(template: &str, args: &[String]) -> Result<()> {
     if existed
         && !r.dry_run
         && delegation_reg::skipped(template, &r).is_none()
-        && let Err(e) =
-            delegation_reg::ensure_loaded(&name, &delegation_reg::extra_args(&r.ask, r.rex))
+        && let Err(e) = delegation_reg::ensure_loaded(&name, &delegation_reg::extra_args(&r.ask))
     {
         crate::log(&format!("delegation: could not check {name}: {e:#}"));
     }
@@ -1134,5 +1136,15 @@ mod tests {
         // Not an `sbx create` flag, not a workspace: dropped.
         assert_eq!(r.create_flags, ["-e", "A=1"]);
         assert_eq!(r.paths, ["."]);
+    }
+
+    #[test]
+    fn accepts_and_ignores_rex() {
+        let r = parse(&strings(&["--rex", "-e", "A=1"])).unwrap();
+        assert_eq!(r.create_flags, ["-e", "A=1"]);
+        assert_eq!(r.paths, ["."]);
+        // After `--` it is the agent's own argument.
+        let r = parse(&strings(&["--", "--rex"])).unwrap();
+        assert_eq!(r.agent_args.unwrap(), ["--rex"]);
     }
 }

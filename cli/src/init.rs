@@ -2,7 +2,7 @@
 //! from flags. `sbx env run` then starts it.
 
 use crate::agents::Entry;
-use crate::run::{kit_ref, mise_kit_ref, sanitize_name};
+use crate::run::{kit_ref, sanitize_name};
 use crate::stage::{self, TEMPLATES};
 use anyhow::{Context, Result, bail};
 use dialoguer::{Confirm, Input, MultiSelect, Select};
@@ -25,7 +25,11 @@ pub const BUILTIN_AGENTS: [&str; 10] = [
 ];
 
 /// Kits offered by name; any other `--kit` value is used as a reference.
-const NAMED_KITS: [&str; 1] = ["mise"];
+pub const NAMED_KITS: [&str; 2] = ["mise", "rex"];
+
+/// The kit a project gets when none is asked for. The rex kit never is: it
+/// keeps the sandbox running, and connects it to an app on the host.
+const DEFAULT_KIT: &str = "mise";
 
 /// Where the host config is staged, relative to the project. The folder's
 /// own .gitignore (written by `sbx-tools stage` too) keeps it out of git.
@@ -47,9 +51,22 @@ fn quote(s: &str) -> String {
 }
 
 fn kit_reference(kit: &str) -> String {
-    match kit {
-        "mise" => mise_kit_ref(),
-        other => other.to_string(),
+    if NAMED_KITS.contains(&kit) {
+        kit_ref(kit)
+    } else {
+        kit.to_string()
+    }
+}
+
+/// Whether the picker starts with `kit` ticked: the kits given with `--kit`,
+/// else the default one.
+fn preselected(kit: &str, asked: &[String], no_kits: bool) -> bool {
+    if no_kits {
+        false
+    } else if asked.is_empty() {
+        kit == DEFAULT_KIT
+    } else {
+        asked.iter().any(|k| k == kit)
     }
 }
 
@@ -133,13 +150,7 @@ fn prompt(args: &InitArgs, project: &str) -> Result<(String, Vec<String>, Option
     );
     let defaults: Vec<bool> = kit_items
         .iter()
-        .map(|k| {
-            if args.no_kits {
-                false
-            } else {
-                args.kits.is_empty() || args.kits.contains(k)
-            }
-        })
+        .map(|k| preselected(k, &args.kits, args.no_kits))
         .collect();
     let picked = MultiSelect::new()
         .with_prompt("Kits (space to toggle, enter to accept)")
@@ -182,7 +193,7 @@ pub fn cmd_init(args: InitArgs) -> Result<()> {
         let kits = if args.no_kits {
             Vec::new()
         } else if args.kits.is_empty() {
-            vec!["mise".to_string()]
+            vec![DEFAULT_KIT.to_string()]
         } else {
             args.kits.clone()
         };
@@ -285,5 +296,30 @@ mod tests {
         assert!(!y.contains("name:"));
         assert!(!y.contains("lifecycle"));
         assert!(y.contains("ghcr.io/ricardodantas/sbx-tools/mise:1"));
+    }
+
+    #[test]
+    fn named_kits_become_our_images() {
+        let y = render("claude", &["rex".into(), "docker/extra:1".into()], None);
+        assert!(
+            y.contains("  - \"ghcr.io/ricardodantas/sbx-tools/rex:1\"\n  - \"docker/extra:1\"")
+        );
+    }
+
+    #[test]
+    fn the_picker_starts_with_mise_only() {
+        let ticked = |asked: &[String], no_kits| -> Vec<&str> {
+            NAMED_KITS
+                .into_iter()
+                .filter(|k| preselected(k, asked, no_kits))
+                .collect()
+        };
+        assert_eq!(ticked(&[], false), ["mise"]);
+        assert_eq!(ticked(&["rex".into()], false), ["rex"]);
+        assert_eq!(
+            ticked(&["mise".into(), "rex".into()], false),
+            ["mise", "rex"]
+        );
+        assert!(ticked(&[], true).is_empty());
     }
 }

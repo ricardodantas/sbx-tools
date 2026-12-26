@@ -58,7 +58,7 @@ so a fresh clone is covered too. Commit `sbxenv.yaml`, not `.sbx/`.
 | --- | --- | --- |
 | `name` | `--name`; left out when you don't pass one, so sbx names the sandbox `<agent>-<folder>` | `--name web` |
 | `agent` | `--agent` | `--agent agy` |
-| `kits` | The template image, then each `--kit` (`mise` becomes its full reference) | `--kit mise --kit <ref>`, or `--no-kits` to drop the mise kit |
+| `kits` | The template image, then each `--kit` (`mise` and `rex` become their full references) | `--kit mise --kit <ref>`, or `--no-kits` to drop the mise kit |
 | `workspace` | Always `.`, the folder the file is in | Edit the file |
 | `additionalWorkspaces` | The staging folder, read-only at `/run/host-config`, where the template's launcher looks | Leave it as is |
 | `lifecycle.initialize` | `sbx-tools stage`, a host command, so each `sbx env run` copies your latest config | Leave it as is |
