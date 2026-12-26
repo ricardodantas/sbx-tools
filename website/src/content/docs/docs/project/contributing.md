@@ -11,6 +11,7 @@ Issues and pull requests are welcome.
 
 ```text
 kits/mise/          the mise mixin kit
+kits/rex/           the rex mixin kit
 templates/omp/      the omp workload kit
 templates/agy/      the agy workload kit
 shared/             base Dockerfile, network allow lists and in-sandbox
@@ -65,7 +66,7 @@ By the part you change:
   ```
 
 - **A Dockerfile.** Check the image against its size budget with
-  `scripts/image-size <image-ref> <name>` (`mise`, `omp` or `agy`). It
+  `scripts/image-size <image-ref> <name>` (such as `mise`, `rex` or `omp`). It
   needs `docker buildx` and an image pushed to a registry.
 
 To ship a CLI change, bump `version` in `cli/Cargo.toml` in the same pull
@@ -83,6 +84,7 @@ these pages. Read the one for the part you change:
 - [Image size](https://github.com/ricardodantas/sbx-tools/blob/main/docs/image-size.md):
   size rules and budgets
 - [mise kit](https://github.com/ricardodantas/sbx-tools/blob/main/docs/kits/mise.md),
+  [rex kit](https://github.com/ricardodantas/sbx-tools/blob/main/docs/kits/rex.md),
   [omp template](https://github.com/ricardodantas/sbx-tools/blob/main/docs/templates/omp.md),
   [agy template](https://github.com/ricardodantas/sbx-tools/blob/main/docs/templates/agy.md)
 - [API keys for agents](https://github.com/ricardodantas/sbx-tools/blob/main/docs/secrets.md):

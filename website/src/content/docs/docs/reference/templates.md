@@ -1,6 +1,6 @@
 ---
 title: Templates (omp, agy, claude-acp, codex-acp)
-description: "The omp, agy, claude-acp and codex-acp templates and the mise kit: contents and differences."
+description: "The omp, agy, claude-acp and codex-acp templates and the kits: contents and differences."
 ---
 
 sbx-tools ships two agents sbx doesn't have yet, Oh My Pi and Google
@@ -124,6 +124,27 @@ $ sbx run claude --kit-arg mise.writeProjectConfig=false
 
 Like every create flag, these only apply when the sandbox is created. See
 [the mise kit](/docs/guides/mise-kit/).
+
+## The Rex kit
+
+`ghcr.io/ricardodantas/sbx-tools/rex:1` is a mixin too. It makes the sandbox a
+host you can open in [Rex](https://www.superlogical.com/rex/docs), a
+commercial terminal app that each new sandbox downloads for itself. Nothing
+adds it by default. Read [what the sandbox can do to your
+Mac](/docs/guides/rex-kit/#what-the-sandbox-can-do-to-your-mac) before you
+connect.
+
+| Option | Default | Use it when |
+| --- | --- | --- |
+| `--kit ghcr.io/ricardodantas/sbx-tools/rex:1` | Not added | You want to work in the sandbox from Rex |
+| `--kit-arg rex.autostart=false` | `true`: the first terminal of each tab starts the agent | You want shells only |
+
+```console
+$ sbx run claude --kit ghcr.io/ricardodantas/sbx-tools/rex:1
+```
+
+It keeps the sandbox running until `sbx stop`. See
+[the Rex kit](/docs/guides/rex-kit/).
 
 ## Versions
 

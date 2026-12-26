@@ -1,8 +1,8 @@
 # Plan: the `rex` kit, and dropping `--rex`
 
-Status: **Phases 0 and 1 done** (2026-12-26): the kit is built, and merging
-it releases `rex` 1.0.0. Phases 2 and 3 follow in a second pull request. The
-owner accepted the P1 risk on 2026-12-26. Written against sbx v0.57.0, Rex 1.0.1
+Status: **Phases 0 to 2 done, Phase 3 in progress** (2026-12-26): `rex` 1.0.0
+is released, `--rex` is dropped in CLI 1.34.0, and the docs are being written
+in the same pull request. The owner accepted the P1 risk on 2026-12-26. Written against sbx v0.57.0, Rex 1.0.1
 and sbx-tools CLI 1.33.0. Facts marked **verified** come
 from this repo's code, `--help` on a Mac, Rex's docs or the source of
 [`dirien/rex-sandbox-kit`](https://github.com/dirien/rex-sandbox-kit) at
@@ -142,7 +142,7 @@ missing, and never fails the start.
 The order of `--kit` flags does not matter (P6). The workload's hooks run
 first, then the kits' in the order of their full references, sorted as text.
 A local `./kits/rex` runs before the published mise kit; the published
-`…/sbx-tools/rex:1` should run after `…/sbx-tools/mise:1` (inferred). So the
+`…/sbx-tools/rex:1` runs after `…/sbx-tools/mise:1` (confirmed, P6). So the
 hook must work in both orders and rely on nothing from mise's. `~/.local`
 belonged to `agent` in every workload checked, even before mise's hook, so
 making the folder first is only insurance.
@@ -319,8 +319,10 @@ include to `~/.ssh/config`; the owner approved it on 2026-12-25.
   workload's hooks run first, then the kits' in the order of their full
   references, sorted as text (checked with local folders whose names and
   paths sort differently). A local `./kits/rex` runs before
-  `ghcr.io/…/mise:1`; the published `…/sbx-tools/rex:1` should run **after**
-  `…/sbx-tools/mise:1` (inferred, needs a published kit).
+  `ghcr.io/…/mise:1`; the published `…/sbx-tools/rex:1` runs **after**
+  `…/sbx-tools/mise:1`. **Confirmed on 2026-12-26** with the released kit:
+  mise's install hook ran before both rex hooks for `claude`, `codex`, `omp`
+  and `agy`, even with `--kit rex` first.
 
   When ours ran, before mise's, `~/.local`, `~/.local/bin` and
   `~/.local/share` belonged to `agent` (755) in `claude`, `codex`, `omp`,
@@ -408,36 +410,62 @@ and the kit's name.
 
 ### Phase 3: docs with examples (same pull request as Phase 2)
 
-- [ ] **3.1** New page `guides/rex-kit.md`, in `docs-nav.ts` after the mise
+- [x] **3.1** New page `guides/rex-kit.md`, in `docs-nav.ts` after the mise
   kit, from the [draft](#draft-of-the-guides-examples) below. It **opens**
   with what the sandbox can do to your Mac (P1): the SSH agent and
   `ssh.agentForwardingEnabled`, then keeping Remote Control off, and why.
   Then: what you get, set up once, open a sandbox, examples, options, limits
   (the device policy does nothing with Rex 1.0.1), troubleshooting.
-- [ ] **3.2** `guides/delegation.md`: remove the `--rex` row, "Watch runs in
+- [x] **3.2** `guides/delegation.md`: remove the `--rex` row, "Watch runs in
   Rex", "A new chat in Rex, on a Mac", the pane paragraph and the Rex item
   in "How it stays contained". Keep `tail -f` as the way to watch.
-- [ ] **3.3** `reference/cli.md`: remove `--rex` from the `run` synopsis,
+- [x] **3.3** `reference/cli.md`: remove `--rex` from the `run` synopsis,
   both tables and the examples; say it is accepted and ignored beside
-  `--no-op-token`. `check-docs.mjs` requires that mention for `run`, whose
-  flags it reads from `run.rs`, and forbids it for `mcp`, where the flag is
-  hidden. `reference/mcp-tools.md`: `mode`.
-- [ ] **3.4** The kit in `reference/templates.md`, `guides/projects.md`
+  `--no-op-token`. `check-docs.mjs` requires that mention, because it
+  reads `run`'s flags from `run.rs`. It keeps one list of flags for all
+  commands, so it can't catch a stale `--rex` under `mcp`, where the flag is
+  hidden: check that by hand. `reference/mcp-tools.md`: `mode`.
+- [x] **3.4** The kit in `reference/templates.md`, `guides/projects.md`
   (`--kit rex`), `docs/index.md`, `project/contributing.md` and
   `project/releases.md`.
-- [ ] **3.5** `README.md` ("What's included", a short Rex example, the two
+- [x] **3.5** `README.md` ("What's included", a short Rex example, the two
   delegation paragraphs, the repo layout), `skills/sbx-tools/SKILL.md` (two
   `--rex` mentions out, the kit in) and `AGENTS.md`.
-- [ ] **3.6** `docs/delegation-plan.md`: mark DL11 and Phase 8 superseded by
+- [x] **3.6** `docs/delegation-plan.md`: mark DL11 and Phase 8 superseded by
   this plan; leave their history. This page's status, and its row in
   `docs/README.md`.
 - [ ] **3.7** Run every example in the guide against the released kit, and
   check that its install hook works after mise's (P6) and that the Rex app
   opens the sandbox, then `pnpm check` and `scripts/test`.
 
+  **Result so far (2026-12-26; released `rex:1`, sbx v0.57.0, a build of CLI
+  1.34.0).** Still to run: the `omp` commands as the guide prints them.
+
+  - Right as written: `rex hosts add` and `remove`, `ssh NAME.sbx whoami`
+    (`agent`), `rex version`, `rex.autostart=false`, and `init` with both kits.
+    The sandbox still ran a minute after the first agent was quit.
+  - Wrong, now corrected in the guide and the draft below:
+    - `sbx rm` fails on a running sandbox, and the kit keeps it running:
+      `sbx stop` first. `sbx rm` then asks for confirmation.
+    - Plain sbx says `unknown agent "omp"`: the short name needs sbx-tools
+      (`agy` not tried).
+    - Plain sbx refuses `--kit` on an existing sandbox; sbx-tools 1.34.0
+      re-attaches. Come back with `sbx run claude`, no `--kit`.
+    - Only sbx-tools adds the mise kit; plain sbx doesn't.
+  - Also found: `rex -S NAME new` prints a session ID and opens no window; folder
+    names are normalised, so take the name from `sbx ls` (plain sbx keeps a
+    `.`, `run::sanitize_name` in sbx-tools makes it a `-`); `sbx env run`
+    asks to approve a plan; after a stop, every restored tab starts a new
+    agent, even one where it had been quit.
+  - Hook order: confirmed (P6).
+  - Quitting to a shell: run for `claude` only. `omp` and `agy` started at
+    their setup and sign-in screens.
+  - **Pending with the owner:** Rex for Mac opening a sandbox made with the
+    released kit.
+
 ## Draft of the guide's examples
 
-Commands to be run in 3.7.
+Run in 3.7 and corrected from its result. The guide itself is the current text.
 
 **Before you connect.** This comes first in the guide:
 
@@ -467,10 +495,13 @@ In Rex, open the command palette, choose **Add Remote Host…** and enter
 
 ```console
 $ rex hosts add my-project ssh://claude-my-project.sbx
-$ rex -S my-project new
 ```
 
+Then open the host in Rex. `rex -S my-project new` only starts a session and
+prints its ID.
+
 You can now quit the agent in the first terminal; the sandbox keeps running.
+Come back to it with `sbx run claude`, without `--kit`.
 
 **Day to day.**
 
@@ -480,9 +511,10 @@ You can now quit the agent in the first terminal; the sandbox keeps running.
 | Run tests beside the agent | Split the tab |
 | Stop the sandbox | `sbx stop claude-my-project` |
 | Start it again | Connect to it in Rex |
-| Remove it from Rex and sbx | `rex hosts remove my-project`, then `sbx rm claude-my-project` |
+| Remove it from Rex and sbx | `rex hosts remove my-project`, `sbx stop claude-my-project`, then `sbx rm claude-my-project` |
 
-**Another agent:**
+**Another agent** (through sbx-tools; plain sbx needs
+`ghcr.io/ricardodantas/sbx-tools/omp:1` in place of `omp`):
 
 ```console
 $ sbx run omp --kit ghcr.io/ricardodantas/sbx-tools/rex:1
@@ -505,14 +537,15 @@ make it again. This deletes what is inside it, chat history included; your
 project folder stays.
 
 ```console
+$ sbx stop claude-my-project
 $ sbx rm claude-my-project
 $ sbx run claude --kit ghcr.io/ricardodantas/sbx-tools/rex:1
 ```
 
-**Watch a delegated run in Rex**, in place of `--rex`:
+**Watch a delegated run**, in place of `--rex`, in any terminal:
 
 ```console
-$ rex run -- tail -f ~/.cache/sbx-tools/delegations/dlg-omp-my-project.log
+$ tail -f ~/.cache/sbx-tools/delegations/dlg-omp-my-project.log
 ```
 
 **Rex can't connect.** Check each step:

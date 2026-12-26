@@ -1,18 +1,21 @@
 # AGENTS.md
 
-sbx-tools: Docker Sandboxes (`sbx`) kits for AI agents (a `mise` mixin and
-two workload templates, `omp` and `agy`, published to GHCR) and the
-`sbx-tools` CLI. **Public repo** `ricardodantas/sbx-tools`.
+sbx-tools: Docker Sandboxes (`sbx`) kits for AI agents (the `mise` and `rex`
+mixins and the `omp`, `agy`, `claude-acp` and `codex-acp` workload templates,
+published to GHCR) and the `sbx-tools` CLI. **Public repo**
+`ricardodantas/sbx-tools`.
 
 ## Status and source of truth
 
-Built: the `mise` kit, the `omp`, `agy`, `claude-acp` and `codex-acp`
+Built: the `mise` and `rex` kits, the `omp`, `agy`, `claude-acp` and `codex-acp`
 templates, the `sbx-tools` CLI
 (`cli/`), CI and automatic releases. [docs/plan.md](docs/plan.md) holds the
-decisions (D1 to D13) and each phase's result; the code wins over any doc.
+decisions (D1 to D14) and each phase's result; the code wins over any doc.
 Before changing something, read the design doc for the part you touch:
 
 - a kit or template: [docs/kits/mise.md](docs/kits/mise.md),
+  [docs/kits/rex.md](docs/kits/rex.md) (read its security section first; the
+  user guide, `guides/rex-kit.md`, opens with the same facts),
   [docs/templates/omp.md](docs/templates/omp.md),
   [docs/templates/agy.md](docs/templates/agy.md),
   [docs/templates/claude-acp.md](docs/templates/claude-acp.md),
