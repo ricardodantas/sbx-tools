@@ -181,14 +181,16 @@ A second tab also started the agent, and a login shell inside a pane didn't.
 hooks worked before mise's; run by hand after mise's, they worked too.
 
 **The released kit** (`rex:1`, 1.0.0), also on 2026-12-26, with sbx v0.57.0 and
-a build of CLI 1.34.0: every command in the
-[guide](https://sbxtools.dev/docs/guides/rex-kit/) was run. mise's install hook
+a build of CLI 1.34.0: the commands in the
+[guide](https://sbxtools.dev/docs/guides/rex-kit/) were run, except the ones
+that change the Mac's own setup (listed in step 3.7 of the plan). mise's install hook
 ran before both of this kit's for `claude`, `codex`, `omp` and `agy`, even with
 `--kit rex` first. Quitting to a shell was run for `claude` only; `omp` and
 `agy` started at their setup and sign-in screens. The sandbox still ran a
 minute after the first terminal's agent was quit. Results: step 3.7 of the
 plan.
 
-Not checked: the Rex app with this kit (pending with the owner; the plan's
-probes used the app with an earlier one), Rex for iOS, amd64, and signed-in
-`omp` and `agy`.
+The owner opened a `claude` sandbox made with the released kit in Rex for Mac.
+
+Not checked: the Rex app with the other agents and this kit, Rex for iOS,
+amd64, and signed-in `omp` and `agy`.

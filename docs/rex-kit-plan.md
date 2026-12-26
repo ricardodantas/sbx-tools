@@ -1,8 +1,7 @@
 # Plan: the `rex` kit, and dropping `--rex`
 
-Status: **Phases 0 to 2 done, Phase 3 in progress** (2026-12-26): `rex` 1.0.0
-is released, `--rex` is dropped in CLI 1.34.0, and the docs are being written
-in the same pull request. The owner accepted the P1 risk on 2026-12-26. Written against sbx v0.57.0, Rex 1.0.1
+Status: **done, Phases 0 to 3** (2026-12-26): `rex` 1.0.0 is released, and
+`--rex` is dropped in CLI 1.34.0, with the docs in the same pull request. The owner accepted the P1 risk on 2026-12-26. Written against sbx v0.57.0, Rex 1.0.1
 and sbx-tools CLI 1.33.0. Facts marked **verified** come
 from this repo's code, `--help` on a Mac, Rex's docs or the source of
 [`dirien/rex-sandbox-kit`](https://github.com/dirien/rex-sandbox-kit) at
@@ -434,11 +433,11 @@ and the kit's name.
 - [x] **3.6** `docs/delegation-plan.md`: mark DL11 and Phase 8 superseded by
   this plan; leave their history. This page's status, and its row in
   `docs/README.md`.
-- [ ] **3.7** Run every example in the guide against the released kit, and
+- [x] **3.7** Run every example in the guide against the released kit, and
   check that its install hook works after mise's (P6) and that the Rex app
   opens the sandbox, then `pnpm check` and `scripts/test`.
 
-  **Result so far (2026-12-26; released `rex:1`, sbx v0.57.0, a build of CLI
+  **Result (2026-12-26; released `rex:1`, sbx v0.57.0, a build of CLI
   1.34.0).** Every example with the kit was run. `omp` ran with a throwaway
   folder over its kept sign-ins. Not run, because they change the owner's setup:
   `sbx settings set ssh.agentForwardingEnabled false`, and `sbx setup ssh` and
@@ -465,8 +464,10 @@ and the kit's name.
   - Hook order: confirmed (P6).
   - Quitting to a shell: run for `claude` only. `omp` and `agy` started at
     their setup and sign-in screens.
-  - **Pending with the owner:** Rex for Mac opening a sandbox made with the
-    released kit.
+  - Rex for Mac with the released kit: checked by the owner on a `claude`
+    sandbox, with Remote Control off. **Add Remote Host…** opened it, a new tab
+    started Claude, a split gave a shell in the project, and quitting Claude
+    left a shell.
 
 ## Draft of the guide's examples
 

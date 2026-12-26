@@ -1579,13 +1579,13 @@ Dropping `--rex` (2026-12-26, CLI 1.34.0, Phase 2 of that plan):
 - `sbx-tools init --kit rex` adds the kit (`SBX_REX_KIT` overrides its
   reference). The picker preselects only `mise`.
 
-The docs (Phase 3 of that plan, in progress): a guide at `/docs/guides/rex-kit/`
+The docs (Phase 3 of that plan): a guide at `/docs/guides/rex-kit/`
 that opens with what the sandbox can do to the Mac, and no page that presents
 `--rex` as a feature. Its examples were run against the released kit and
-corrected (3.7), and mise's install hook does run before the kit's. The check
-with Rex for Mac is pending with the owner. Found on the way: a headless run's log holds the agent's raw output. The
-pane removed its control characters; `tail -f` doesn't, and the delegation guide
-says so.
+corrected (3.7), and mise's install hook does run before the kit's. The owner
+opened a `claude` sandbox made with the released kit in Rex for Mac. Found on
+the way: a headless run's log holds the agent's raw output. The pane removed its
+control characters; `tail -f` doesn't, and the delegation guide says so.
 
 ## Lessons carried over from `sandbox-dev`
 
