@@ -28,22 +28,22 @@ args:
     description: Release version of this template (set by the release workflow)
     buildArg: KIT_VERSION
   adapter_version:
-    default: "0.118.1"
+    default: "0.119.0"
     pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
     description: claude-agent-acp release (github.com/agentclientprotocol/claude-agent-acp)
     buildArg: ADAPTER_VERSION
   adapter_sha256_amd64:
-    default: "803c87cf98d0b4e2b2ac14bf7d29b8c95618df77f6be6bf6b6d1170ec6b568d3"
+    default: "330c2b2b0b75cf4dccd384163106b82bba87c3b9ca5591e172b4a21bda90926d"
     pattern: '^[0-9a-f]{64}$'
     description: sha256 of claude-agent-acp-linux-x64.tar.gz for that release
     buildArg: ADAPTER_SHA256_AMD64
   adapter_sha256_arm64:
-    default: "fe94ba58d0057920098b038c367af9ccf8bdc129cdaaf4f158876b22a54907bb"
+    default: "f8ae1c2e9a582ff3fcf21e2ebef7d9dcf6733df618bc377084e1b4700376e0a9"
     pattern: '^[0-9a-f]{64}$'
     description: sha256 of claude-agent-acp-linux-arm64.tar.gz for that release
     buildArg: ADAPTER_SHA256_ARM64
   agent_sdk_version:
-    default: "0.3.347"
+    default: "0.3.353"
     pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
     description: Claude Agent SDK version that adapter release bundles (an image label)
     buildArg: AGENT_SDK_VERSION
